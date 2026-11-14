@@ -1,0 +1,309 @@
+"""API tests against Postgres with the in-process fake runner (no containers)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from bobos_server.runner import FakeRunner
+from conftest import make_settings, running_app
+
+AGENT = {
+    "manifest": {"name": "pr-reviewer", "description": "Reviews.", "groups": ["read", "execute"],
+                 "skills": ["./skills/check"], "limits": {"max_turns": 5}},
+    "instructions": "You review code.",
+    "files": {"skills/check/SKILL.md": "# check", "rules/style.md": "Be short."},
+}
+
+
+async def wait_idle(client, sid, timeout=10.0, reason=None):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        s = (await client.get(f"/v1/sessions/{sid}")).json()
+        if s["state"] != "running" and (reason is None or s["reason"] == reason):
+            return s
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError(f"session still {s['state']}/{s['reason']}")
+        await asyncio.sleep(0.05)
+
+
+async def setup_agent(client):
+    assert (await client.post("/v1/agents/apply", json=AGENT)).status_code == 200
+    assert (await client.put("/v1/secrets/BOB_API_KEY", json={"value": "bob-key-123456"})).status_code == 200
+
+
+def types(events):
+    return [e["type"] for e in events]
+
+
+async def test_health_and_auth(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        health = (await httpx.AsyncClient(transport=client._transport, base_url="http://test").get("/v1/health")).json()
+        assert health["status"] == "ok" and health["database"] == "ok" and health["sandbox_image"] == "bobos-sandbox:test"
+        anon = httpx.AsyncClient(transport=client._transport, base_url="http://test")
+        r = await anon.get("/v1/agents")
+        assert r.status_code == 401 and r.json()["error"]["code"] == "unauthorized"
+        assert (await anon.get("/sessions")).status_code == 401  # AgentOS routes too
+        assert (await client.get("/sessions")).status_code == 200
+
+
+async def test_agents_apply_versions_archive(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        r = (await client.post("/v1/agents/apply?dry_run=true", json=AGENT)).json()
+        assert r["action"] == "create" and r["dry_run"] and (await client.get("/v1/agents")).json()["agents"] == []
+        r = (await client.post("/v1/agents/apply", json=AGENT)).json()
+        assert r["action"] == "create" and r["version"] == 1 and "instructions" in r["changes"]
+        r = (await client.post("/v1/agents/apply", json=AGENT)).json()
+        assert r == {"id": "pr-reviewer", "version": 1, "action": "unchanged", "changes": [], "warnings": []}
+        changed = json.loads(json.dumps(AGENT))
+        changed["instructions"] = "You review code carefully."
+        changed["files"]["skills/check/SKILL.md"] = "# check v2"
+        r = (await client.post("/v1/agents/apply", json=changed)).json()
+        assert r["action"] == "update" and r["version"] == 2 and r["changes"] == ["instructions", "skills"]
+        versions = (await client.get("/v1/agents/pr-reviewer/versions")).json()["versions"]
+        assert [v["version"] for v in versions] == [1, 2]
+        got = (await client.get("/v1/agents/pr-reviewer?version=1")).json()
+        assert got["version"] == 1 and got["definition"]["instructions"] == "You review code."
+        assert got["definition"]["files"]["rules/style.md"] == "Be short."
+        listed = (await client.get("/v1/agents")).json()["agents"]
+        assert listed[0]["id"] == "pr-reviewer" and listed[0]["version"] == 2 and listed[0]["archived"] is False
+        # Stored as an Agno component config of a BobAgent
+        row = client.app.state.bobos.agno_db.get_config("pr-reviewer")
+        assert row["config"]["sdk"] == "bob-agent-sdk" and row["config"]["approval"] == "ask"
+        bad = await client.post("/v1/agents/apply", json={"manifest": {"name": "x", "colour": "red"}, "instructions": "x"})
+        assert bad.status_code == 422 and "colour" in bad.json()["error"]["message"]
+        assert (await client.post("/v1/agents/pr-reviewer/archive")).json() == {"id": "pr-reviewer", "archived": True}
+        assert (await client.get("/v1/agents")).json()["agents"][0]["archived"] is True
+        await client.put("/v1/secrets/BOB_API_KEY", json={"value": "k" * 10})
+        r = await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "hi"})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "agent_archived"
+        r = (await client.post("/v1/agents/apply", json=changed)).json()
+        assert r["action"] == "update" and r["version"] == 2 and r["changes"] == ["archived"]
+        assert (await client.get("/v1/agents")).json()["agents"][0]["archived"] is False
+        assert (await client.get("/v1/agents/nope")).status_code == 404
+
+
+async def test_secrets(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        r = await client.put("/v1/secrets/GIT_TOKEN", json={"value": "ghp_secretvalue"})
+        assert r.status_code == 200 and set(r.json()) == {"name", "updated_at"}
+        assert [s["name"] for s in (await client.get("/v1/secrets")).json()["secrets"]] == ["GIT_TOKEN"]
+        assert "ghp_secretvalue" not in (await client.get("/v1/secrets")).text
+        assert (await client.put("/v1/secrets/bad-name", json={"value": "x"})).status_code == 422
+        assert (await client.delete("/v1/secrets/GIT_TOKEN")).status_code == 204
+        assert (await client.delete("/v1/secrets/GIT_TOKEN")).status_code == 404
+        # encrypted at rest
+        with client.app.state.bobos.engine.connect() as conn:
+            from sqlalchemy import text
+            await client.put("/v1/secrets/X_KEY", json={"value": "plain-value-xyz"})
+            raw = conn.execute(text("SELECT ciphertext FROM bobos.secrets")).scalar()
+            assert b"plain-value-xyz" not in bytes(raw)
+
+
+async def test_environments(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        envs = (await client.get("/v1/environments")).json()["environments"]
+        assert [e["name"] for e in envs] == ["default"] and envs[0]["image"] == "bobos-sandbox:test"
+        r = (await client.post("/v1/environments/apply", json={
+            "name": "py", "env": {"A": "1"}, "secrets": ["GIT_TOKEN"],
+            "network": {"mode": "restricted", "allow": ["github.com"]}})).json()
+        assert r["action"] == "create" and r["status"] == "ready" and r["image"] == "bobos-sandbox:test"
+        assert any("not enforced" in w for w in r["warnings"])
+        r = (await client.post("/v1/environments/apply", json={
+            "name": "py", "env": {"A": "1"}, "secrets": ["GIT_TOKEN"],
+            "network": {"mode": "restricted", "allow": ["github.com"]}})).json()
+        assert r["action"] == "unchanged"
+        got = (await client.get("/v1/environments/py")).json()
+        assert got["network"]["mode"] == "restricted" and got["env"] == {"A": "1"}
+        bad = await client.post("/v1/environments/apply", json={"name": "py", "pkgs": {}})
+        assert bad.status_code == 422 and "pkgs" in bad.json()["error"]["message"]
+        assert (await client.post("/v1/environments/default/archive")).status_code == 409
+        assert (await client.post("/v1/environments/py/archive")).json()["archived"] is True
+        await setup_agent(client)
+        r = await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "hi", "environment": "py"})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "environment_archived"
+
+
+async def test_session_turns_events_result(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        await client.post("/v1/agents/apply", json=AGENT)
+        r = await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "hello"})
+        assert r.status_code == 409 and "bobos secrets set BOB_API_KEY" in r.json()["error"]["message"]
+        await client.put("/v1/secrets/BOB_API_KEY", json={"value": "bob-key-123456"})
+        r = await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "hello",
+                                                    "repository": {"url": "https://github.com/acme/x", "ref": "main"}})
+        s = r.json()
+        assert r.status_code == 200 and s["id"].startswith("sesn_") and s["agent_version"] == 1
+        assert s["repository"] == {"url": "https://github.com/acme/x", "ref": "main"}
+        s = await wait_idle(client, s["id"])
+        assert s["reason"] == "end_turn" and s["turns"] == 1 and s["usage"]["total_cost"] == 0.01
+        events = (await client.get(f"/v1/sessions/{s['id']}/events")).json()
+        assert types(events["events"]) == ["user.message", "session.state", "agent.message", "agent.plan",
+                                           "agent.tool_call", "agent.tool_result", "agent.message",
+                                           "turn.completed", "session.state"]
+        assert [e["seq"] for e in events["events"]] == list(range(1, 10)) and events["last_seq"] == 9
+        done = events["events"][-2]["data"]
+        assert done["stop_reason"] == "end_turn" and done["workspace"]["changed_files"][0]["path"] == "fake-1.txt"
+        assert events["events"][-1]["data"] == {"state": "idle", "reason": "end_turn"}
+        # paging
+        page = (await client.get(f"/v1/sessions/{s['id']}/events?after=3&limit=2")).json()
+        assert [e["seq"] for e in page["events"]] == [4, 5]
+        # second turn
+        r = await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "again"})
+        assert r.status_code == 200 and r.json()["state"] == "running"
+        s = await wait_idle(client, s["id"])
+        assert s["turns"] == 2
+        result = (await client.get(f"/v1/sessions/{s['id']}/result")).json()
+        assert result["answer"] == "Done with turn 2." and "fake-2.txt" in result["workspace"]["patch"]
+        assert "patch" not in (await client.get(f"/v1/sessions/{s['id']}/result?patch=false")).json()["workspace"]
+        listed = (await client.get("/v1/sessions?agent=pr-reviewer&state=idle")).json()["sessions"]
+        assert [x["id"] for x in listed] == [s["id"]]
+        # push is a control turn: no user.message, turns unchanged
+        r = await client.post(f"/v1/sessions/{s['id']}/push")
+        assert r.status_code == 200
+        s = await wait_idle(client, s["id"])
+        assert s["turns"] == 2
+        # archive
+        r = (await client.post(f"/v1/sessions/{s['id']}/archive")).json()
+        assert r["state"] == "ended" and r["reason"] == "archived"
+        assert (await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "x"})).status_code == 409
+        assert (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "x",
+                                                        "repository": {"url": "http://insecure"}})).status_code == 422
+
+
+async def test_busy_interrupt_and_failure(database_url):
+    async with running_app(make_settings(database_url), runner=FakeRunner(slow_seconds=20)) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "SLOW please"})).json()
+        await asyncio.sleep(0.2)
+        r = await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "more"})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "session_busy"
+        await client.post(f"/v1/sessions/{s['id']}/interrupt")
+        s = await wait_idle(client, s["id"])
+        assert s["reason"] == "interrupted"
+        evts = types((await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"])
+        assert "user.interrupt" in evts and evts[-1] == "session.state"
+        r = await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "FAIL now"})
+        s = await wait_idle(client, s["id"])
+        assert s["reason"] == "error"
+        evts = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
+        assert evts[-2]["type"] == "session.error" and "failed" in evts[-2]["data"]["message"]
+
+
+async def test_approvals(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        await setup_agent(client)
+        for decision in ("allow", "deny"):
+            s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "APPROVAL"})).json()
+            s = await wait_idle(client, s["id"], reason="awaiting_approval")
+            assert s["state"] == "idle" and len(s["pending_approvals"]) == 1
+            approval = s["pending_approvals"][0]
+            assert approval["tool"] == "execute_command" and "approved" in approval["input"]["command"]
+            r = await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "x"})
+            assert r.status_code == 409
+            r = await client.post(f"/v1/sessions/{s['id']}/approvals/{approval['id']}", json={"decision": decision})
+            assert r.status_code == 200 and r.json()["pending_approvals"] == []
+            s = await wait_idle(client, s["id"], reason="end_turn")
+            evts = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
+            seq = types(evts)
+            assert seq.index("approval.requested") < seq.index("user.approval")
+            assert {"state": "idle", "reason": "awaiting_approval"} in [e["data"] for e in evts if e["type"] == "session.state"]
+            result = (await client.get(f"/v1/sessions/{s['id']}/result")).json()
+            assert ("denied" in result["answer"]) == (decision == "deny")
+            assert (await client.post(f"/v1/sessions/{s['id']}/approvals/{approval['id']}",
+                                      json={"decision": "allow"})).status_code == 404
+
+
+async def test_interrupt_while_awaiting_approval(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "APPROVAL"})).json()
+        await wait_idle(client, s["id"], reason="awaiting_approval")
+        await client.post(f"/v1/sessions/{s['id']}/interrupt")
+        s = await wait_idle(client, s["id"], reason="interrupted")
+        assert s["pending_approvals"] == []
+
+
+async def test_redaction(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        await setup_agent(client)
+        await client.put("/v1/secrets/EXTRA_SECRET", json={"value": "extra-secret-999"})
+        agent = json.loads(json.dumps(AGENT))
+        agent["manifest"]["secrets"] = ["EXTRA_SECRET"]
+        await client.post("/v1/agents/apply", json=agent)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer",
+                                                     "message": "ECHO_ENV and bob-key-123456"})).json()
+        s = await wait_idle(client, s["id"])
+        everything = (await client.get(f"/v1/sessions/{s['id']}/events")).text
+        everything += (await client.get(f"/v1/sessions/{s['id']}/result")).text
+        assert "bob-key-123456" not in everything and "extra-secret-999" not in everything
+        assert "[secret:BOB_API_KEY]" in everything and "[secret:EXTRA_SECRET]" in everything
+        r = await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "x"})
+        await client.delete("/v1/secrets/EXTRA_SECRET")
+        r = await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "x"})
+        assert r.status_code == 409 and "EXTRA_SECRET" in r.json()["error"]["message"]
+
+
+async def test_sse_stream_replays_and_follows(database_url):
+    async with running_app(make_settings(database_url), runner=FakeRunner(slow_seconds=1)) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "first"})).json()
+        await wait_idle(client, s["id"])
+        seen = []
+
+        async def read():
+            async with client.stream("GET", f"/v1/sessions/{s['id']}/events/stream?after=2") as response:
+                assert response.headers["content-type"].startswith("text/event-stream")
+                block = {}
+                async for line in response.aiter_lines():
+                    if line.startswith("id: "):
+                        block["id"] = int(line[4:])
+                    elif line.startswith("event: "):
+                        block["event"] = line[7:]
+                    elif line.startswith("data: "):
+                        block["data"] = json.loads(line[6:])
+                    elif line == "" and block:
+                        seen.append(block)
+                        block = {}
+                        if seen[-1]["event"] == "session.state" and seen[-1]["data"]["data"]["state"] == "ended":
+                            return
+
+        reader = asyncio.create_task(read())
+        await asyncio.sleep(0.3)
+        await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "SLOW second"})
+        await wait_idle(client, s["id"], timeout=15)
+        await client.post(f"/v1/sessions/{s['id']}/archive")
+        await asyncio.wait_for(reader, 10)
+        stored = [b["id"] for b in seen if "id" in b]
+        assert stored == list(range(3, stored[-1] + 1))  # replay from after=2, then live, no gaps
+        assert any(b["event"] == "agent.message_delta" and "id" not in b for b in seen)
+        assert seen[-1]["data"]["data"] == {"state": "ended", "reason": "archived"}
+
+
+async def test_restart_moves_live_turn_to_error(database_url):
+    settings = make_settings(database_url)
+    async with running_app(settings, runner=FakeRunner(slow_seconds=30)) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "SLOW"})).json()
+        await asyncio.sleep(0.3)
+    # the server stopped during the turn; the fake runner cannot reattach
+    async with running_app(settings, runner=FakeRunner()) as client:
+        s = (await client.get(f"/v1/sessions/{s['id']}")).json()
+        assert s["state"] == "idle" and s["reason"] == "error"
+        evts = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
+        assert evts[-2]["type"] == "session.error" and "restart" in evts[-2]["data"]["message"]
+        r = await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "go on"})
+        assert r.status_code == 200
+        assert (await wait_idle(client, s["id"]))["reason"] == "end_turn"
+
+
+@pytest.mark.parametrize("body", [{}, {"agent": "pr-reviewer"}, {"agent": "pr-reviewer", "message": "x", "agent_version": 9},
+                                  {"agent": "pr-reviewer", "message": "x", "repository": {"url": "https://x/y", "branch": "m"}}])
+async def test_session_create_validation(database_url, body):
+    async with running_app(make_settings(database_url)) as client:
+        await setup_agent(client)
+        r = await client.post("/v1/sessions", json=body)
+        assert r.status_code in (404, 422) and "error" in r.json()

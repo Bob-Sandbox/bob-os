@@ -1,0 +1,104 @@
+"""The vault: secrets encrypted with Fernet under BOBOS_VAULT_KEY. Values are never returned."""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Iterable
+
+from cryptography.fernet import Fernet, InvalidToken
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import Engine
+
+from bobos_server import db
+from bobos_server.errors import ApiError
+
+NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+MAX_VALUE = 64 * 1024
+# Shorter values would redact ordinary words and digits all over the log.
+MIN_REDACT = 4
+
+
+def check_name(name: str) -> None:
+    if not NAME.match(name) or len(name) > 128:
+        raise ApiError(422, "invalid_name", f"Secret name {name!r} must match [A-Z][A-Z0-9_]*")
+
+
+class Vault:
+    def __init__(self, engine: Engine, key: str) -> None:
+        try:
+            self._fernet = Fernet(key.encode() if isinstance(key, str) else key)
+        except (ValueError, TypeError) as error:
+            raise RuntimeError("BOBOS_VAULT_KEY is not a valid Fernet key") from error
+        self.engine = engine
+
+    def set(self, name: str, value: str) -> dict:
+        check_name(name)
+        if not isinstance(value, str) or not value:
+            raise ApiError(422, "invalid_value", "Secret value must be a nonempty string")
+        if len(value.encode()) > MAX_VALUE:
+            raise ApiError(422, "invalid_value", "Secret value is larger than 64 KB")
+        updated = db.now()
+        stmt = insert(db.secrets).values(name=name, ciphertext=self._fernet.encrypt(value.encode()), updated_at=updated)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["name"], set_={"ciphertext": stmt.excluded.ciphertext, "updated_at": updated}
+        )
+        with self.engine.begin() as conn:
+            conn.execute(stmt)
+        return {"name": name, "updated_at": db.iso(updated)}
+
+    def list(self) -> list[dict]:
+        with self.engine.connect() as conn:
+            rows = conn.execute(select(db.secrets.c.name, db.secrets.c.updated_at).order_by(db.secrets.c.name))
+            return [{"name": r.name, "updated_at": db.iso(r.updated_at)} for r in rows]
+
+    def delete(self, name: str) -> bool:
+        check_name(name)
+        with self.engine.begin() as conn:
+            return conn.execute(delete(db.secrets).where(db.secrets.c.name == name)).rowcount > 0
+
+    def exists(self, name: str) -> bool:
+        with self.engine.connect() as conn:
+            return conn.execute(select(db.secrets.c.name).where(db.secrets.c.name == name)).first() is not None
+
+    def values(self, names: Iterable[str] | None = None) -> dict[str, str]:
+        """Decrypted values, for building a sandbox's environment and the redactor. Server-internal."""
+        query = select(db.secrets.c.name, db.secrets.c.ciphertext)
+        if names is not None:
+            query = query.where(db.secrets.c.name.in_(list(names)))
+        result: dict[str, str] = {}
+        with self.engine.connect() as conn:
+            for row in conn.execute(query):
+                try:
+                    result[row.name] = self._fernet.decrypt(row.ciphertext).decode()
+                except InvalidToken as error:
+                    raise ApiError(500, "vault_key_mismatch", f"Secret {row.name} cannot be decrypted with BOBOS_VAULT_KEY") from error
+        return result
+
+
+class Redactor:
+    """Replaces every secret value in text and JSON with `[secret:NAME]`."""
+
+    def __init__(self, values: dict[str, str]) -> None:
+        # Longest first, so a value that contains another is replaced whole.
+        self._pairs = sorted(
+            ((v, f"[secret:{k}]") for k, v in values.items() if v and len(v) >= MIN_REDACT),
+            key=lambda pair: -len(pair[0]),
+        )
+
+    def text(self, value: str) -> str:
+        for secret, mark in self._pairs:
+            if secret in value:
+                value = value.replace(secret, mark)
+        return value
+
+    def __call__(self, value: Any) -> Any:
+        if not self._pairs:
+            return value
+        if isinstance(value, str):
+            return self.text(value)
+        if isinstance(value, dict):
+            return {self.text(k) if isinstance(k, str) else k: self(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self(v) for v in value]
+        return value
