@@ -8,7 +8,7 @@ name: images
 
 on:
   push:
-    branches: [main, dist/ci] # TEMPORARY: dist/ci
+    branches: [main]
   pull_request:
     paths:
       - VERSION
@@ -65,22 +65,17 @@ jobs:
       push: ${{ steps.plan.outputs.push }}
       matrix: ${{ steps.plan.outputs.matrix }}
       version: ${{ steps.plan.outputs.version }}
-      layout: ${{ steps.plan.outputs.layout }}
       sha_tag: ${{ steps.plan.outputs.sha_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # TEMPORARY until dist-server adds VERSION: remove this step at merge time.
-      - name: Create VERSION if missing (temporary)
-        run: test -f VERSION || sed -n 's/^version = "\(.*\)"/\1/p' server/pyproject.toml | head -1 > VERSION
       - id: plan
         name: Plan
         env:
           EVENT: ${{ github.event_name }}
-          # TEMPORARY (dist/ci iteration): the fallbacks after || ; remove at merge time.
-          INPUT_PUSH: ${{ inputs.push || (github.ref == 'refs/heads/dist/ci' && 'true' || '') }}
-          INPUT_PLATFORMS: ${{ inputs.platforms || (github.ref == 'refs/heads/dist/ci' && 'amd64' || '') }}
+          INPUT_PUSH: ${{ inputs.push }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
           SHA: ${{ github.sha }}
         run: |
           if [ "$EVENT" = pull_request ]; then push=false
@@ -97,7 +92,6 @@ jobs:
             echo "push=$push"
             echo "matrix=$matrix"
             echo "version=$(.github/scripts/version.sh)"
-            echo "layout=$(.github/scripts/sandbox-layout.sh)"
             echo "sha_tag=sha-${SHA::7}"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -136,41 +130,17 @@ jobs:
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             org.opencontainers.image.title=bobos-${{ matrix.image }}
 
-      # Where the image is built from. With the older two-file sandbox layout the base image is
-      # built first into an OCI layout and given to the native build as a named context.
-      - id: base
-        name: Build the sandbox base image (older layout only)
-        if: matrix.image == 'sandbox' && needs.prepare.outputs.layout == 'layered'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: images/sandbox/Containerfile
-          platforms: ${{ matrix.platform }}
-          build-args: BOBOS_VERSION=${{ needs.prepare.outputs.version }}
-          outputs: type=oci,dest=${{ runner.temp }}/sandbox-base,tar=false
-          provenance: false
-          sbom: false
-          cache-from: type=gha,scope=sandbox-base-${{ matrix.arch }}
-          cache-to: type=gha,scope=sandbox-base-${{ matrix.arch }},mode=max
+      # Where each image is built from (images/README.md): the one place to change if that moves.
       - id: src
         name: Build inputs
         env:
           KIND: ${{ matrix.image }}
-          LAYOUT: ${{ needs.prepare.outputs.layout }}
-          BASE_DIR: ${{ runner.temp }}/sandbox-base
         run: |
-          contexts=""
           # The OCI label values; the Containerfiles also get them from the labels below.
           args="BOBOS_VERSION=$VERSION"$'\n'"VCS_REF=$GITHUB_SHA"$'\n'"BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)"$'\n'"SOURCE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          target=""
-          case "$KIND/$LAYOUT" in
-            server/*) context=. file=images/server/Containerfile ;;
-            sandbox/single) context=. file=images/sandbox/Containerfile target=native ;;
-            sandbox/layered)
-              digest="$(jq -r '.manifests[0].digest' "$BASE_DIR/index.json")"
-              context=images/sandbox-native file=images/sandbox-native/Containerfile
-              contexts="runtime=./runtime"$'\n'"sandbox=./sandbox"$'\n'"bobos-sandbox-base=oci-layout://$BASE_DIR@$digest"
-              args="$args"$'\n'"BASE_IMAGE=bobos-sandbox-base" ;;
+          case "$KIND" in
+            server) file=images/server/Containerfile target="" ;;
+            sandbox) file=images/sandbox/Containerfile target=native ;;
           esac
           if [ "$PUSH" = true ]; then
             outputs="type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true"
@@ -178,21 +148,18 @@ jobs:
             outputs="type=docker,name=bobos-$KIND:scan"
           fi
           {
-            echo "context=$context"
             echo "file=$file"
             echo "target=$target"
             echo "outputs=$outputs"
-            echo "contexts<<EOF"; echo "$contexts"; echo "EOF"
             echo "args<<EOF"; echo "$args"; echo "EOF"
           } | tee -a "$GITHUB_OUTPUT"
       - id: build
         name: Build${{ needs.prepare.outputs.push == 'true' && ' and push by digest' || '' }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: ${{ steps.src.outputs.context }}
+          context: .
           file: ${{ steps.src.outputs.file }}
           target: ${{ steps.src.outputs.target }}
-          build-contexts: ${{ steps.src.outputs.contexts }}
           build-args: ${{ steps.src.outputs.args }}
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}

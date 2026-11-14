@@ -15,8 +15,8 @@ These GitHub Actions workflows build, test, release and deploy Bob OS. The contr
 Scripts in `.github/scripts/`:
 
 - `version.sh` prints the content of `VERSION`.
-- `sandbox-layout.sh` says how the sandbox image is built. It is the one place to change if the Containerfiles move.
 - `build-local-images.sh` builds the sandbox images for the integration tests.
+- `pytest_docker_known.py` skips, with the reason, the tests known not to work on Docker. Today that is one test of the optional agno backend: on Docker its sandbox network blocks traffic between containers on the same network.
 - `deploy-remote.sh` is the host side of `deploy.yml`.
 
 ## Setup (once, by a repository admin)

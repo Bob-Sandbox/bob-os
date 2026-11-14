@@ -4,7 +4,7 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main, dist/ci] # TEMPORARY: dist/ci
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -177,21 +177,21 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: "*/uv.lock"
-      # TEMPORARY until dist-server adds VERSION: remove this step at merge time.
-      - name: Create VERSION if missing (temporary)
-        run: test -f VERSION || sed -n 's/^version = "\(.*\)"/\1/p' server/pyproject.toml | head -1 > VERSION
       - name: Build the sandbox images
         run: sh .github/scripts/build-local-images.sh ci
       - name: Sandbox integration tests
         working-directory: sandbox
         run: uv sync && uv run --no-sync pytest -m "integration and not paid" -rs
+      # The plugin skips, with the reason in the summary, the tests known not to work on Docker.
       - name: Runtime integration tests
         if: success() || failure()
         working-directory: runtime
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.github/scripts
         run: |
           uv sync
           sh agno-patches/apply.sh .venv/lib/python3.12/site-packages
-          uv run --no-sync pytest -m "integration and not paid" -rs
+          uv run --no-sync pytest -m "integration and not paid" -rs -p pytest_docker_known
       - name: Server integration tests (native backend)
         if: success() || failure()
         working-directory: server
