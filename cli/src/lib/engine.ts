@@ -112,8 +112,9 @@ export const POSTGRES_IMAGE = "docker.io/library/postgres:17";
 export function nativeImage(version: string): string {
   return `bobos-sandbox-native:${version}`;
 }
-export function serverImage(version: string): string {
-  return `bobos-server:${version}`;
+/** The agno backend needs a server built with the Agno patches, tagged `<version>-agno`. */
+export function serverImage(version: string, backend: "native" | "agno" = "native"): string {
+  return backend === "agno" ? `bobos-server:${version}-agno` : `bobos-server:${version}`;
 }
 export function sandboxImage(version: string): string {
   return `bobos-sandbox:${version}`;
@@ -164,7 +165,7 @@ export const commands = {
   stop: (name: string) => ["stop", "-t", "10", name],
   remove: (name: string) => ["rm", "-f", name],
   volumeRemove: (name: string) => ["volume", "rm", name],
-  networkRemove: (name: string) => ["network", "rm", name],
+  networkRemove: (name: string) => ["network", "rm", "-f", name],
   /** Sandboxes of this stack, created by the server: `<project>-sbx-<hex>`. */
   listSandboxes: (n: StackNames) => [
     "ps", "-a", "--filter", `name=^${n.sandboxPrefix}`, "--format", "{{.Names}}",
@@ -217,7 +218,7 @@ export const commands = {
     ];
     for (const v of SERVER_SECRET_VARS) args.push("-e", v);
     if (s.fakeBob) args.push("-e", "BOBOS_FAKE_BOB=1");
-    args.push(serverImage(s.version));
+    args.push(serverImage(s.version, s.backend));
     return args;
   },
 };

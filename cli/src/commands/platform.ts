@@ -70,14 +70,22 @@ function containerState(engine: string, name: string): { exists: boolean; runnin
   }
 }
 
-/** The three images, in build order. Each later one builds on or uses the ones before it. */
-export function imagePlan(version: string): { kind: ImageKind; image: string; args: string[] }[] {
+/** The images of a backend, in build order. Each later one builds on or uses the ones before it. */
+export function imagePlan(
+  version: string,
+  backend: "native" | "agno" = "native",
+): { kind: ImageKind; image: string; args: string[]; env?: Record<string, string> }[] {
+  // images/sandbox/build.sh and images/server/build.sh take a full tag;
+  // images/sandbox-native/build.sh takes the version and builds on bobos-sandbox:<version>.
+  const base = { kind: "sandbox" as const, image: sandboxImage(version), args: [sandboxImage(version)] };
+  if (backend === "agno") {
+    const server = serverImage(version, "agno");
+    return [base, { kind: "server", image: server, args: [server], env: { BOBOS_AGNO_PATCHES: "1" } }];
+  }
   return [
-    // images/sandbox/build.sh and images/server/build.sh take a full tag;
-    // images/sandbox-native/build.sh takes the version and builds on bobos-sandbox:<version>.
-    { kind: "sandbox", image: sandboxImage(version), args: [sandboxImage(version)] },
+    base,
     { kind: "sandbox-native", image: nativeImage(version), args: [version] },
-    { kind: "server", image: serverImage(version), args: [serverImage(version)] },
+    { kind: "server", image: serverImage(version), args: [serverImage(version)], env: { BOBOS_AGNO_PATCHES: "0" } },
   ];
 }
 
@@ -89,6 +97,7 @@ async function buildImage(
   kind: ImageKind,
   image: string,
   args: string[],
+  extraEnv: Record<string, string> = {},
 ): Promise<number> {
   const script = join(root, "images", kind, "build.sh");
   if (!existsSync(script)) {
@@ -98,7 +107,7 @@ async function buildImage(
   const start = Date.now();
   const code = await runVisible("sh", [script, ...args], {
     cwd: root,
-    env: { ...process.env, BOBOS_ENGINE: engine },
+    env: { ...process.env, ...extraEnv, BOBOS_ENGINE: engine },
   });
   if (code !== 0) throw new Error(`Building the ${kind} image failed (exit ${code}).`);
   const secs = (Date.now() - start) / 1000;
@@ -139,16 +148,16 @@ async function up(
   const engine = detectEngine(config.engine);
   const version = opts.tag || process.env.BOBOS_IMAGE_TAG || cliVersion();
   if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(version)) throw new Error(`Invalid image tag "${version}".`);
-  const backend = opts.backend;
+  const backend = opts.backend || process.env.BOBOS_SANDBOX_BACKEND || "native";
   if (backend !== "native" && backend !== "agno") throw new Error(`Unknown backend "${backend}". Use native or agno.`);
   const names = stackNames(project);
   step(`Engine: ${engine}. Project: ${project}. Port: ${port}.`);
 
   // 1. Images: sandbox, then sandbox-native on top of it, then the server.
-  for (const { kind, image, args } of imagePlan(version)) {
+  for (const { kind, image, args, env } of imagePlan(version, backend)) {
     const present = exists(engine, commands.imageExists(image));
     if (opts.rebuild || (!present && opts.build !== false)) {
-      await buildImage(engine, findSourceRoot(), kind, image, args);
+      await buildImage(engine, findSourceRoot(), kind, image, args, env);
     } else if (!present) {
       throw new Error(`Image ${image} does not exist. Run \`bobos up\` without --no-build to build it.`);
     } else {
@@ -214,7 +223,7 @@ async function up(
       undefined,
   };
   // A rebuilt image keeps its tag; its id makes the server be replaced too.
-  const imageId = run(engine, ["image", "inspect", "--format", "{{.Id}}", serverImage(version)]).stdout.trim();
+  const imageId = run(engine, ["image", "inspect", "--format", "{{.Id}}", serverImage(version, backend)]).stdout.trim();
   const hash = specHash({ ...spec, imageId } as ServerSpec);
   const srv = containerState(engine, names.server);
   if (srv.exists && srv.labels["bobos.spec"] !== hash) {
@@ -366,7 +375,7 @@ export function registerPlatform(program: Command): void {
     .option("--no-build", "do not build missing images")
     .option("--rebuild", "build the images even if they exist")
     .option("--fake-bob", "developer flag: run sessions with the runtime's fake Bob (no credits)")
-    .option("--backend <backend>", "developer flag: sandbox backend, native or agno", "native")
+    .option("--backend <backend>", "developer flag: sandbox backend, native or agno (default: BOBOS_SANDBOX_BACKEND, else native)")
     .option("--tag <version>", "developer flag: image version tag (default: BOBOS_IMAGE_TAG, or the CLI version)")
     .option("--timeout <seconds>", "how long to wait for the server", "120")
     .action(act(async (opts, cmd: Command) => up(cmd, opts)));

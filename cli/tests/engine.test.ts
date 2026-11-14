@@ -71,7 +71,11 @@ describe("imagePlan", () => {
     expect(imagePlan("t1")).toEqual([
       { kind: "sandbox", image: "bobos-sandbox:t1", args: ["bobos-sandbox:t1"] },
       { kind: "sandbox-native", image: "bobos-sandbox-native:t1", args: ["t1"] },
-      { kind: "server", image: "bobos-server:t1", args: ["bobos-server:t1"] },
+      { kind: "server", image: "bobos-server:t1", args: ["bobos-server:t1"], env: { BOBOS_AGNO_PATCHES: "0" } },
+    ]);
+    expect(imagePlan("t1", "agno")).toEqual([
+      { kind: "sandbox", image: "bobos-sandbox:t1", args: ["bobos-sandbox:t1"] },
+      { kind: "server", image: "bobos-server:t1-agno", args: ["bobos-server:t1-agno"], env: { BOBOS_AGNO_PATCHES: "1" } },
     ]);
   });
 
@@ -81,5 +85,6 @@ describe("imagePlan", () => {
     });
     expect(args).toContain("BOBOS_SANDBOX_IMAGE=bobos-sandbox:v");
     expect(args).toContain("BOBOS_SANDBOX_BACKEND=agno");
+    expect(args.at(-1)).toBe("bobos-server:v-agno");
   });
 });
