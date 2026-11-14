@@ -13,6 +13,7 @@ session row, in the same transaction as the event rows.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import re
@@ -481,6 +482,7 @@ class SessionManager:
         workspace = dict(row["workspace"] or {})
         if not patch:
             workspace.pop("patch", None)
+            workspace.pop("patch_base64", None)
         return {"session": public(row), "answer": row["answer"], "usage": row["usage"] or {},
                 "workspace": workspace}
 
@@ -655,6 +657,10 @@ class SessionManager:
             outcome = Outcome("error", None, "", error=failure or "The turn ended without a result")
         result = redact(outcome.result or {})
         workspace = result.get("workspace") if isinstance(result.get("workspace"), dict) else None
+        if workspace and isinstance(workspace.get("patch_base64"), str):
+            # The exact bytes of a patch that is not UTF-8: redact them as bytes.
+            raw = base64.b64decode(workspace["patch_base64"])
+            workspace["patch_base64"] = base64.b64encode(redact.bytes(raw)).decode()
         turn_usage = result.get("usage") if isinstance(result.get("usage"), dict) else None
         stop = outcome.stop_reason
         if outcome.status == "completed":

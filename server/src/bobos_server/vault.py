@@ -92,6 +92,11 @@ class Redactor:
                 value = value.replace(secret, mark)
         return value
 
+    def bytes(self, value: bytes) -> bytes:
+        for secret, mark in self._pairs:
+            value = value.replace(secret.encode(), mark.encode())
+        return value
+
     def __call__(self, value: Any) -> Any:
         if not self._pairs:
             return value

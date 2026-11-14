@@ -164,3 +164,21 @@ def test_usage_never_goes_down():
     assert u["total_cost"] == 1.5 and u["last_turn_cost"] == 0.0
     u = _usage({"total_cost": 1.5}, {"cost": 0.25, "total_cost": 0.0})
     assert u["total_cost"] == 1.75
+
+
+def test_redactor_bytes():
+    assert Redactor({"K": "abcd1234"}).bytes(b"\xff abcd1234 \xfe") == b"\xff [secret:K] \xfe"
+
+
+def test_native_runner_passes_the_redactor_to_the_agent():
+    from bobos_server.config import Settings
+    from bobos_server.runner import NativeRunner, TurnRequest
+
+    settings = Settings(database_url="x", api_token="t", vault_key="k", sandbox_image="img", checkpoint_dir="/tmp",
+                        project="bobos-dev-unit")
+    redact = Redactor({"K": "abcd1234"}).text
+    request = TurnRequest(session_id="sesn_x", run_id="r", agent_id="a", agent_version=1,
+                          definition={"name": "a", "instructions": "x"}, image="img", env={}, input="",
+                          metadata={}, redact=redact)
+    agent = NativeRunner(settings, None, "podman")._agent(request)
+    assert agent.redact is redact
