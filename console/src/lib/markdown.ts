@@ -1,6 +1,7 @@
 /**
  * Markdown to safe HTML for Bob's answers. Raw HTML in the text is shown as text, links work
  * only for http, https and mailto, and images are shown as links (nothing loads by itself).
+ * The only tags in the result are the ones marked builds itself.
  */
 
 import { Marked, type Tokens } from "marked";
@@ -20,6 +21,12 @@ export function safeHref(href: string | null | undefined): string | undefined {
 const md = new Marked({
   gfm: true,
   breaks: false,
+  // After an inline <pre>, <script>, <style> or <textarea> tag, marked marks the following text
+  // tokens as "escaped" and the default text renderer then emits them raw. Text from the lexer
+  // is never escaped yet, so clear the flag: every text token is escaped when it is rendered.
+  walkTokens(token) {
+    if (token.type === "text" && "escaped" in token) token.escaped = false;
+  },
   renderer: {
     html(token: Tokens.HTML | Tokens.Tag) {
       return escapeHtml(token.text);
