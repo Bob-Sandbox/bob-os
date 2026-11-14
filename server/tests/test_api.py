@@ -209,7 +209,7 @@ async def test_approvals(database_url):
             s = await wait_idle(client, s["id"], reason="end_turn")
             evts = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
             seq = types(evts)
-            assert seq.index("approval.requested") < seq.index("user.approval")
+            assert seq.index("approval.requested") < seq.index("user.approval") < seq.index("turn.completed")
             assert {"state": "idle", "reason": "awaiting_approval"} in [e["data"] for e in evts if e["type"] == "session.state"]
             result = (await client.get(f"/v1/sessions/{s['id']}/result")).json()
             assert ("denied" in result["answer"]) == (decision == "deny")
@@ -281,6 +281,9 @@ async def test_sse_stream_replays_and_follows(database_url):
         assert stored == list(range(3, stored[-1] + 1))  # replay from after=2, then live, no gaps
         assert any(b["event"] == "agent.message_delta" and "id" not in b for b in seen)
         assert seen[-1]["data"]["data"] == {"state": "ended", "reason": "archived"}
+        names = [(b["event"], b["data"]["data"].get("text")) for b in seen]
+        final = ("agent.message", "Done with turn 2.")
+        assert names.index(("agent.message_delta", "Done with turn 2.")) < names.index(final)
 
 
 async def test_restart_moves_live_turn_to_error(database_url):

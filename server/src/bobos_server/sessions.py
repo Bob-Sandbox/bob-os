@@ -21,6 +21,7 @@ from collections import defaultdict
 from typing import Any, AsyncIterator
 from uuid import uuid4
 
+from agno.exceptions import RunCancelledException
 from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 
@@ -358,21 +359,35 @@ class SessionManager:
         request = self._requests.get(session_id)
         if request is None or request.run_id != row["run_id"]:
             raise ApiError(409, "turn_not_live", "The turn that asked for this approval is not live on this server")
-        try:
-            await self.runner.decide(request, approval_id, decision == "allow")
-        except (LookupError, ValueError) as error:
-            raise ApiError(409, "approval_not_pending", str(error)) from error
-
         def change(current: dict) -> tuple[list, dict]:
+            if current["run_id"] != request.run_id or not any(
+                    a["id"] == approval_id for a in current["pending_approvals"] or []):
+                raise ApiError(404, "not_found", f"Approval {approval_id!r} is not pending on this session")
             left = [a for a in current["pending_approvals"] or [] if a["id"] != approval_id]
             items = [("user.approval", {"approval_id": approval_id, "decision": decision})]
             updates: dict[str, Any] = {"pending_approvals": left}
-            if not left and current["state"] == "idle" and current["run_id"] == request.run_id:
+            if not left and current["state"] == "idle":
                 items.append(("session.state", {"state": "running", "reason": None}))
                 updates.update(state="running", reason=None)
             return items, updates
 
+        # Logged before delivery, so the decision precedes everything the turn does after it.
         row = await self._append(session_id, [], fn=change)
+        try:
+            await self.runner.decide(request, approval_id, decision == "allow")
+        except (LookupError, ValueError) as error:
+            def undo(current: dict) -> tuple[list, dict]:
+                if current["run_id"] != request.run_id:
+                    return [], {}
+                items = [("session.error", {"message": f"The decision was not delivered: {error}"})]
+                updates: dict[str, Any] = {"pending_approvals": (current["pending_approvals"] or []) + pending}
+                if current["state"] == "running":
+                    items.append(("session.state", {"state": "idle", "reason": "awaiting_approval"}))
+                    updates.update(state="idle", reason="awaiting_approval")
+                return items, updates
+
+            await self._append(session_id, [], fn=undo)
+            raise ApiError(409, "approval_not_pending", str(error)) from error
         return public(row)
 
     async def archive(self, session_id: str) -> dict[str, Any]:
@@ -418,42 +433,56 @@ class SessionManager:
                 "workspace": workspace}
 
     async def follow(self, session_id: str, after: int) -> AsyncIterator[dict[str, Any]]:
-        """Stored events after `after`, then live ones (with deltas), until the session ends."""
-        await self._row(session_id)
-        queue = self.bus.subscribe(session_id)
+        """Stored events after `after`, then live ones (with deltas) in the order they happened,
+        until the session ends. Live items come from the bus; the database fills any gap."""
+        queue = self.bus.subscribe(session_id)  # before the replay, so nothing falls between
         cursor = max(after, 0)
         try:
+            row = await self._row(session_id)
+
+            async def backlog(until: int | None) -> AsyncIterator[dict[str, Any]]:
+                nonlocal cursor
+                while until is None or cursor < until:
+                    batch = await db.off_loop(self.store.events, session_id, cursor, 1000)
+                    for event in batch:
+                        if until is not None and event["seq"] > until:
+                            return
+                        cursor = event["seq"]
+                        yield event
+                    if len(batch) < 1000:
+                        return
+
+            async for event in backlog(row["last_seq"]):
+                yield event
+            if row["state"] == "ended" and cursor >= row["last_seq"]:
+                return
             while True:
-                backlog = await db.off_loop(self.store.events, session_id, cursor, 1000)
-                for event in backlog:
-                    cursor = event["seq"]
-                    yield event
-                if len(backlog) == 1000:
-                    continue
-                row = await self._row(session_id)
-                if row["state"] == "ended" and cursor >= row["last_seq"]:
-                    return
-                if cursor < row["last_seq"]:
-                    continue
                 try:
                     item = await asyncio.wait_for(queue.get(), 15)
                 except asyncio.TimeoutError:
+                    row = await self._row(session_id)
+                    async for event in backlog(row["last_seq"]):
+                        yield event
+                    if row["state"] == "ended":
+                        return
                     yield {"type": "_keepalive"}
                     continue
-                while True:
-                    if item.get("type") == "_resync":
-                        break
-                    if "seq" not in item:
-                        yield item
-                    elif item["seq"] == cursor + 1:
-                        cursor = item["seq"]
-                        yield item
-                    elif item["seq"] > cursor + 1:
-                        break  # missed some: read them from the database
-                    try:
-                        item = queue.get_nowait()
-                    except asyncio.QueueEmpty:
-                        break
+                if item.get("type") == "_resync":
+                    async for event in backlog(None):
+                        yield event
+                    continue
+                if "seq" not in item:
+                    yield item  # a delta: not stored, in order with the stored events around it
+                    continue
+                if item["seq"] <= cursor:
+                    continue
+                if item["seq"] > cursor + 1:
+                    async for event in backlog(item["seq"] - 1):
+                        yield event
+                cursor = item["seq"]
+                yield item
+                if item["type"] == "session.state" and item["data"].get("state") == "ended":
+                    return
         finally:
             self.bus.unsubscribe(session_id, queue)
 
@@ -483,6 +512,8 @@ class SessionManager:
                 log.info("turn %s of %s detached for shutdown", run_id, session_id)
                 raise
             failure = "The turn was stopped on the server"
+        except RunCancelledException:
+            final = {"status": "CANCELLED", "content": "Run cancelled"}
         except Exception as error:  # the turn failed outside the agent's own error handling
             log.exception("turn %s of %s failed", run_id, session_id)
             failure = f"{type(error).__name__}: {error}"

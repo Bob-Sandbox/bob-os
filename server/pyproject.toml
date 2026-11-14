@@ -13,6 +13,7 @@ dependencies = [
     "pyyaml",
     "httpx",
     "python-multipart",
+    "bobos-runtime",
 ]
 
 [dependency-groups]
@@ -28,6 +29,15 @@ packages = ["src/bobos_server"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = [
+    "integration: real sandboxes with fake Bob; needs the engine and the sandbox image",
+    "paid: real Bob; costs credits; needs BOB_API_KEY",
+]
+addopts = "-m \"not integration and not paid\""
 
 [project.scripts]
 bobos-server = "bobos_server.app:main"
+
+[tool.uv.sources]
+bobos-runtime = { path = "../runtime", editable = true }
+bob-agent-sdk = { path = "../runtime/vendor/bob-agent-sdk" }

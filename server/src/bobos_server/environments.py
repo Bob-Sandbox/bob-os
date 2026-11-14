@@ -173,7 +173,7 @@ class EnvironmentStore:
         result = {**spec, "image": row["image"], "base_image": self._base(spec), "status": row["status"],
                   "warnings": row.get("warnings") or [], "archived": row["archived"],
                   "created_at": db.iso(row["created_at"]), "updated_at": db.iso(row["updated_at"])}
-        if row["status"] == "failed" or row.get("build_log"):
+        if row["status"] == "failed":
             result["build_log"] = row.get("build_log") or ""
         return result
 
