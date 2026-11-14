@@ -10,7 +10,7 @@ describe("bobos console", () => {
     expect(new URL(url).search).toBe("");
   });
 
-  it("--print prints the URL of the project's stack with its token", async () => {
+  it("--print prints the URL with the token of a stack migrated from an old config.<project>.json", async () => {
     const home = tempHome();
     writeFileSync(join(home, "config.dev.json"), JSON.stringify({ project: "dev", api_url: "http://127.0.0.1:7730", api_token: "bobos_tok", port: 7730 }));
     const r = await runCli(["--project", "dev", "console", "--print"], { env: { BOBOS_HOME: home, BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined } });
@@ -28,7 +28,7 @@ describe("bobos console", () => {
   it("fails without a stack or a token", async () => {
     const r = await runCli(["console", "--print"], { env: { BOBOS_HOME: tempHome(), BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined } });
     expect(r.code).toBe(1);
-    expect(r.stderr).toMatch(/bobos up/);
+    expect(r.stderr).toMatch(/bobos local up/);
     const n = await runCli(["console", "--print"], { env: { BOBOS_HOME: tempHome(), BOBOS_API_URL: "http://h:1", BOBOS_API_TOKEN: undefined } });
     expect(n.code).toBe(1);
     expect(n.stderr).toMatch(/No API token/);

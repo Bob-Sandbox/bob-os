@@ -144,6 +144,16 @@ function registerEnvironments(program: Command): void {
     );
 
   envs
+    .command("rebuild <name>")
+    .description("Build the image of an environment again")
+    .action(
+      act(async (name: string, _opts, cmd: Command) => {
+        const res = await clientOf(cmd).post<any>(`/v1/environments/${enc(name)}/rebuild`);
+        reportMutation(cmd, res ?? { name }, `Rebuilding environment ${name}${res?.status ? ` (${res.status})` : ""}. Check it with \`bobos environments get ${name}\`.`);
+      }),
+    );
+
+  envs
     .command("archive <name>")
     .description("Archive an environment")
     .action(

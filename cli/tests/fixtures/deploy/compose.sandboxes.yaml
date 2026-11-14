@@ -1,0 +1,17 @@
+# The sandbox side of the bundle (docs/DISTRIBUTION.md sections 3 and 7).
+#
+# Phase 1: one one-shot service that pulls the sandbox image into the engine that runs the
+# sandboxes, so that the first session does not wait for a download. Use it with compose.yaml:
+#
+#   podman compose -f compose.yaml -f compose.sandboxes.yaml up -d
+#
+# Phase 2 puts the sandbox runner here.
+
+services:
+  sandbox-image:
+    image: ${BOBOS_SANDBOX_IMAGE:?set BOBOS_SANDBOX_IMAGE in .env (see .env.example)}
+    pull_policy: missing
+    # Prints the version and exits; the point is the pull.
+    command: ["python", "-c", "import bobos_sandbox; print('sandbox image', bobos_sandbox.__version__)"]
+    restart: "no"
+    network_mode: none

@@ -1,8 +1,12 @@
-import { imagePlan } from "../src/commands/platform.js";
-import { commands, databaseUrl, environmentImages, SERVER_SECRET_VARS, stackNames } from "../src/lib/engine.js";
+import { resolve } from "node:path";
+import { buildPlan, redactEnv } from "../src/commands/local.js";
+import { bundleFiles, composeArgs, composeFiles, composeProvider, parseComposePs } from "../src/lib/compose.js";
+import { environmentImages, stackNames } from "../src/lib/engine.js";
 
-describe("engine commands", () => {
-  it("uses the CONTRACTS names for the default project", () => {
+const BUNDLE = resolve(import.meta.dirname, "fixtures", "deploy");
+
+describe("stack names", () => {
+  it("keeps the names of the pre-0.2 stack", () => {
     expect(stackNames("bobos")).toEqual({
       network: "bobos",
       pgVolume: "bobos-pgdata",
@@ -13,84 +17,69 @@ describe("engine commands", () => {
       sandboxNetwork: "bobos-sbx-net",
     });
   });
+});
 
-  it("prefixes every resource with the project", () => {
-    const n = stackNames("bobos-cli-test");
-    expect(Object.values(n).every((v) => v.startsWith("bobos-cli-test"))).toBe(true);
+describe("compose", () => {
+  it("builds the compose arguments of a stack", () => {
+    expect(composeArgs("dev", ["compose.yaml", "compose.sandboxes.yaml"], ["up", "-d"])).toEqual([
+      "compose", "-p", "dev", "--env-file", ".env", "-f", "compose.yaml", "-f", "compose.sandboxes.yaml", "up", "-d",
+    ]);
   });
 
-  it("builds the server command without secret values on the command line", () => {
-    const args = commands.serverRun({
-      project: "bobos-cli-test",
-      port: 7711,
-      version: "0.1.0",
-      socket: "/run/podman/podman.sock",
-      dbPassword: "s3cret",
-      fakeBob: true,
-      serverEngine: "podman-remote",
-      backend: "native",
-      sandboxRef: "localhost/bobos-sandbox-native:0.1.0",
-    });
-    const line = args.join(" ");
-    expect(args.slice(0, 2)).toEqual(["run", "-d"]);
-    expect(line).toContain("--name bobos-cli-test-server");
-    expect(line).toContain("--network bobos-cli-test");
-    expect(line).toContain("-p 127.0.0.1:7711:7700");
-    expect(line).toContain("-v /run/podman/podman.sock:/var/run/docker.sock");
-    expect(line).toContain("-v bobos-cli-test-checkpoints:/var/lib/bobos/checkpoints");
-    expect(line).toContain("-e DOCKER_HOST=unix:///var/run/docker.sock");
-    expect(line).toContain("-e BOBOS_SANDBOX_IMAGE=localhost/bobos-sandbox-native:0.1.0");
-    expect(line).toContain("-e BOBOS_SANDBOX_BACKEND=native");
-    expect(line).toContain("-e BOBOS_ENGINE=podman-remote");
-    expect(line).toContain("-e CONTAINER_HOST=unix:///var/run/docker.sock");
-    expect(line).toContain("-e BOBOS_FAKE_BOB=1");
-    for (const v of SERVER_SECRET_VARS) {
-      const i = args.indexOf(v);
-      expect(i).toBeGreaterThan(0);
-      expect(args[i - 1]).toBe("-e");
-    }
-    expect(line).not.toContain("s3cret");
-    expect(args.at(-1)).toBe("bobos-server:0.1.0");
+  it("names the provider behind podman compose", () => {
+    expect(composeProvider('>>>> Executing external compose provider "/opt/homebrew/bin/docker-compose". Please see')).toBe("docker-compose");
+    expect(composeProvider('>>>> Executing external compose provider "/usr/bin/podman-compose". <<<<')).toBe("podman-compose");
+    expect(composeProvider("podman-compose version 1.2.0")).toBe("podman-compose");
+    expect(composeProvider("???")).toBe("unknown");
   });
 
-  it("builds the Postgres command with the password from the environment", () => {
-    const args = commands.postgresRun("bobos");
-    expect(args).toContain("docker.io/library/postgres:17");
-    expect(args).toContain("bobos-pgdata:/var/lib/postgresql/data");
-    expect(args).toContain("POSTGRES_PASSWORD");
-    expect(args.join(" ")).not.toMatch(/-p /);
+  it("copies the compose files of the bundle, not its .env files or README", () => {
+    expect(bundleFiles(BUNDLE)).toEqual(["compose.sandboxes.yaml", "compose.yaml"]);
   });
 
-  it("points the database URL at the Postgres container", () => {
-    expect(databaseUrl("bobos", "pw")).toBe("postgresql://bobos:pw@bobos-postgres:5432/bobos");
+  it("names both compose files on the command line (podman-compose ignores COMPOSE_FILE)", () => {
+    expect(composeFiles(BUNDLE)).toEqual(["compose.yaml", "compose.sandboxes.yaml"]);
+    expect(composeFiles("/nonexistent")).toEqual(["compose.yaml"]);
+  });
+
+  it("reads compose ps from Docker Compose (array or lines) and podman-compose", () => {
+    expect(parseComposePs('[{"Service":"server","Name":"b-server-1","State":"running","Health":"healthy"}]')).toEqual([
+      { service: "server", name: "b-server-1", state: "running", health: "healthy" },
+    ]);
+    expect(parseComposePs('{"Service":"a","Name":"x","State":"exited"}\n{"Service":"b","Name":"y","State":"running"}').map((s) => s.service)).toEqual(["a", "b"]);
+    expect(parseComposePs('[{"Names":["b_server_1"],"State":"running","Labels":{"com.docker.compose.service":"server"}}]')).toEqual([
+      { service: "server", name: "b_server_1", state: "running", health: undefined },
+    ]);
+    expect(parseComposePs("")).toEqual([]);
+  });
+
+  it("never shows a secret of the .env in a plan", () => {
+    const text = redactEnv({ BOBOS_API_TOKEN: "tok", BOBOS_VAULT_KEY: "key", POSTGRES_PASSWORD: "pw", BOBOS_PORT: "1" }, ["BOBOS_API_TOKEN"]);
+    expect(text).toContain("BOBOS_API_TOKEN=<generated>");
+    expect(text).toContain("BOBOS_VAULT_KEY=<kept>");
+    expect(text).toContain("BOBOS_PORT=1");
+    expect(text).not.toMatch(/tok\b|=key|=pw/);
   });
 });
 
-describe("imagePlan", () => {
-  it("builds sandbox, then sandbox-native on it, then the server, with each script's arguments", () => {
-    expect(imagePlan("t1")).toEqual([
-      { kind: "sandbox", image: "bobos-sandbox:t1", args: ["bobos-sandbox:t1"] },
-      { kind: "sandbox-native", image: "bobos-sandbox-native:t1", args: ["t1"] },
-      { kind: "server", image: "bobos-server:t1", args: ["bobos-server:t1"], env: { BOBOS_AGNO_PATCHES: "0" } },
-    ]);
-    expect(imagePlan("t1", "agno")).toEqual([
-      { kind: "sandbox", image: "bobos-sandbox:t1", args: ["bobos-sandbox:t1"] },
-      { kind: "server", image: "bobos-server:t1-agno", args: ["bobos-server:t1-agno"], env: { BOBOS_AGNO_PATCHES: "1" } },
+describe("buildPlan", () => {
+  it("builds the sandbox and the server with the scripts of images/", () => {
+    expect(buildPlan("/src", "0.2.0", "native")).toEqual([
+      { image: "bobos-sandbox:0.2.0", argv: ["sh", "/src/images/sandbox/build.sh", "bobos-sandbox:0.2.0"], env: { BOBOS_SANDBOX_TARGET: "native" } },
+      { image: "bobos-server:0.2.0", argv: ["sh", "/src/images/server/build.sh", "bobos-server:0.2.0"], env: { BOBOS_AGNO_PATCHES: "0" } },
     ]);
   });
 
-  it("falls back to the plain sandbox image name for the agno backend", () => {
-    const args = commands.serverRun({
-      project: "p", port: 1, version: "v", socket: "/s", dbPassword: "x", serverEngine: "docker", backend: "agno",
-    });
-    expect(args).toContain("BOBOS_SANDBOX_IMAGE=bobos-sandbox:v");
-    expect(args).toContain("BOBOS_SANDBOX_BACKEND=agno");
-    expect(args.at(-1)).toBe("bobos-server:v-agno");
+  it("builds the agno sandbox target and the patched server for the agno backend", () => {
+    expect(buildPlan("/src", "v", "agno")).toEqual([
+      { image: "bobos-sandbox:v-agno", argv: ["sh", "/src/images/sandbox/build.sh", "bobos-sandbox:v-agno"], env: { BOBOS_SANDBOX_TARGET: "agno" } },
+      { image: "bobos-server:v-agno", argv: ["sh", "/src/images/server/build.sh", "bobos-server:v-agno"], env: { BOBOS_AGNO_PATCHES: "1" } },
+    ]);
   });
 });
 
 describe("environmentImages", () => {
-  it("finds only the project's environment images", () => {
+  it("finds only the stack's environment images", () => {
     const listed = [
       "localhost/bobos-cli-test-env-python-dev:2735af45c43d",
       "bobos-cli-test-env-node:abc",

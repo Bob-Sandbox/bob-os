@@ -1,27 +1,51 @@
 #!/bin/sh
-# A fake `podman` for the CLI tests. It records every call in $FAKE_ENGINE_LOG
-# and answers as an engine on which the images exist and no stack runs yet.
+# A fake `podman` (and `docker`) for the CLI tests. It never touches a real engine.
+# It records the arguments of every call in $FAKE_ENGINE_LOG,
+# and answers as an engine on which no stack runs yet.
+# FAKE_LEGACY=1 makes it answer as an engine with a stack of the old `bobos up`.
+# FAKE_PROVIDER sets what `podman compose version` reports (default docker-compose).
+if [ "$1" = "compose" ]; then
+  echo "$*" >> "$FAKE_ENGINE_LOG"
+  case "$*" in
+    "compose version")
+      echo ">>>> Executing external compose provider \"/usr/local/bin/${FAKE_PROVIDER:-docker-compose}\". Please see podman-compose(1) for how to disable this message. <<<<" >&2
+      echo "Docker Compose version v2.29.0" ;;
+    *" ps "*) echo '[{"Service":"postgres","Name":"s-postgres-1","State":"running","Health":"healthy"},{"Service":"server","Name":"s-server-1","State":"running","Health":""}]' ;;
+  esac
+  exit 0
+fi
 echo "$*" >> "$FAKE_ENGINE_LOG"
+legacy() { [ -n "${FAKE_LEGACY:-}" ]; }
+# FAKE_LEGACY=compose: the same names, but made by compose (with compose labels).
+if [ "${FAKE_LEGACY:-}" = "compose" ]; then labels='{"com.docker.compose.project":"x"}'; else labels='{"bobos.project":"x"}'; fi
 case "$1 $2" in
   "version --format") echo '{"Client":{"Version":"5.6.2"}}' ;;
   "info --format") echo "/run/podman/podman.sock" ;;
   "container inspect")
     case "$3" in
       *-sbx-*) echo '[{"State":{"Running":true},"Config":{"Labels":{}}}]' ;;
+      *-server|*-postgres) if legacy; then echo "[{\"State\":{\"Running\":true},\"Config\":{\"Labels\":$labels}}]"; else exit 1; fi ;;
       *) exit 1 ;;
     esac ;;
+  "volume inspect")
+    case "$3" in
+      *-sbx-*) exit 0 ;;
+      *-pgdata|*-checkpoints) if legacy; then exit 0; else exit 1; fi ;;
+      *) exit 1 ;;
+    esac ;;
+  "network inspect")
+    case "$3" in
+      *-sbx-*) exit 0 ;;
+      *) if legacy; then echo "[{\"labels\":$labels}]"; else exit 1; fi ;;
+    esac ;;
   "image inspect")
-    # FAKE_MISSING_IMAGE does not exist until it is built.
-    if [ -n "${FAKE_MISSING_IMAGE:-}" ] && [ "$3" = "$FAKE_MISSING_IMAGE" ] && ! grep -q "^build" "$FAKE_ENGINE_LOG"; then exit 1; fi
     case "$*" in
       *RepoTags*) echo "localhost/$5" ;;
-      *"{{.Id}}"*) echo "sha256:fake" ;;
     esac ;;
   "image ls") printf '%s\n' "localhost/bobos-cli-test-env-python-dev:2735af45c43d" "localhost/bobos-env-other:1" "localhost/bobos-sandbox:0.1.0" ;;
   "network ls") printf '%s\n' "bobos-cli-test-sbx-sesn_1-1-net" "bobos-sbx-sesn_2-1-net" "podman" ;;
   "volume ls") printf '%s\n' "bobos-cli-test-sbx-sesn_1-work" "bobos-cli-test-sbx-sesn_1-home" "bobos-sbx-sesn_2-work" ;;
   "ps -a") printf '%s\n' "bobos-cli-test-sbx-sesn_1-1" "bobos-sbx-sesn_2-1" ;;
-  "run -d") echo "0123456789ab" ;;
   build*) echo "STEP 1/1: FROM fake"; echo "Successfully tagged fake" ;;
 esac
 exit 0

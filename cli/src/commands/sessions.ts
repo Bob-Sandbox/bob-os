@@ -1,17 +1,11 @@
 import chalk from "chalk";
 import type { Command } from "commander";
 import { ApiError, enc, type ApiClient } from "../lib/api.js";
-import { act, clientOf, projectOf } from "../lib/context.js";
+import { act, clientOf, targetFlag } from "../lib/context.js";
 import { fetchEvents, followEvents, type Session, type SessionEvent } from "../lib/events.js";
 import { fmt, getOutputFormat, info, money, outputDetail, outputList, print, reportMutation, sessionStateText, wantsJson } from "../lib/output.js";
 import { Renderer, usageLine } from "../lib/render.js";
 import { connect } from "./connect.js";
-import { DEFAULT_PROJECT } from "../lib/config.js";
-
-export function projectFlag(cmd: Command): string {
-  const p = projectOf(cmd);
-  return p === DEFAULT_PROJECT ? "" : ` --project ${p}`;
-}
 
 export function describeSession(cmd: Command, s: Session): void {
   outputDetail(cmd, s as unknown as Record<string, unknown>, {
@@ -59,7 +53,7 @@ async function result(client: ApiClient, cmd: Command, id: string, patch: boolea
       if (ws.patch_truncated) info(chalk.yellow("The patch is cut at 256 KB. Push the branch to get all the changes."));
     } else print(chalk.dim("(no patch)"));
   } else if (files.length > 0) {
-    print(chalk.dim(`See the patch: bobos${projectFlag(cmd)} sessions result ${id} --patch`));
+    print(chalk.dim(`See the patch: bobos${targetFlag(cmd)} sessions result ${id} --patch`));
   }
 }
 
@@ -116,8 +110,8 @@ export function registerSessions(program: Command): void {
           if (err instanceof ApiError && err.code === "environment_not_ready") {
             const env = opts.env ?? "default";
             err.message +=
-              `. Its image is still building, or its build failed. Check it with \`bobos${projectFlag(cmd)} environments get ${env}\`, ` +
-              `or wait for it with \`bobos${projectFlag(cmd)} apply <environment file> --wait\`.`;
+              `. Its image is still building, or its build failed. Check it with \`bobos${targetFlag(cmd)} environments get ${env}\`, ` +
+              `or wait for it with \`bobos${targetFlag(cmd)} apply <environment file> --wait\`.`;
           }
           throw err;
         }
@@ -127,7 +121,7 @@ export function registerSessions(program: Command): void {
         }
         reportMutation(cmd, s, `Started session ${chalk.bold(s.id)} (${s.state}).`);
         if (wantsJson(cmd)) return;
-        const p = projectFlag(cmd);
+        const p = targetFlag(cmd);
         info("");
         info(`  bobos${p} sessions connect ${s.id}    follow it, talk to it, approve actions`);
         info(`  bobos${p} sessions result ${s.id}     the answer and the changes`);
