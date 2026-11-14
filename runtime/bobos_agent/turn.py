@@ -29,6 +29,7 @@ are refused.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -46,6 +47,8 @@ PUSH_COMMAND = "/bobos:push"
 SESSION_KEY = "bob_session_id"
 CWD_KEY = "bob_session_cwd"
 WORKSPACE_KEY = "bobos"
+# The session's running totals for its limits: {"num_turns": model requests, "cost": Bobcoins}.
+USAGE_KEY = "bobos_usage"
 _STOP_REASONS = {"max_turn_requests": "max_turns"}
 
 Approve = Callable[[str, Dict[str, Any], str], Awaitable[bool]]
@@ -131,6 +134,8 @@ class Turn:
         self.workspace = Workspace(Path(cwd), session_id, session_data.setdefault(WORKSPACE_KEY, {}))
         self.output: Dict[str, Any] = empty_output()
         self.warnings: List[str] = []
+        self._bob_started = False
+        self._settings_before: Optional[bytes] = None
 
     @property
     def is_push(self) -> bool:
@@ -144,15 +149,18 @@ class Turn:
             # Fails closed when the session has run before but Bob's conversation id is gone.
             self.check_resume(earlier)
         hooks: Dict[Any, List[sdk.HookMatcher]] = {
-            event: [sdk.HookMatcher(matcher=m, hooks=[command_hook(c, path)]) for m, c in entries]
+            # timeout=None: command_hook owns the timeout and its outcome; the SDK's own 60 s
+            # timeout would cancel it first and fail the whole turn.
+            event: [sdk.HookMatcher(matcher=m, hooks=[command_hook(c, path)], timeout=None) for m, c in entries]
             for event, entries in layout.hooks.items()
         }
         options: Dict[str, Any] = {
             "cwd": data.get(CWD_KEY) if earlier and data.get(CWD_KEY) else str(path),
             "mode": layout.mode,
             "auto_approve": definition.approval == "auto",
-            "max_turns": definition.max_turns,
-            "max_cost": definition.max_cost,
+            # The session's limits: each turn gets only what earlier turns left.
+            "max_turns": self.remaining()[0],
+            "max_cost": self.remaining()[1],
             "mcp_servers": layout.mcp_servers,
             # Always on: hooks also give Bob's tool names (execute_command) to events and approvals.
             "hooks": hooks,
@@ -172,17 +180,55 @@ class Turn:
             options["can_use_tool"] = can_use_tool
         return sdk.BobAgentOptions(**options)
 
+    @property
+    def session_usage(self) -> Dict[str, Any]:
+        usage = self.session_data.setdefault(USAGE_KEY, {})
+        usage.setdefault("num_turns", 0)
+        usage.setdefault("cost", 0.0)
+        return usage
+
+    def remaining(self) -> tuple[Optional[int], Optional[float]]:
+        """What the session's `max_turns` (model requests) and `max_cost` leave for this turn."""
+        used = self.session_usage
+        turns = None if self.definition.max_turns is None else max(0, self.definition.max_turns - used["num_turns"])
+        cost = None if self.definition.max_cost is None else max(0.0, self.definition.max_cost - used["cost"])
+        return turns, cost
+
+    def exhausted(self) -> Optional[str]:
+        """The stop reason when the session has used up a limit, else None."""
+        turns, cost = self.remaining()
+        if turns is not None and turns <= 0:
+            return "max_turns"
+        if cost is not None and cost <= 0:
+            return "max_cost"
+        return None
+
     async def events(self) -> AsyncIterator[Dict[str, Any]]:
         started = time.monotonic()
         output = self.output
         try:
-            self.workspace.prepare(self.request.get("repository"))
+            # In a thread: a long clone must not block the event loop (signals, interrupts).
+            await asyncio.to_thread(self.workspace.prepare, self.request.get("repository"))
             if self.is_push:
-                message = self.workspace.push()
+                message = await asyncio.to_thread(self.workspace.push)
                 output["stop_reason"] = "end_turn"
                 output["pushed"] = True
                 yield {"type": "text", "text": message}
                 return
+            limit = self.exhausted()
+            if limit is not None:
+                # Bob does not start: the session has nothing left of this limit.
+                used = self.session_usage
+                output["stop_reason"] = limit
+                yield {"type": "text", "text": (
+                    f"This session reached its limit of {self.definition.max_turns} model requests (max_turns)."
+                    if limit == "max_turns" else
+                    f"This session reached its cost limit of {self.definition.max_cost} Bobcoins (max_cost); "
+                    f"it has spent {used['cost']:.4f}."
+                ) + " Bob was not started. Start a new session to continue."}
+                return
+            self._settings_before = self.workspace.snapshot_sdk_settings()
+            self._bob_started = True
             layout = materialize(self.definition, home=self.home, workspace=self.workspace)
             self.warnings += layout.warnings
             query = fake.query if fake.enabled() else sdk.query
@@ -217,6 +263,9 @@ class Turn:
                     # A limit or a refusal ends the turn normally: raising would make the sandbox
                     # discard the turn's work. The stop reason says why the turn ended.
                     output["stop_reason"] = _STOP_REASONS.get(message.stop_reason, message.stop_reason)
+                    used = self.session_usage
+                    used["num_turns"] += message.num_turns or 0
+                    used["cost"] += message.cost or 0.0
                     output["usage"] = {
                         "cost": message.cost or 0.0,
                         "total_cost": message.total_cost or 0.0,
@@ -233,6 +282,8 @@ class Turn:
         """Commit Bob's changes and complete the run output. Runs after every turn, also a failed one."""
         output = self.output
         try:
+            if self._bob_started:
+                self.workspace.restore_sdk_settings(self._settings_before)
             self.workspace.commit(f"Bob OS: run {self.run_id}" if self.run_id else "Bob OS: run")
             output["workspace"] = self.workspace.report()
         except Exception as error:  # Reporting must not hide the turn's own outcome.

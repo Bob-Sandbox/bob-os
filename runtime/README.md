@@ -79,8 +79,18 @@ output = run_result(final_run)   # {"stop_reason", "usage", "workspace", "warnin
   `CANCELLED`, and the workspace goes back to the last completed turn.
 - **Fake Bob.** `BOBOS_FAKE_BOB=1` in the sandbox env. Every turn writes
   `fake-<n>.txt` and says "Fake Bob turn n". `APPROVAL` in the input asks for
-  approval first, `SLOW` runs about 30 s, and `FAIL` fails the turn. See
-  `bobos_agent/fake.py`.
+  approval first, `SLOW` runs about 30 s, `FAIL` fails the turn, and `MANY` needs
+  3 model requests instead of 1. `BOBOS_FAKE_COST` sets the cost of each request
+  (default 0). See `bobos_agent/fake.py`.
+- **Limits.** `max_turns` (model requests) and `max_cost` (Bobcoins) apply to the
+  whole session. The running totals are kept in session data under `bobos_usage`.
+  Each turn gets only what is left. When nothing is left, Bob does not start: the turn
+  completes with `stop_reason` `max_turns` or `max_cost` and a message that says so.
+  A turn that fails or is cancelled on the Agno-sandbox track is rolled back, and so is
+  its usage.
+- **Patch.** `patch` is always text. When the diff is not valid UTF-8, `patch_base64`
+  also carries the exact bytes. `changed_files` paths are the real paths, not git's
+  quoted form.
 
 ## Where the definition goes in the sandbox
 

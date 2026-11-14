@@ -191,3 +191,23 @@ def test_max_turns_stops_the_turn(image: str) -> None:
     turn = result["turns"][0]
     assert turn["error"] is None
     assert turn["output"]["stop_reason"] == "max_turns", turn["output"]
+
+
+def test_max_turns_is_a_session_limit(image: str) -> None:
+    definition = {
+        "name": "session-limit-agent",
+        "instructions": "You are a terse test agent.",
+        "groups": ["read", "edit"],
+        "approval": "auto",
+        "max_turns": 2,
+    }
+    result = run_turns(image, definition, [
+        "Say hi in one word.",
+        "Create the files a.txt, b.txt and c.txt, one tool call each, each containing its own name.",
+        "Say hi again.",
+    ])
+    first, second, third = result["turns"]
+    assert first["output"]["stop_reason"] == "end_turn" and first["output"]["usage"]["num_turns"] == 1
+    assert second["output"]["stop_reason"] == "max_turns" and second["output"]["usage"]["num_turns"] == 1
+    assert third["output"]["stop_reason"] == "max_turns" and third["output"]["usage"]["cost"] == 0
+    assert "Bob was not started" in third["content"]

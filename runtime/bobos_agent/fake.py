@@ -17,6 +17,11 @@ Words in the input change the turn:
   the same callback real Bob uses. Allowed: writes `approved-<n>.txt`. Denied: says so.
 - `SLOW`: sleeps about 30 seconds in 1-second steps, sending a chunk each step.
 - `FAIL`: raises after the init message, so the run fails.
+- `MANY`: the turn needs 3 model requests instead of 1. Each request costs
+  `$BOBOS_FAKE_COST` Bobcoins (default 0). `max_turns` and `max_cost` stop the turn
+  as bob-agent-sdk does, with `stop_reason` `max_turns` or `max_cost`.
+- With hooks on (always, from the runtime), the SDK's hook bridge is installed in
+  `.bob/settings.json` of the working directory and removed at the end, as with real Bob.
 
 The fake keeps its sessions in `$HOME/.bobos/fake-bob.json`, which is in the
 sandbox's checkpointed native root. Resuming a session that file does not hold
@@ -27,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import time
 import uuid
@@ -37,6 +43,9 @@ from typing import Any
 import bob_agent_sdk as sdk
 
 ENV = "BOBOS_FAKE_BOB"
+# Bobcoins that each fake model request costs (default 0), to test max_cost without credits.
+COST_ENV = "BOBOS_FAKE_COST"
+MANY_REQUESTS = 3
 SLOW_SECONDS = 30
 
 
@@ -73,6 +82,26 @@ async def query(*, prompt: str, options: sdk.BobAgentOptions) -> AsyncIterator[A
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(state))
 
+    # As the real client does: with hooks on, the SDK installs its hook bridge in the
+    # workspace's .bob/settings.json and rewrites the file when the session closes.
+    bridge = None
+    if options.hooks is not None:
+        from bob_agent_sdk._workspace import WorkspaceFiles
+
+        bridge = WorkspaceFiles(str(cwd))
+        bridge.add_hook_bridge()
+        bridge.install()
+    try:
+        async for message in _turn(prompt, options, session_id, cwd, n, started):
+            yield message
+    finally:
+        if bridge is not None:
+            bridge.cleanup()
+
+
+async def _turn(
+    prompt: str, options: sdk.BobAgentOptions, session_id: str, cwd: Path, n: int, started: float
+) -> AsyncIterator[Any]:
     yield sdk.SystemMessage(subtype="init", data={"session_id": session_id, "cwd": str(cwd), "fake": True})
     if "FAIL" in prompt:
         raise sdk.BobSDKError("Fake Bob failed on purpose (FAIL in the input)")
@@ -90,6 +119,24 @@ async def query(*, prompt: str, options: sdk.BobAgentOptions) -> AsyncIterator[A
 
     yield say(f"Fake Bob turn {n} in mode {options.mode or 'agent'}. ")
     tool_calls = 0
+
+    # Model requests and cost, limited as bob-agent-sdk limits a real turn: it stops after the
+    # request that reaches max_turns, or that brings the cost to max_cost.
+    wanted = MANY_REQUESTS if "MANY" in prompt else 1
+    price = float(os.environ.get(COST_ENV) or 0)
+    allowed, stop = wanted, "end_turn"
+    if options.max_turns is not None and options.max_turns < allowed:
+        allowed, stop = options.max_turns, "max_turns"
+    if options.max_cost is not None and price > 0 and math.ceil(options.max_cost / price) < allowed:
+        allowed, stop = max(1, math.ceil(options.max_cost / price)), "max_cost"
+    cost = allowed * price
+    if stop != "end_turn":
+        yield say(f"Stopped after {allowed} model requests ({stop}). ")
+        yield sdk.ResultMessage(
+            session_id=session_id, stop_reason=stop, duration_ms=int((time.monotonic() - started) * 1000),
+            num_tool_calls=0, result="".join(text), num_turns=allowed, cost=cost, total_cost=cost, is_error=True,
+        )
+        return
 
     if "APPROVAL" in prompt:
         tool = sdk.ToolUseBlock(
@@ -138,7 +185,7 @@ async def query(*, prompt: str, options: sdk.BobAgentOptions) -> AsyncIterator[A
         duration_ms=int((time.monotonic() - started) * 1000),
         num_tool_calls=tool_calls,
         result="".join(text),
-        num_turns=1,
-        cost=0.0,
-        total_cost=0.0,
+        num_turns=allowed,
+        cost=cost,
+        total_cost=cost,
     )

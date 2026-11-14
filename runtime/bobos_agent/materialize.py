@@ -20,8 +20,10 @@ but was not written by Bob OS is never overwritten.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import signal
 import re
 import shutil
 from dataclasses import dataclass, field
@@ -223,6 +225,10 @@ def resolve_command(command: str, agent_dir: Path) -> str:
     return command
 
 
+# Events whose hook can stop the action; a timed-out hook denies them.
+BLOCKING_EVENTS = ("PreToolUse", "PermissionRequest")
+
+
 def block_output(event: Any, reason: str) -> dict[str, Any]:
     """Bob's hook output that blocks: a tool call is denied, other events are blocked.
 
@@ -246,16 +252,24 @@ def command_hook(command: str, cwd: Path, timeout: float = HOOK_TIMEOUT_SECONDS)
     """
 
     async def run(payload: dict[str, Any]) -> Optional[dict[str, Any]]:
+        # A process group of its own, so a timeout or a cancel ends the command and its children.
         process = await asyncio.create_subprocess_shell(
             command, cwd=str(cwd), stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True,
         )
         try:
             out, err = await asyncio.wait_for(process.communicate(json.dumps(payload).encode()), timeout)
         except asyncio.TimeoutError:
-            process.kill()
-            await process.wait()
-            return {"decision": "block", "reason": f"Hook timed out after {timeout:.0f} s: {command}"}
+            event = payload.get("hook_event_name")
+            if event in BLOCKING_EVENTS:
+                return block_output(event, f"hook timed out after {timeout:.0f} s: {command}")
+            return None  # An event that cannot be blocked goes on without the hook's output.
+        finally:
+            if process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(process.wait())
         if process.returncode == 2:
             reason = err.decode(errors="replace").strip()[:2000] or f"Blocked by hook: {command}"
             return block_output(payload.get("hook_event_name"), reason)

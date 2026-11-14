@@ -156,3 +156,17 @@ async def test_cancel_a_slow_turn(image: str, db: Any, network: str, sandbox_pre
     third, _ = await turn(agent, "three", session_id)
     assert third.status.value == "COMPLETED", third.content
     assert [f["path"] for f in run_result(third)["workspace"]["changed_files"]] == ["fake-1.txt", "fake-2.txt"]
+
+
+async def test_session_limit_survives_the_sandbox(image: str, db: Any, network: str, sandbox_prefix: str,
+                                                  tmp_path: Path) -> None:
+    # max_turns counts the session's model requests across turns, each turn in a new container.
+    sandbox = sandbox_for(image, sandbox_prefix, network, tmp_path)
+    agent = make_agent(db, sandbox, max_turns=2)
+    session_id = "sesn_" + uuid.uuid4().hex
+    for _ in range(2):
+        run, _ = await turn(agent, "hello", session_id)
+        assert run_result(run)["stop_reason"] == "end_turn"
+    third, _ = await turn(agent, "hello", session_id)
+    assert third.status.value == "COMPLETED", third.content
+    assert run_result(third)["stop_reason"] == "max_turns" and "Bob was not started" in third.content

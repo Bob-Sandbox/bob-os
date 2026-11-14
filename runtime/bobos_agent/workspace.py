@@ -9,8 +9,11 @@ git config on disk.
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,6 +60,48 @@ def validate_repository(repository: Any) -> dict[str, Optional[str]]:
     if ref is not None and (not isinstance(ref, str) or not ref or ref.startswith("-")):
         raise WorkspaceError("bobos.repository.ref must be a branch, tag or commit")
     return {"url": url, "ref": ref}
+
+
+SDK_SETTINGS = ".bob/settings.json"
+
+
+def strip_hook_bridge(settings: Any) -> Any:
+    """Settings without bob-agent-sdk's hook bridge entries, in the shape the SDK leaves behind."""
+    from bob_agent_sdk._hooks import bridge_group
+
+    if not isinstance(settings, dict) or not isinstance(settings.get("hooks"), dict):
+        return settings
+    bridge = bridge_group()
+    hooks = {}
+    for event, groups in settings["hooks"].items():
+        kept = [g for g in groups if g != bridge] if isinstance(groups, list) else groups
+        if kept:
+            hooks[event] = kept
+    result = {k: v for k, v in settings.items() if k != "hooks"}
+    if hooks:
+        result["hooks"] = hooks
+    return result
+
+
+def encode_patch(raw: bytes, limit: int = PATCH_LIMIT) -> dict[str, Any]:
+    """The patch fields of the run output.
+
+    `patch` is always text. When the diff is not valid UTF-8 (for example Latin-1 or
+    EBCDIC-converted source), `patch` shows the bad bytes as U+FFFD and `patch_base64`
+    carries the exact bytes. A truncated patch ends at a line boundary.
+    """
+    truncated = len(raw) > limit
+    if truncated:
+        cut = raw.rfind(b"\n", 0, limit) + 1
+        raw = raw[: cut or limit]
+    try:
+        return {"patch": raw.decode("utf-8"), "patch_truncated": truncated}
+    except UnicodeDecodeError:
+        return {
+            "patch": raw.decode("utf-8", errors="replace"),
+            "patch_truncated": truncated,
+            "patch_base64": base64.b64encode(raw).decode("ascii"),
+        }
 
 
 @dataclass
@@ -135,12 +180,21 @@ class Workspace:
         if repository is not None:
             repo = validate_repository(repository)
             target = self.root / REPOSITORY_DIR
-            if target.exists() and any(target.iterdir()):
-                raise WorkspaceError(f"{target} already exists and is not empty")
-            self._git("clone", "--quiet", "--no-tags", repo["url"], str(target), cwd=self.root, remote=True)
+            partial = self.root / f".{REPOSITORY_DIR}.partial"
+            # No base commit yet means no turn ever ran here: whatever a failed or killed
+            # first turn left behind is incomplete and is replaced.
+            for leftover in (target, partial):
+                if leftover.exists() or leftover.is_symlink():
+                    if leftover.is_dir() and not leftover.is_symlink():
+                        shutil.rmtree(leftover)
+                    else:
+                        leftover.unlink()
+            self._git("clone", "--quiet", "--no-tags", repo["url"], str(partial), cwd=self.root, remote=True)
             if repo["ref"]:
-                self._checkout_ref(target, repo["ref"])
-            self._git("checkout", "--quiet", "-B", branch, cwd=target)
+                self._checkout_ref(partial, repo["ref"])
+            self._git("checkout", "--quiet", "-B", branch, cwd=partial)
+            # Only a complete clone on the session branch becomes the repository.
+            os.replace(partial, target)
             self.state.update(repository=repo, path=str(target))
         else:
             if not (self.root / ".git").exists():
@@ -175,6 +229,40 @@ class Workspace:
         if added:
             path.write_text("\n".join([*lines, *added]) + "\n")
 
+    def snapshot_sdk_settings(self) -> Optional[bytes]:
+        """The bytes of `.bob/settings.json` before bob-agent-sdk adds its hook bridge to it."""
+        path = self.path / SDK_SETTINGS
+        return path.read_bytes() if path.is_file() else None
+
+    def restore_sdk_settings(self, before: Optional[bytes]) -> None:
+        """Undo what bob-agent-sdk's hook bridge did to `.bob/settings.json`, and keep Bob's own edits.
+
+        The SDK adds its bridge before Bob starts and, on close, rewrites the file with its own
+        JSON formatting. When the file means the same as before once the bridge is removed, the
+        original bytes come back. Otherwise Bob changed it: the file keeps Bob's change, without
+        the bridge (which a cut-off turn can leave in place).
+        """
+        path = self.path / SDK_SETTINGS
+        if not path.is_file():
+            return
+        try:
+            now = json.loads(path.read_text())
+        except (ValueError, UnicodeDecodeError):
+            return  # Not JSON: Bob (or the user) wrote it as it is.
+        cleaned = strip_hook_bridge(now)
+        if before is not None:
+            try:
+                if strip_hook_bridge(json.loads(before)) == cleaned:
+                    path.write_bytes(before)
+                    return
+            except (ValueError, UnicodeDecodeError):
+                pass
+        elif cleaned == {}:
+            path.unlink()  # The SDK created the file and nothing else is in it.
+            return
+        if cleaned != now:
+            path.write_text(json.dumps(cleaned, indent=2) + "\n")
+
     def is_tracked(self, relative: str) -> bool:
         if not (self.path / ".git").exists():
             return False
@@ -201,25 +289,27 @@ class Workspace:
         current = self._git("rev-parse", "--abbrev-ref", "HEAD", check=False)
         if current != self.state.get("branch"):
             self.warnings.append(f"HEAD is on {current!r}, not on the session branch")
+        # -z: NUL-separated, unquoted paths, so non-ASCII names come through as they are.
+        names = subprocess.run(
+            ["git", "-c", "core.quotePath=false", "diff", "--name-status", "--no-renames", "-z", base, "HEAD"],
+            cwd=str(self.path), capture_output=True, timeout=600, check=True,
+        ).stdout.split(b"\0")
         changed = []
-        for line in self._git("diff", "--name-status", "--no-renames", base, "HEAD").splitlines():
-            status, _, path = line.partition("\t")
+        for status, path in zip(names[0::2], names[1::2]):
             if path:
-                changed.append({"path": path, "status": status[:1]})
+                changed.append({"path": os.fsdecode(path), "status": status.decode()[:1]})
         raw = subprocess.run(
             ["git", "diff", "--binary", "--no-color", base, "HEAD"],
             cwd=str(self.path), capture_output=True, timeout=600,
         ).stdout
-        truncated = len(raw) > PATCH_LIMIT
-        patch = raw[:PATCH_LIMIT].decode("utf-8", errors="replace")
-        return {
+        report: dict[str, Any] = {
             "branch": self.state.get("branch"),
             "base_commit": base,
             "head_commit": head,
             "changed_files": changed,
-            "patch": patch,
-            "patch_truncated": truncated,
+            **encode_patch(raw),
         }
+        return report
 
     def push(self) -> str:
         """Commit pending changes and push the session branch to origin. Returns a sentence for the run."""
