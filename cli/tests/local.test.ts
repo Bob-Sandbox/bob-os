@@ -172,7 +172,8 @@ describe("bobos local up", () => {
       expect(r.stdout + r.stderr).not.toContain(secret);
     }
 
-    // A second run keeps the secrets and the port, and turns --fake-bob off.
+    // A second run without flags keeps the secrets and every setting, also fake Bob
+    // (regression: a later `local up` switched fake Bob off).
     const again = await cli(["local", "up", "--stack", STACK, "--version", "0.2.0"]);
     expect(again.code).toBe(0);
     const e2 = parseEnv(readFileSync(envPath, "utf8"));
@@ -180,7 +181,32 @@ describe("bobos local up", () => {
     expect(e2.BOBOS_VAULT_KEY).toBe(e.BOBOS_VAULT_KEY);
     expect(e2.POSTGRES_PASSWORD).toBe(e.POSTGRES_PASSWORD);
     expect(e2.BOBOS_PORT).toBe(port);
-    expect(e2.BOBOS_FAKE_BOB).toBeUndefined();
+    expect(e2.BOBOS_FAKE_BOB).toBe("1");
+    expect(e2.BOBOS_SANDBOX_BACKEND).toBe("native");
+
+    // `local upgrade` keeps it too; only --no-fake-bob switches it off.
+    expect((await cli(["local", "upgrade", "--stack", STACK, "--version", "0.2.0"])).code).toBe(0);
+    expect(parseEnv(readFileSync(envPath, "utf8")).BOBOS_FAKE_BOB).toBe("1");
+    expect((await cli(["local", "up", "--stack", STACK, "--no-fake-bob", "--version", "0.2.0"])).code).toBe(0);
+    expect(parseEnv(readFileSync(envPath, "utf8")).BOBOS_FAKE_BOB).toBeUndefined();
+    expect((await cli(["local", "up", "--stack", STACK, "--version", "0.2.0"])).code).toBe(0);
+    expect(parseEnv(readFileSync(envPath, "utf8")).BOBOS_FAKE_BOB).toBeUndefined();
+  });
+
+  it("never changes the backend or the port of an existing stack without a flag", async () => {
+    const { cli, dir, port } = setup();
+    expect((await cli(["local", "up", "--stack", STACK, "--port", port, "--version", "0.2.0"])).code).toBe(0);
+    const envPath = join(dir, ".env");
+    const e = parseEnv(readFileSync(envPath, "utf8"));
+    e.BOBOS_SANDBOX_BACKEND = "agno";
+    e.BOBOS_SANDBOX_IMAGE = "localhost/bobos-sandbox:0.2.0-agno";
+    writeFileSync(envPath, Object.entries(e).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
+    // The environment variable is a default for a new stack only.
+    const r = await cli(["local", "up", "--stack", STACK], { BOBOS_SANDBOX_BACKEND: "native" });
+    expect(r.code).toBe(0);
+    const e2 = parseEnv(readFileSync(envPath, "utf8"));
+    expect(e2.BOBOS_SANDBOX_BACKEND).toBe("agno");
+    expect(e2.BOBOS_PORT).toBe(port);
   });
 
   it("does not make a local stack current when another server is current", async () => {
