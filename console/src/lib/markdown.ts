@@ -2,9 +2,14 @@
  * Markdown to safe HTML for Bob's answers. Raw HTML in the text is shown as text, links work
  * only for http, https and mailto, and images are shown as links (nothing loads by itself).
  * The only tags in the result are the ones marked builds itself.
+ *
+ * Two independent layers: the renderer below escapes all raw HTML, and `renderMarkdown` passes
+ * the result through DOMPurify with an allowlist (lib/sanitize). The page uses only
+ * `renderMarkdown`.
  */
 
 import { Marked, type Tokens } from "marked";
+import { sanitizeHtml } from "./sanitize";
 
 export function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -46,6 +51,12 @@ const md = new Marked({
   },
 });
 
-export function renderMarkdown(text: string): string {
+/** marked's HTML, before the sanitiser. Only for tests of the first layer. */
+export function renderMarkdownUnsanitized(text: string): string {
   return md.parse(text || "", { async: false }) as string;
+}
+
+/** Bob's Markdown as HTML that is safe to put in the page. */
+export function renderMarkdown(text: string): string {
+  return sanitizeHtml(renderMarkdownUnsanitized(text));
 }

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { renderMarkdown } from "../src/lib/markdown";
 
@@ -6,26 +7,21 @@ const TAGS = new Set(["p", "a", "em", "strong", "del", "code", "pre", "br", "hr"
   "h1", "h2", "h3", "h4", "h5", "h6", "table", "thead", "tbody", "tr", "th", "td"]);
 const ATTRS = new Set(["href", "title", "target", "rel", "class", "type", "checked", "disabled", "align", "start"]);
 
-/** Every element in the HTML, with its attribute names. Quoted values are skipped. */
-function elements(html: string): { tag: string; attrs: string[] }[] {
-  const out: { tag: string; attrs: string[] }[] = [];
-  for (const m of html.matchAll(/<\/?([^\s>/]+)([^>]*)>/g)) {
-    const attrs = [...m[2].replace(/"[^"]*"/g, "").matchAll(/([^\s=/]+)/g)].map((a) => a[1].toLowerCase());
-    out.push({ tag: m[1].toLowerCase(), attrs });
-  }
-  return out;
-}
-
+/** Parse the HTML as the page does and check every element, attribute and link. */
 function expectSafe(input: string) {
   const html = renderMarkdown(input);
-  for (const el of elements(html)) {
-    expect(TAGS, `${el.tag} in ${html}`).toContain(el.tag);
-    for (const a of el.attrs) {
+  const box = document.createElement("div");
+  box.innerHTML = html;
+  for (const el of box.querySelectorAll("*")) {
+    const tag = el.tagName.toLowerCase();
+    expect(TAGS, `${tag} in ${html}`).toContain(tag);
+    for (const a of el.getAttributeNames()) {
       expect(a.startsWith("on"), `${a} in ${html}`).toBe(false);
       expect(ATTRS, `${a} in ${html}`).toContain(a);
     }
+    const href = el.getAttribute("href");
+    if (href !== null) expect(href, html).toMatch(/^(https?:|mailto:|#)/i);
   }
-  expect(html).not.toMatch(/href="(?!https?:|mailto:|#)/i);
   return html;
 }
 

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import type { SessionEvent } from "../src/lib/api";
 import { renderMarkdown, safeHref } from "../src/lib/markdown";
