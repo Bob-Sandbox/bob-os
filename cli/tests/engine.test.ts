@@ -1,5 +1,5 @@
 import { imagePlan } from "../src/commands/platform.js";
-import { commands, databaseUrl, SERVER_SECRET_VARS, stackNames } from "../src/lib/engine.js";
+import { commands, databaseUrl, environmentImages, SERVER_SECRET_VARS, stackNames } from "../src/lib/engine.js";
 
 describe("engine commands", () => {
   it("uses the CONTRACTS names for the default project", () => {
@@ -86,5 +86,24 @@ describe("imagePlan", () => {
     expect(args).toContain("BOBOS_SANDBOX_IMAGE=bobos-sandbox:v");
     expect(args).toContain("BOBOS_SANDBOX_BACKEND=agno");
     expect(args.at(-1)).toBe("bobos-server:v-agno");
+  });
+});
+
+describe("environmentImages", () => {
+  it("finds only the project's environment images", () => {
+    const listed = [
+      "localhost/bobos-cli-test-env-python-dev:2735af45c43d",
+      "bobos-cli-test-env-node:abc",
+      "localhost/bobos-env-python-dev:1",
+      "localhost/bobos-sandbox:0.1.0",
+      "localhost/bobos-cli-test-server:1",
+      "<none>:<none>",
+      "",
+    ];
+    expect(environmentImages("bobos-cli-test", listed)).toEqual([
+      "localhost/bobos-cli-test-env-python-dev:2735af45c43d",
+      "bobos-cli-test-env-node:abc",
+    ]);
+    expect(environmentImages("bobos", listed)).toEqual(["localhost/bobos-env-python-dev:1"]);
   });
 });

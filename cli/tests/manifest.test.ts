@@ -150,7 +150,48 @@ describe("loadDefinitions", () => {
     expect(defs.map((x) => `${x.kind}:${x.name}`)).toEqual(["environment:e", "agent:a", "agent:b"]);
   });
 
-  it("rejects a folder with nothing in it", () => {
-    expect(() => loadDefinitions(tmp())).toThrow(/Nothing to apply/);
+  it("picks up child folders with an agent.md, as in examples/", () => {
+    const defs = loadDefinitions(EXAMPLES);
+    expect(defs.map((x) => `${x.kind}:${x.name}`)).toEqual([
+      "environment:python-dev",
+      "agent:hello",
+      "agent:pr-reviewer",
+    ]);
   });
+
+  it("rejects two agents with the same name", () => {
+    const d = tmp();
+    write(d, "agents/a/agent.md", "---\nname: same\n---\n");
+    write(d, "b/agent.md", "---\nname: same\n---\n");
+    expect(() => loadDefinitions(d)).toThrow(/Two agents are named "same"/);
+  });
+
+  it("says what it looked for and what it found when there is nothing to apply", () => {
+    expect(() => loadDefinitions(tmp())).toThrow(/Nothing to apply.*Looked for agent.md.*It is empty\./);
+    const d = tmp();
+    write(d, "notes.txt", "x");
+    write(d, "sub/readme.md", "x");
+    expect(() => loadDefinitions(d)).toThrow(/It contains: notes.txt, sub\./);
+  });
+});
+
+/** Bob 2.1.0 drops a subagent file silently when its front matter has keys it rejects. */
+describe("example subagents", () => {
+  const TIERS = ["fast", "premium", "ultra", "explorer"];
+  for (const ex of ["pr-reviewer"]) {
+    it(`${ex}: every subagent loads in Bob 2.1.0`, () => {
+      const a = loadAgent(join(EXAMPLES, ex));
+      const subs = Object.entries(a.payload.files).filter(([p]) => p.startsWith("agents/"));
+      expect(subs.length).toBeGreaterThan(0);
+      for (const [p, text] of subs) {
+        const { header } = parseFrontmatter(text, p);
+        expect(header, p).not.toHaveProperty("model");
+        if ("modelTier" in header) expect(TIERS).toContain(header.modelTier);
+        expect(header.name ?? p.replace(/^agents\/|\.md$/g, "")).toBe(p.replace(/^agents\/|\.md$/g, ""));
+        for (const k of ["groups", "allowTools", "denyTools"]) {
+          if (k in header) expect(Array.isArray(header[k]), `${p} ${k}`).toBe(true);
+        }
+      }
+    });
+  }
 });

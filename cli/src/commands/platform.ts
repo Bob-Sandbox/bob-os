@@ -18,6 +18,7 @@ import {
   databaseUrl,
   detectEngine,
   engineSocket,
+  environmentImages,
   run,
   runVisible,
   nativeImage,
@@ -27,7 +28,7 @@ import {
   type EngineName,
   type ServerSpec,
 } from "../lib/engine.js";
-import { fields, info, print, printJson, wantsJson } from "../lib/output.js";
+import { fields, info, print, printJson, printWarning, wantsJson } from "../lib/output.js";
 import { confirm } from "../lib/prompt.js";
 import { cliVersion, findSourceRoot } from "../lib/source.js";
 
@@ -304,6 +305,11 @@ async function down(cmd: Command, opts: { volumes?: boolean; yes?: boolean }) {
         must(engine, commands.volumeRemove(v), `Removing volume ${v}`);
       }
     }
+    for (const image of environmentImages(project, run(engine, commands.listImages()).stdout.split("\n"))) {
+      const r = run(engine, commands.imageRemove(image));
+      if (r.code === 0) step(`Removed environment image ${image}`);
+      else printWarning(`Could not remove image ${image}: ${r.stderr.trim()}`);
+    }
   }
   if (wantsJson(cmd)) {
     printJson({ project, stopped: true, volumes_removed: Boolean(opts.volumes) });
@@ -382,8 +388,10 @@ export function registerPlatform(program: Command): void {
 
   program
     .command("down")
-    .description("Stop Bob OS on this machine (data is kept)")
-    .option("--volumes", "also delete the data volumes")
+    .description(
+      "Stop Bob OS on this machine. Removes the server, Postgres, the sandboxes and the networks of the project. Keeps the data: the database, the checkpoints, the session volumes and the environment images",
+    )
+    .option("--volumes", "also delete the data: the database and checkpoint volumes, the session volumes and the environment images")
     .option("-y, --yes", "do not ask for confirmation")
     .action(act(async (opts, cmd: Command) => down(cmd, opts)));
 

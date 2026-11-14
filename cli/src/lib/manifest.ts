@@ -249,7 +249,8 @@ const isYaml = (p: string) => [".yaml", ".yml"].includes(extname(p).toLowerCase(
 
 /**
  * Find every definition at `path`: an agent folder, a manifest file, an
- * environment file, or a project folder with `agents/` and `environments/`.
+ * environment file, or a project folder. In a project folder: `environments/*.yaml`,
+ * `agents/<name>/agent.md`, and child folders `<name>/agent.md`.
  * Environments come first, because sessions of the agents may use them.
  */
 export function loadDefinitions(path: string): Definition[] {
@@ -264,22 +265,35 @@ export function loadDefinitions(path: string): Definition[] {
   }
   if (existsSync(join(abs, "agent.md"))) return [loadAgent(abs)];
 
+  const isDir = (p: string) => existsSync(p) && statSync(p).isDirectory();
+  const children = (p: string) => (isDir(p) ? readdirSync(p).sort() : []);
+
   const defs: Definition[] = [];
   const envDir = join(abs, "environments");
-  if (existsSync(envDir) && statSync(envDir).isDirectory()) {
-    for (const f of readdirSync(envDir).sort()) {
-      if (isYaml(f)) defs.push(loadEnvironment(join(envDir, f)));
-    }
+  for (const f of children(envDir)) {
+    if (isYaml(f)) defs.push(loadEnvironment(join(envDir, f)));
   }
-  const agentsDir = join(abs, "agents");
-  if (existsSync(agentsDir) && statSync(agentsDir).isDirectory()) {
-    for (const d of readdirSync(agentsDir).sort()) {
-      if (existsSync(join(agentsDir, d, "agent.md"))) defs.push(loadAgent(join(agentsDir, d)));
-    }
+  const agentDirs: string[] = [];
+  for (const d of children(join(abs, "agents"))) {
+    if (existsSync(join(abs, "agents", d, "agent.md"))) agentDirs.push(join(abs, "agents", d));
   }
+  for (const d of children(abs)) {
+    if (d === "agents" || d === "environments") continue;
+    if (isDir(join(abs, d)) && existsSync(join(abs, d, "agent.md"))) agentDirs.push(join(abs, d));
+  }
+  const agents = agentDirs.map((d) => loadAgent(d));
+  const seen = new Map<string, string>();
+  for (const a of agents) {
+    const prev = seen.get(a.name);
+    if (prev) throw new Error(`Two agents are named "${a.name}": ${prev} and ${a.manifestPath}.`);
+    seen.set(a.name, a.manifestPath);
+  }
+  defs.push(...agents);
   if (defs.length === 0) {
+    const entries = children(abs).filter((e) => !e.startsWith("."));
+    const found = entries.length ? `It contains: ${entries.slice(0, 12).join(", ")}${entries.length > 12 ? ", ..." : ""}.` : "It is empty.";
     throw new Error(
-      `Nothing to apply in ${abs}. Expected agent.md, or a project folder with agents/<name>/agent.md or environments/*.yaml.`,
+      `Nothing to apply in ${abs}. Looked for agent.md, <name>/agent.md, agents/<name>/agent.md and environments/*.yaml. ${found}`,
     );
   }
   return defs;

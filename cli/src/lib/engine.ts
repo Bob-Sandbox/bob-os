@@ -105,6 +105,20 @@ export function stackNames(project: string): StackNames {
   };
 }
 
+/**
+ * The environment images that the server of `project` built: `<project>-env-<name>:<hash>`.
+ * Podman lists them as `localhost/<repo>:<tag>`.
+ */
+export function environmentImages(project: string, listed: string[]): string[] {
+  const prefix = `${project}-env-`;
+  return listed
+    .map((l) => l.trim())
+    .filter((l) => {
+      const repo = l.replace(/^localhost\//, "").split(":")[0];
+      return repo.startsWith(prefix) && !l.endsWith(":<none>");
+    });
+}
+
 export const SERVER_PORT_IN_CONTAINER = 7700;
 export const CHECKPOINT_DIR = "/var/lib/bobos/checkpoints";
 export const POSTGRES_IMAGE = "docker.io/library/postgres:17";
@@ -159,6 +173,8 @@ export const commands = {
     "volume", "create", "--label", `bobos.project=${project}`, name,
   ],
   imageExists: (image: string) => ["image", "inspect", image],
+  listImages: () => ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"],
+  imageRemove: (image: string) => ["rmi", image],
   imageRef: (image: string) => ["image", "inspect", "--format", "{{index .RepoTags 0}}", image],
   containerInspect: (name: string) => ["container", "inspect", name],
   start: (name: string) => ["start", name],

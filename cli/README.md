@@ -50,7 +50,7 @@ Run `bobos <command> --help` for the options.
 - an agent folder, which has an `agent.md`;
 - an `agent.md` file (or another manifest file);
 - an environment file (`.yaml`);
-- a project folder with `agents/<name>/agent.md` and `environments/*.yaml`.
+- a project folder. `apply` takes `environments/*.yaml`, `agents/<name>/agent.md`, and every child folder `<name>/agent.md` (so `bobos apply examples` applies all the examples).
 
 It reads the manifest, resolves the paths in `skills`, `subagents`, `modes` and hook commands relative to the agent folder, and collects those files and `rules/*.md`. Every file must be text and inside the agent folder. The whole agent must be under 700 KB. Then it shows a plan (`+` create, `~` update with the changed parts, `=` unchanged) and asks before it changes anything.
 
@@ -74,9 +74,15 @@ printf %s "$TOKEN" | bobos secrets set GIT_TOKEN
 
 Without a terminal, `connect` prints plain lines. It sends each line of stdin as a message when the session is idle, and it returns when the session is idle and stdin has ended.
 
+### `down`
+
+`bobos down` removes the server, Postgres, the sandbox containers and the networks of the project. It keeps the data: the database and checkpoint volumes, the session volumes (`<project>-sbx-*`) and the environment images (`<project>-env-*`). `bobos up` starts the stack again with its agents, sessions and secrets.
+
+`bobos down --volumes` also deletes that data. It asks first; `--yes` skips the question.
+
 ## Output and errors
 
-- `--json` prints the raw API result. JSON is also the default when the output is not a terminal. `sessions events --follow` prints one JSON event per line.
+- `--json` prints the raw API result. JSON is also the default when the output is not a terminal. Progress messages (for example of `up` and `down`) always go to stderr, so stdout holds only the result. `sessions events --follow` prints one JSON event per line.
 - Errors go to stderr. The exit code is 1 for a user or API error, and 2 when Bob OS cannot be reached or has an internal fault.
 - The CLI uses only the `/v1` API.
 

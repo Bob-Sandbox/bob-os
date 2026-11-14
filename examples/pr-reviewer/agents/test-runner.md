@@ -1,7 +1,6 @@
 ---
 name: test-runner
 description: Finds and runs the test suite of the repository and reports the failures.
-model: standard
 maxTurns: 20
 groups:
   - read

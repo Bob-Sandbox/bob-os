@@ -211,6 +211,12 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
         if (!MANIFEST_KEYS.has(k)) return err(res, 422, "invalid_manifest", `Unknown manifest key "${k}".`);
       }
       if (!/^[a-z0-9-]+$/.test(manifest.name ?? "")) return err(res, 422, "invalid_manifest", "Invalid name.");
+      // As the server does with the runtime's subagent_problems().
+      for (const [p, text] of Object.entries((body?.files ?? {}) as Record<string, string>)) {
+        if (p.startsWith("agents/") && /^---[\s\S]*?^model:/m.test(text)) {
+          return err(res, 422, "invalid_subagent", `${p} uses 'model', which Bob does not accept; use 'modelTier' (fast, premium, ultra, explorer) or leave it out`);
+        }
+      }
       const def = compile(body!);
       const hash = createHash("sha256").update(JSON.stringify(def)).digest("hex");
       const rec = agents.get(manifest.name);

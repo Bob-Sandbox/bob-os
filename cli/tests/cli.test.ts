@@ -110,6 +110,18 @@ describe("apply", () => {
     expect(r.stderr).toMatch(/agent bad .*Unknown manifest key "colour"/);
   });
 
+  it("shows an invalid subagent as a clear error and applies nothing", async () => {
+    const dir = join(tempHome(), "subbad");
+    mkdirSync(join(dir, "agents"), { recursive: true });
+    writeFileSync(join(dir, "agent.md"), "---\nname: subbad\nsubagents: [./agents/t.md]\n---\nx");
+    writeFileSync(join(dir, "agents", "t.md"), "---\nname: t\nmodel: standard\n---\nRun tests.");
+    const r = await cli(["apply", dir, "--yes"]);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain(`Error: agent subbad (${join(dir, "agent.md")}): agents/t.md uses 'model', which Bob does not accept`);
+    expect((await cli(["agents", "list"])).stdout).not.toContain("subbad");
+  });
+
   it("sends the files that the manifest names", async () => {
     await cli(["apply", join(EXAMPLES, "pr-reviewer"), "--yes"]);
     const a = json((await cli(["agents", "get", "pr-reviewer"])).stdout);

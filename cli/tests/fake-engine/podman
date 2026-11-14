@@ -1,0 +1,27 @@
+#!/bin/sh
+# A fake `podman` for the CLI tests. It records every call in $FAKE_ENGINE_LOG
+# and answers as an engine on which the images exist and no stack runs yet.
+echo "$*" >> "$FAKE_ENGINE_LOG"
+case "$1 $2" in
+  "version --format") echo '{"Client":{"Version":"5.6.2"}}' ;;
+  "info --format") echo "/run/podman/podman.sock" ;;
+  "container inspect")
+    case "$3" in
+      *-sbx-*) echo '[{"State":{"Running":true},"Config":{"Labels":{}}}]' ;;
+      *) exit 1 ;;
+    esac ;;
+  "image inspect")
+    # FAKE_MISSING_IMAGE does not exist until it is built.
+    if [ -n "${FAKE_MISSING_IMAGE:-}" ] && [ "$3" = "$FAKE_MISSING_IMAGE" ] && ! grep -q "^build" "$FAKE_ENGINE_LOG"; then exit 1; fi
+    case "$*" in
+      *RepoTags*) echo "localhost/$5" ;;
+      *"{{.Id}}"*) echo "sha256:fake" ;;
+    esac ;;
+  "image ls") printf '%s\n' "localhost/bobos-cli-test-env-python-dev:2735af45c43d" "localhost/bobos-env-other:1" "localhost/bobos-sandbox:0.1.0" ;;
+  "network ls") printf '%s\n' "bobos-cli-test-sbx-sesn_1-1-net" "bobos-sbx-sesn_2-1-net" "podman" ;;
+  "volume ls") printf '%s\n' "bobos-cli-test-sbx-sesn_1-work" "bobos-cli-test-sbx-sesn_1-home" "bobos-sbx-sesn_2-work" ;;
+  "ps -a") printf '%s\n' "bobos-cli-test-sbx-sesn_1-1" "bobos-sbx-sesn_2-1" ;;
+  "run -d") echo "0123456789ab" ;;
+  build*) echo "STEP 1/1: FROM fake"; echo "Successfully tagged fake" ;;
+esac
+exit 0
