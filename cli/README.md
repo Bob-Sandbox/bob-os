@@ -100,12 +100,15 @@ Without a terminal, `connect` prints plain lines. It sends each line of stdin as
 
 ## Output and errors
 
-- `-o table` prints tables and `key: value` details. Tables fit the width of the terminal. `-o json` prints JSON. Without `-o`, the output is a table in a terminal and JSON when it is piped.
+- Lists print as tables without borders: bold headers, one rule, then the rows. Tables fit the width of the terminal (or `COLUMNS`). Long text such as a description wraps onto more lines; ids and names are never cut. A column that does not fit is hidden, and a dim line on stderr names it. `-o wide` shows every column in full.
+- States have colors: a session is cyan when running, green when idle, yellow when it waits for an approval, red after an error, and dim when ended. An environment is green when ready, yellow while building, and red when its build failed.
+- Under a list, a dim line on stderr names the stack: `<project> · <api url>`. It shows only in a terminal.
+- `-o table` prints tables and `Label: value` details. `-o json` prints JSON. Without `-o`, the output is a table in a terminal and JSON when it is piped.
 - `--json` prints the raw API result, the same as `-o json`. It wins over `-o`.
-- `--json <fields>` prints only those fields, as a comma list. For a list it prints a flat array of the rows, for example `bobos sessions list --json id,state`. A field that no row has gives a warning on stderr.
+- `--json <fields>` prints only those fields, as a comma list. For a list it prints a flat array of the rows, for example `bobos sessions list --json id,state`. For a command that changes something it prints the chosen fields of the result. A field that no row has gives a warning on stderr.
 - Put `--json` after the command (`bobos agents list --json`). Before the command, `--json` takes the command's name as its field list.
 - A command that changes something (`apply`, `archive`, `secrets set`, `sessions start`, `send`, `push`, ...) prints its result object on stdout with JSON output, and a `Success:` line on stderr in a terminal.
-- `--no-color` turns colors off. `NO_COLOR=1` does the same.
+- `--no-color` turns colors off. `NO_COLOR=1` does the same. Piped output has no colors.
 - Progress messages (for example of `up` and `down`) always go to stderr, so stdout holds only the result. `sessions connect` and `sessions events --follow` stream as before: `events --follow` prints one JSON event per line when piped.
 - Errors go to stderr. The exit code is 1 for a user or API error, and 2 when Bob OS cannot be reached or has an internal fault.
 - The CLI uses only the `/v1` API.

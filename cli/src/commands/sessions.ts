@@ -3,7 +3,7 @@ import type { Command } from "commander";
 import { ApiError, enc, type ApiClient } from "../lib/api.js";
 import { act, clientOf, projectOf } from "../lib/context.js";
 import { fetchEvents, followEvents, type Session, type SessionEvent } from "../lib/events.js";
-import { ago, getOutputFormat, info, money, outputDetail, outputList, print, printJson, reportMutation, wantsJson } from "../lib/output.js";
+import { fmt, getOutputFormat, info, money, outputDetail, outputList, print, reportMutation, sessionStateText, wantsJson } from "../lib/output.js";
 import { Renderer, usageLine } from "../lib/render.js";
 import { connect } from "./connect.js";
 import { DEFAULT_PROJECT } from "../lib/config.js";
@@ -21,7 +21,7 @@ export function describeSession(cmd: Command, s: Session): void {
       ...s,
       agent: `${s.agent}${s.agent_version !== undefined ? ` (version ${s.agent_version})` : ""}`,
       repository: s.repository ? `${s.repository.url}${s.repository.ref ? ` @ ${s.repository.ref}` : ""}` : "",
-      state: `${s.state}${s.reason ? ` (${s.reason})` : ""}`,
+      state: sessionStateText(s.state, s.reason),
       cost: money(s.usage?.total_cost),
     },
   });
@@ -148,19 +148,18 @@ export function registerSessions(program: Command): void {
           limit: opts.limit,
         });
         const rows = (res.sessions ?? []) as unknown as Record<string, unknown>[];
-        outputList(cmd, res, {
+        await outputList(cmd, res, {
           rows,
           columns: ["ID", "AGENT", "STATE", "TITLE", "TURNS", "COST", "UPDATED"],
-          keys: ["id", "agent", "state", "title", "turns", "cost", "updated"],
-          display: (res.sessions ?? []).map((s) => ({
-            id: s.id,
-            agent: s.agent,
-            state: stateText(s),
-            title: (s.title ?? "").slice(0, 40),
-            turns: s.turns,
-            cost: money(s.usage?.total_cost),
-            updated: ago(s.updated_at),
-          })),
+          keys: ["id", "agent", "state", "title", "turns", "cost", "updated_at"],
+          hints: {
+            id: { protected: true },
+            agent: { protected: true },
+            state: { format: (_v, row) => sessionStateText(String(row.state ?? ""), row.reason as string | null) },
+            title: { priority: 1 },
+            cost: { format: (_v, row) => money((row.usage as { total_cost?: number } | undefined)?.total_cost) },
+            updated_at: { format: fmt.relativeTime, priority: 2 },
+          },
         });
       }),
     );
@@ -209,7 +208,7 @@ export function registerSessions(program: Command): void {
         if (!Number.isInteger(after) || after < 0) throw new Error(`Invalid --after ${opts.after}.`);
         const { events, last_seq } = await fetchEvents(client, id, after);
         if (!opts.follow && wantsJson(cmd)) {
-          return outputList(cmd, { events, last_seq }, { rows: events as unknown as Record<string, unknown>[], columns: [], keys: [] });
+          return await outputList(cmd, { events, last_seq }, { rows: events as unknown as Record<string, unknown>[], columns: [], keys: [] });
         }
         printEvents(cmd, events, renderer);
         if (!opts.follow) return;

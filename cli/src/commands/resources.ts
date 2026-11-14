@@ -2,7 +2,7 @@ import chalk from "chalk";
 import type { Command } from "commander";
 import { enc } from "../lib/api.js";
 import { act, clientOf } from "../lib/context.js";
-import { ago, getOutputFormat, outputDetail, outputList, print, reportMutation } from "../lib/output.js";
+import { envStatusText, fmt, getOutputFormat, outputDetail, outputList, print, reportMutation } from "../lib/output.js";
 import { hiddenInput, readStdin } from "../lib/prompt.js";
 
 const SECRET_NAME = /^[A-Z][A-Z0-9_]*$/;
@@ -18,17 +18,17 @@ function registerAgents(program: Command): void {
       act(async (opts: { all?: boolean }, cmd: Command) => {
         const res = await clientOf(cmd).get<{ agents: any[] }>("/v1/agents");
         const rows = (res.agents ?? []).filter((a) => opts.all || !a.archived);
-        outputList(cmd, res, {
+        await outputList(cmd, res, {
           rows: res.agents ?? [],
           columns: ["NAME", "VERSION", "DESCRIPTION", "UPDATED", ...(opts.all ? ["ARCHIVED"] : [])],
-          keys: ["name", "version", "description", "updated", ...(opts.all ? ["archived"] : [])],
-          display: rows.map((a) => ({
-            name: a.name ?? a.id,
-            version: a.version,
-            description: (a.description ?? "").slice(0, 60),
-            updated: ago(a.updated_at),
-            archived: a.archived ? "yes" : "",
-          })),
+          keys: ["name", "version", "description", "updated_at", ...(opts.all ? ["archived"] : [])],
+          hints: {
+            name: { protected: true },
+            description: { priority: 1 },
+            updated_at: { format: fmt.relativeTime },
+            archived: { format: (v) => (v ? "yes" : "") },
+          },
+          display: rows.map((a) => ({ ...a, name: a.name ?? a.id })),
         });
       }),
     );
@@ -80,7 +80,12 @@ function registerAgents(program: Command): void {
     .action(
       act(async (id: string, _opts, cmd: Command) => {
         const res = await clientOf(cmd).get<{ versions: any[] }>(`/v1/agents/${enc(id)}/versions`);
-        outputList(cmd, res, { rows: res.versions ?? [], columns: ["VERSION", "CREATED"], keys: ["version", "created_at"] });
+        await outputList(cmd, res, {
+          rows: res.versions ?? [],
+          columns: ["VERSION", "CREATED"],
+          keys: ["version", "created_at"],
+          hints: { version: { protected: true }, created_at: { format: fmt.relativeTime } },
+        });
       }),
     );
 
@@ -104,13 +109,17 @@ function registerEnvironments(program: Command): void {
     .action(
       act(async (_opts, cmd: Command) => {
         const res = await clientOf(cmd).get<{ environments: any[] }>("/v1/environments");
-        outputList(cmd, res, {
+        await outputList(cmd, res, {
           rows: res.environments ?? [],
           columns: ["NAME", "STATUS", "IMAGE", "DESCRIPTION"],
           keys: ["name", "status", "image", "description"],
-          display: (res.environments ?? [])
-            .filter((e) => !e.archived)
-            .map((e) => ({ ...e, description: (e.description ?? "").slice(0, 50) })),
+          hints: {
+            name: { protected: true },
+            status: { format: (v) => envStatusText(String(v ?? "")) },
+            image: { overflow: "truncate-middle", priority: 2 },
+            description: { priority: 1 },
+          },
+          display: (res.environments ?? []).filter((e) => !e.archived),
         });
       }),
     );
@@ -124,7 +133,7 @@ function registerEnvironments(program: Command): void {
         outputDetail(cmd, e, {
           labels: ["Name", "Description", "Status", "Image", "Packages", "Env", "Secrets", "Network", "Updated"],
           keys: ["name", "description", "status", "image", "packages", "env", "secrets", "network", "updated_at"],
-          display: { ...e, env: e.env ? Object.keys(e.env).join(", ") : "", secrets: (e.secrets ?? []).join(", ") },
+          display: { ...e, status: envStatusText(e.status ?? ""), env: e.env ? Object.keys(e.env).join(", ") : "", secrets: (e.secrets ?? []).join(", ") },
         });
         if (getOutputFormat(cmd) === "table" && e.status === "failed" && e.build_log) {
           print("");
@@ -186,11 +195,11 @@ function registerSecrets(program: Command): void {
     .action(
       act(async (_opts, cmd: Command) => {
         const res = await clientOf(cmd).get<{ secrets: any[] }>("/v1/secrets");
-        outputList(cmd, res, {
+        await outputList(cmd, res, {
           rows: res.secrets ?? [],
           columns: ["NAME", "UPDATED"],
-          keys: ["name", "updated"],
-          display: (res.secrets ?? []).map((s) => ({ name: s.name, updated: ago(s.updated_at) })),
+          keys: ["name", "updated_at"],
+          hints: { name: { protected: true }, updated_at: { format: fmt.relativeTime } },
         });
       }),
     );
