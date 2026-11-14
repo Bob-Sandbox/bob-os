@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { egressBlock, hostAddresses } from "../src/lib/engine.js";
 import { parseEnv } from "../src/lib/envfile.js";
 import { runCli, tempHome } from "./helpers.js";
 import { startMockServer, type MockServer } from "./mock-server.js";
@@ -72,7 +73,10 @@ describe("bobos local up --dry-run", () => {
       { argv: ["podman", ...compose("up", "-d").split(" ")], cwd: dir },
     ]);
     const envText = plan.files.find((f: any) => f.path.endsWith(".env")).content;
-    expect(parseEnv(envText)).toEqual({
+    // This machine's own non-private addresses (none on a plain CI runner).
+    const { BOBOS_EGRESS_BLOCK: block, ...written } = parseEnv(envText);
+    expect(block).toBe(egressBlock("", hostAddresses()) || undefined);
+    expect(written).toEqual({
       COMPOSE_PROJECT_NAME: STACK,
       BOBOS_VERSION: "0.2.0",
       BOBOS_API_TOKEN: "<generated>",

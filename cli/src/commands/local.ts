@@ -31,8 +31,12 @@ import {
 import { act, Exit, stackOf } from "../lib/context.js";
 import {
   commands,
+  egressBlock,
+  engineRootless,
   engineSocket,
   environmentImages,
+  hostAddresses,
+  ROOTFUL_WARNING,
   run,
   runTee,
   sandboxImage,
@@ -344,6 +348,11 @@ async function up(cmd: Command, opts: UpOptions, mode: "up" | "upgrade" = "up") 
     }
   }
   set("BOBOS_ENGINE_SOCKET", engineSocket(tool.engine));
+  // This machine's addresses that the sandbox firewall does not drop by itself (a VPN or public
+  // address): refreshed on every `local up`, and the operator's own entries are kept.
+  const block = egressBlock(values.BOBOS_EGRESS_BLOCK, hostAddresses());
+  set("BOBOS_EGRESS_BLOCK", block || undefined);
+  if (engineRootless(tool.engine) === false) printWarning(ROOTFUL_WARNING);
   values.BOBOS_BIND ??= "127.0.0.1";
   set("BOBOS_PORT", String(port));
   set("BOBOS_SANDBOX_BACKEND", backend);

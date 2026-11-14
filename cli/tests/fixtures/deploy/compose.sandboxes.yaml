@@ -15,3 +15,6 @@ services:
     command: ["python", "-c", "import bobos_sandbox; print('sandbox image', bobos_sandbox.__version__)"]
     restart: "no"
     network_mode: none
+    security_opt:
+      - no-new-privileges
+    cap_drop: [ALL]
