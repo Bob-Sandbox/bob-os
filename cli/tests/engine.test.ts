@@ -9,6 +9,7 @@ describe("engine commands", () => {
       postgres: "bobos-postgres",
       server: "bobos-server",
       sandboxPrefix: "bobos-sbx-",
+      sandboxNetwork: "bobos-sbx-net",
     });
   });
 

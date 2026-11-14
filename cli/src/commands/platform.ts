@@ -250,12 +250,15 @@ async function down(cmd: Command, opts: { volumes?: boolean; yes?: boolean }) {
       must(engine, commands.remove(name), `Removing ${name}`);
     }
   }
-  if (exists(engine, commands.networkExists(names))) {
-    const r = run(engine, commands.networkRemove(names.network));
-    if (r.code === 0) step(`Removed network ${names.network}`);
+  for (const net of [names.network, names.sandboxNetwork]) {
+    if (exists(engine, ["network", "inspect", net])) {
+      const r = run(engine, commands.networkRemove(net));
+      if (r.code === 0) step(`Removed network ${net}`);
+    }
   }
   if (opts.volumes) {
-    for (const v of [names.pgVolume, names.checkpointVolume]) {
+    const sandboxVolumes = run(engine, commands.listSandboxVolumes(names)).stdout.split("\n").filter(Boolean);
+    for (const v of [names.pgVolume, names.checkpointVolume, ...sandboxVolumes]) {
       if (exists(engine, commands.volumeExists(v))) {
         step(`Removing volume ${v}`);
         must(engine, commands.volumeRemove(v), `Removing volume ${v}`);

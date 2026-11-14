@@ -89,6 +89,8 @@ export interface StackNames {
   postgres: string;
   server: string;
   sandboxPrefix: string;
+  /** Created by the runtime on first use. */
+  sandboxNetwork: string;
 }
 
 export function stackNames(project: string): StackNames {
@@ -99,6 +101,7 @@ export function stackNames(project: string): StackNames {
     postgres: `${project}-postgres`,
     server: `${project}-server`,
     sandboxPrefix: `${project}-sbx-`,
+    sandboxNetwork: `${project}-sbx-net`,
   };
 }
 
@@ -150,9 +153,13 @@ export const commands = {
   remove: (name: string) => ["rm", "-f", name],
   volumeRemove: (name: string) => ["volume", "rm", name],
   networkRemove: (name: string) => ["network", "rm", name],
-  /** Sandboxes of this stack, created by the server. */
+  /** Sandboxes of this stack, created by the server: `<project>-sbx-<hex>`. */
   listSandboxes: (n: StackNames) => [
     "ps", "-a", "--filter", `name=^${n.sandboxPrefix}`, "--format", "{{.Names}}",
+  ],
+  /** Their volumes: `<project>-sbx-<hex>-workspace` and `-runtime`. */
+  listSandboxVolumes: (n: StackNames) => [
+    "volume", "ls", "--filter", `name=^${n.sandboxPrefix}`, "--format", "{{.Name}}",
   ],
   postgresRun: (project: string) => {
     const n = stackNames(project);
@@ -188,8 +195,6 @@ export const commands = {
       "-e", `BOBOS_SANDBOX_IMAGE=${sandboxImage(s.version)}`,
       "-e", `BOBOS_CHECKPOINT_DIR=${CHECKPOINT_DIR}`,
       "-e", `BOBOS_PROJECT=${s.project}`,
-      "-e", `BOBOS_NETWORK=${n.network}`,
-      "-e", `BOBOS_CHECKPOINT_VOLUME=${n.checkpointVolume}`,
     ];
     for (const v of SERVER_SECRET_VARS) args.push("-e", v);
     if (s.fakeBob) args.push("-e", "BOBOS_FAKE_BOB=1");
