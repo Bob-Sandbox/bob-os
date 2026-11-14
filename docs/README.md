@@ -1,0 +1,36 @@
+# Bob OS documentation
+
+## Start here
+
+- [Overview](overview.md): what Bob OS is, the concepts, and how a session runs.
+- [Quickstart](quickstart.md): run a first session on your machine.
+
+## Guides
+
+- [Define an agent](guides/define-an-agent.md): build an agent folder step by step.
+- [Configure an environment](guides/configure-an-environment.md): packages, variables, secrets and network rules for the sandbox.
+- [Run sessions](guides/run-sessions.md): start, follow, approve, get the result, push the branch.
+- [Secrets](guides/secrets.md): the vault, `BOB_API_KEY`, `GIT_TOKEN` and redaction.
+- [The console](guides/console.md): the web UI, page by page.
+- [The examples](guides/examples.md): what each example agent and environment shows.
+- [Test everything from scratch](guides/test-from-scratch.md): a complete manual test of 0.2.0 on one machine.
+
+## Reference
+
+- [Agent manifest](reference/agent-manifest.md): every key of `agent.md`, the file rules and the errors.
+- [Environment](reference/environment.md): every key, the statuses and the network rules.
+- [CLI](reference/cli.md): every `bobos` command and option, output formats and exit codes.
+
+## Operate
+
+- [Deploy on a server](operate/deploy.md): RHEL 9 with Podman, for a team.
+- [bobos-admin](operate/admin.md): doctor, upgrade, backup and restore, key and token rotation.
+- [Release and pipeline](operate/release-and-pipeline.md): the GitHub workflows and how to cut a release.
+- [Security](security.md): what is protected and the hardening checklist.
+- [Troubleshooting](troubleshooting.md): error messages and their fixes.
+
+## Design documents (for contributors)
+
+- [SPEC.md](../SPEC.md): what Bob OS is meant to be, the guiding document.
+- [CONTRACTS.md](CONTRACTS.md): the contracts between the parts: topology, compiled agent definition, HTTP API.
+- [DISTRIBUTION.md](DISTRIBUTION.md): how Bob OS is packaged, deployed and operated.

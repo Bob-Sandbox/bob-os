@@ -1,18 +1,6 @@
 # Bob OS console
 
-The console is the web UI of Bob OS. It opens on **Home**: what needs you now (approvals with Allow and Deny, sessions that stopped, a missing `BOB_API_KEY`, failed environment builds), the key numbers, quick actions with keyboard shortcuts (`n` new session, `a` create agent, `f` apply files, `s` add secret, `l` open the latest session), live activity, the agents, and a 14-day chart. With no agents and no sessions, Home is a three-step guide. Beyond Home it does what the `bobos` CLI does: agents, environments, secrets, sessions (live chat, approvals, interrupt, changes, event log), apply from files, usage, and the stack status. It uses the same `/v1` API as the CLI.
-
-## Open it
-
-The server serves the console at `/console/`. Open it with:
-
-```bash
-bobos console
-```
-
-This opens your browser with the API token in the URL fragment. The console keeps the token in the browser tab (sessionStorage) and removes it from the address bar. `bobos console --print` prints the URL instead. Without a token, the console asks you to paste one.
-
-Starting and stopping the stack stays in the terminal: `bobos up` and `bobos down`.
+The console is the web UI of Bob OS, a React app that the server serves at `/console/`. It uses the same `/v1` API as the CLI. How to open and use it is in [The console](../docs/guides/console.md) guide.
 
 ## Develop it
 

@@ -1,0 +1,95 @@
+# The console
+
+The console is the web UI of Bob OS. It does the same work as the `bobos` CLI, through the same API: start and follow sessions, answer approvals, edit agents and environments, manage secrets, and see the usage. The server serves it at `/console/`.
+
+![The Home page](../images/console-home.png)
+
+## Open it
+
+From a machine where the CLI is logged in to the server:
+
+```bash
+bobos console
+```
+
+Your browser opens the console, signed in with the API token of the current server. The token travels in the URL fragment (`#token=...`), which the browser never sends to the server. The console keeps the token in the browser tab and removes it from the address bar.
+
+`bobos console --print` prints the URL instead. The URL contains the token: do not share it.
+
+Without the CLI, open `<server-url>/console/` and paste the API token when the console asks for it. **Sign out**, at the bottom right, removes the token from the tab.
+
+## Home
+
+Home shows first what needs you:
+
+- approval requests, with **Allow**, **Deny** and **Open**,
+- sessions that stopped on an error,
+- a missing `BOB_API_KEY`,
+- environments whose build failed.
+
+Below are the key numbers (running sessions, sessions and cost today, cost of the last 7 days, agents, environments), quick actions, the live activity, the agents, and a chart of the last 14 days. On a new installation with no agents and no sessions, Home is a three-step guide instead.
+
+Keyboard shortcuts on Home:
+
+| Key | Action |
+|---|---|
+| `n` | New session |
+| `a` | Create agent |
+| `f` | Apply files |
+| `s` | Add secret |
+| `l` | Open the latest session |
+
+## Sessions
+
+**Sessions** lists every session with its state, agent, turns and cost. **New session** asks for the agent, the environment, the repository and the first message.
+
+Open a session to work with it:
+
+![A session that waits for an approval](../images/console-session-approval.png)
+
+- **Transcript** shows your messages, Bob's messages, the plan and the tool calls. An approval request shows the tool and its input, with **Allow** and **Deny**.
+- **Changes** shows the changed files and the diff, with **Download patch**.
+- **Event log** is the full log. **Follow new events** keeps it live.
+- **Raw JSON** shows the API data.
+- The box at the bottom sends the next message. **Interrupt** stops the running turn.
+- The side panel shows the session, the usage, the plan and the result, and has **Push branch** and **Archive**.
+
+## Agents
+
+**Agents** lists the agents with their version. Open one to see its instructions, mode and tools, platform settings, MCP servers, hooks, files, versions and sessions. **Start session** starts a session with it.
+
+**New agent** and **Edit** open the manifest editor: `agent.md` and each file of the agent in its own tab, and **+ Add file**. **Preview changes** shows what apply will change, the same as `bobos apply --dry-run`. **Apply** stores a new version.
+
+![The agent editor after Preview changes](../images/console-agent-editor.png)
+
+## Environments
+
+**Environments** lists the environments with their status and image. **New environment** and **Edit** open the environment YAML, with **Preview changes** and **Apply**. Open an environment to see its packages, variables and secrets, network rules and, after a failed build, the build log.
+
+![The Environments page](../images/console-environments.png)
+
+## Apply
+
+**Apply** does what `bobos apply <path>` does. Drop a folder or files on the page, or use **Choose a folder** or **Choose files**. It accepts an agent folder, an `agent.md`, an environment `.yaml` or a project folder. The console reads the files in your browser, shows the plan, and applies it when you confirm. **Wait for the environments** follows the image builds.
+
+## Secrets
+
+**Secrets** sets a secret (a name and a value), lists the names with the time of the last change, and deletes a secret. A value cannot be read back.
+
+![The Secrets page in the Bob Light theme](../images/console-secrets-light.png)
+
+## Usage
+
+**Usage** shows the cost and the sessions per day, and the cost per agent, as `bobos usage` does.
+
+## Platform
+
+**Platform** shows the server's status: API address, health, database, engine, version, sandbox image and backend, as `bobos status` does.
+
+## What the console cannot do
+
+The console works only through the API. It cannot start, stop or upgrade the stack: use `bobos local up`, `bobos local down` and `bobos local upgrade` on your machine, or the operator's compose commands on a server.
+
+## Themes
+
+The menu at the bottom left switches between **Bob Dark** and **Bob Light**. The browser remembers your choice.

@@ -40,7 +40,7 @@ A repository admin does these steps.
 1. **Required check.** In the branch protection of `main`, require the `required` check of `ci`.
 2. **Packages.** After the first push, both packages appear under the organization as private packages. In each package's settings, give the repository `Bob-Sandbox/bob-os` Actions access with the **Write** role. Do not change the visibility.
 3. **Deploy environment.** Create a GitHub environment, for example `staging`, with required reviewers. Add the secrets in the table below.
-4. **The host.** Install Bob OS on the host once by hand, as [the deployment guide](../../deploy/README.md) says. `deploy.yml` needs the folder with a `.env`. It changes only the `BOBOS_VERSION` line and never writes secrets into the file. The host pulls the images with the job's own token, which works only while the job runs.
+4. **The host.** Install Bob OS on the host once by hand, as [Deploy Bob OS on a server](deploy.md) says. `deploy.yml` needs the folder with a `.env`. It changes only the `BOBOS_VERSION` line and never writes secrets into the file. The host pulls the images with the job's own token, which works only while the job runs.
 
 Secrets of the deploy environment:
 

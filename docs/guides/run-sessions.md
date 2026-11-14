@@ -1,0 +1,190 @@
+# Run sessions
+
+A session gives an agent one task. This guide starts a review session with the `pr-reviewer` example, follows it, answers an approval, reads the result and pushes the branch. Every option is in the [CLI reference](../reference/cli.md).
+
+You need a running Bob OS, the `bobos` CLI, `BOB_API_KEY` in the vault, and the `pr-reviewer` agent: `bobos apply examples/pr-reviewer --yes`.
+
+## Start a session
+
+Start the review and attach your terminal to it:
+
+```bash
+bobos sessions start pr-reviewer \
+    --repo https://github.com/octocat/Hello-World \
+    --title "Review the latest commit" \
+    --message "Review the most recent commit" \
+    --connect
+```
+
+| Option | Meaning |
+|---|---|
+| `-m, --message <text>` | The first message: the task. Required. |
+| `--repo <url>` | An HTTPS git repository to clone into the workspace. The URL must not contain a user name or password. |
+| `--ref <ref>` | The branch, tag or commit to check out. Needs `--repo`. Default: the repository's default branch. |
+| `--env <environment>` | The environment. Default: `default`. |
+| `--title <title>` | A title for lists. Default: the first line of the message. |
+| `--agent-version <n>` | An older version of the agent. Default: the newest. |
+| `--connect` | Attach to the session at once. |
+
+Without `--connect`, the command prints the session id and returns:
+
+```text
+Success: Started session sesn_df958710ef114d35bb85453a (running).
+
+  bobos sessions connect sesn_df958710ef114d35bb85453a    follow it, talk to it, approve actions
+  bobos sessions result sesn_df958710ef114d35bb85453a     the answer and the changes
+```
+
+The session runs on the server. You can close the terminal at any time.
+
+### The repository and the session branch
+
+On the first turn, the sandbox clones the repository into `/workspace/repository`, checks out `--ref`, and creates the branch `bobos/<id>`, where `<id>` is the first 8 characters of the session id after `sesn_`. Bob works on that branch. Without `--repo`, Bob works in an empty `/workspace`, which Bob OS makes a git repository so that the changes can be reported.
+
+## Follow and talk: `connect`
+
+`bobos sessions connect <session-id>` replays the event log, then follows new events as they come. Bob's text, its plan, each tool call and each state change get one line. A session that waits for an approval looks like this (the commands Bob runs vary):
+
+```text
+you> Review the most recent commit
+· running
+plan:
+  [~] Read the latest commit
+  [ ] Report the findings
+? approval apr_561c5a05649f2d11: execute_command <command>
+Allow execute_command <command> (apr_561c5a05649f2d11) ? [y/n]
+```
+
+| You see or type | What it does |
+|---|---|
+| `you>` prompt | The session is idle. Type the next message. |
+| `? [y/n]` | Bob waits for an approval. Answer `y` to allow, `n` to refuse. |
+| `/interrupt` | Stops the current turn. The session stays. |
+| `/result` | Shows the result. |
+| `/detach` or Ctrl-C | Leaves. The session continues on the server. |
+| `/help` | Lists the commands. |
+
+If the connection drops, `connect` connects again from the last event it saw. Without a terminal, `connect` prints plain lines, sends each line of stdin as a message when the session is idle, and returns when the session is idle and stdin has ended.
+
+## Send a message without connecting
+
+`bobos sessions send <session-id> "<text>"` sends one message to an idle session. Bob keeps the earlier turns. While a turn runs, the message is refused with `The session is working on a turn`.
+
+## Approvals
+
+An agent with `approval: ask` (the default) stops before an action that Bob wants approved. The session becomes `idle` with the reason `awaiting_approval`. The approval waits until someone answers.
+
+Answer in `connect` with `y` or `n`, or by id. `bobos sessions get` shows the pending id:
+
+```bash
+bobos sessions get sesn_df958710ef114d35bb85453a
+```
+
+```text
+State:        idle (awaiting_approval)
+...
+approval apr_561c5a05649f2d11: execute_command {"command":"echo approved"}
+```
+
+```bash
+bobos sessions approve sesn_df958710ef114d35bb85453a apr_561c5a05649f2d11
+```
+
+```text
+Success: Allowed apr_561c5a05649f2d11. Session sesn_df958710ef114d35bb85453a is running.
+```
+
+`bobos sessions deny <session-id> <approval-id>` refuses. Bob continues without that action. In the console, **Allow** and **Deny** appear on the Home page and in the session view.
+
+## Stop a turn
+
+```bash
+bobos sessions interrupt <session-id>
+```
+
+The turn stops and the session becomes `idle` with the reason `interrupted`. The workspace keeps what Bob changed until then. Send a new message to continue.
+
+## The event log
+
+`bobos sessions events <session-id>` prints the whole log in order: your messages, Bob's messages and plan, tool calls and results, approvals, state changes and the usage of each turn. `--after <seq>` starts after an event number. `--follow` keeps printing new events; when piped, it prints one JSON event per line.
+
+## The result and the patch
+
+```bash
+bobos sessions result <session-id> --patch
+```
+
+```text
+session sesn_df958710ef114d35bb85453a: idle (end_turn)
+Answer:
+<Bob's last message>
+
+Usage: total $0.00, 1 model turn, 2 tool calls, 79.8s
+Branch: bobos/df958710 at 64b1691b7900
+Changes: 2 files
+  A approved-1.txt
+  A fake-1.txt
+
+diff --git a/approved-1.txt b/approved-1.txt
+...
+```
+
+- **Answer** is Bob's last message.
+- **Changes** are all changes since the session started, not only the last turn. Bob OS commits them on the session branch after each turn.
+- **The patch** is the git diff from the start of the session. It is cut at 256 KB.
+
+Save the patch and apply it to your own clone with `git apply`.
+
+## Push the branch
+
+`bobos sessions push <session-id>` commits pending changes and pushes the session branch to the session's repository. It needs a git token in the vault under the name `GIT_TOKEN`:
+
+```bash
+bobos secrets set GIT_TOKEN
+```
+
+> **Warning:** Every session with a repository gets `GIT_TOKEN`, not only `push`. The sandbox uses it to clone and to push, and Bob can use it too. Store a token with only the access these sessions need, for example a fine-grained token for the repositories you give to agents.
+
+A session without a repository cannot push: `The session has no repository to push to`.
+
+## Archive a session
+
+```bash
+bobos sessions archive <session-id>
+```
+
+The session becomes `ended` with the reason `archived`. Its two volumes are deleted, so the workspace is gone. The event log and the result stay readable.
+
+## States and reasons
+
+| State | Reason | Meaning |
+|---|---|---|
+| `running` | | A turn is working. |
+| `idle` | `end_turn` | Bob finished the turn. |
+| `idle` | `awaiting_approval` | Bob waits for an Allow or Deny. |
+| `idle` | `limit` | A `max_turns` or `max_cost` limit stopped the turn. |
+| `idle` | `interrupted` | You stopped the turn, or an operator stopped the sandbox. |
+| `idle` | `error` | The turn failed, or the server restarted during the turn or while an approval waited (`The server restarted during the turn; send a message to continue`). `bobos sessions events` shows the error. Send a message to try again. |
+| `ended` | `archived` | The session is closed for good. |
+
+## Limits
+
+The agent's `limits` stop a turn that uses too many model requests (`max_turns`) or too many Bobcoins (`max_cost`). The session becomes `idle` with the reason `limit`, and the event log says which limit. With the default sandbox, each limit applies to one turn, and the next message starts a new count.
+
+## What survives between turns
+
+Each turn runs in a new container. Two volumes carry the session from turn to turn:
+
+| Kept | Lost |
+|---|---|
+| The workspace, `/workspace`, with the repository and every change | Software that Bob installed outside the workspace, for example with `apt-get` |
+| Bob's home folder, with Bob's own record of the conversation | Files in `/tmp` and other folders outside the two volumes |
+| The event log, in the database | Running processes, such as a dev server Bob started |
+
+Put tools that Bob needs in every turn into the [environment](configure-an-environment.md).
+
+## Next steps
+
+- [Secrets](secrets.md): `BOB_API_KEY`, `GIT_TOKEN` and redaction.
+- [The console](console.md): follow sessions and answer approvals in the browser.
+- [CLI reference](../reference/cli.md): every command and option.
