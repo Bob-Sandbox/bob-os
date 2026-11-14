@@ -134,8 +134,6 @@ class Turn:
         self.workspace = Workspace(Path(cwd), session_id, session_data.setdefault(WORKSPACE_KEY, {}))
         self.output: Dict[str, Any] = empty_output()
         self.warnings: List[str] = []
-        self._bob_started = False
-        self._settings_before: Optional[bytes] = None
 
     @property
     def is_push(self) -> bool:
@@ -164,6 +162,9 @@ class Turn:
             "mcp_servers": layout.mcp_servers,
             # Always on: hooks also give Bob's tool names (execute_command) to events and approvals.
             "hooks": hooks,
+            # In Bob's global settings (HOME is the session's own), so the SDK writes nothing
+            # to the repository.
+            "hook_scope": "global",
             "trust": True,
             "accept_license": True,
             "include_partial_messages": True,
@@ -227,8 +228,6 @@ class Turn:
                     f"it has spent {used['cost']:.4f}."
                 ) + " Bob was not started. Start a new session to continue."}
                 return
-            self._settings_before = self.workspace.snapshot_sdk_settings()
-            self._bob_started = True
             layout = materialize(self.definition, home=self.home, workspace=self.workspace)
             self.warnings += layout.warnings
             query = fake.query if fake.enabled() else sdk.query
@@ -282,8 +281,6 @@ class Turn:
         """Commit Bob's changes and complete the run output. Runs after every turn, also a failed one."""
         output = self.output
         try:
-            if self._bob_started:
-                self.workspace.restore_sdk_settings(self._settings_before)
             self.workspace.commit(f"Bob OS: run {self.run_id}" if self.run_id else "Bob OS: run")
             output["workspace"] = self.workspace.report()
         except Exception as error:  # Reporting must not hide the turn's own outcome.

@@ -5,7 +5,8 @@ import { ApiError, enc, type ApiClient } from "../lib/api.js";
 import { fetchEvents, followEvents, type Session, type SessionEvent } from "../lib/events.js";
 import { printError } from "../lib/output.js";
 import { Renderer, toolSummary } from "../lib/render.js";
-import { projectFlag, showResult } from "./sessions.js";
+import { showResult } from "./sessions.js";
+import { targetFlag } from "../lib/context.js";
 
 interface Approval {
   id: string;
@@ -25,7 +26,7 @@ export async function connect(client: ApiClient, cmd: Command, id: string): Prom
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const out = process.stdout;
   const renderer = new Renderer(out);
-  const back = `bobos${projectFlag(cmd)} sessions connect ${id}`;
+  const back = `bobos${targetFlag(cmd)} sessions connect ${id}`;
 
   let session = await client.get<Session>(`/v1/sessions/${enc(id)}`);
   let state = session.state;

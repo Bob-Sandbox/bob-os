@@ -19,7 +19,7 @@ Deployment and use are separate, as in Claude Managed Agents.
 | Image | Content | Built from |
 |---|---|---|
 | `ghcr.io/bob-sandbox/bobos-server` | The server, the console, `bobos-admin`, the engine client | `images/server/` |
-| `ghcr.io/bob-sandbox/bobos-sandbox` | The sandbox: Bob Shell, the runtime, the sandbox runner | `images/sandbox/` and `images/sandbox-native/`, published as one image (the native one) |
+| `ghcr.io/bob-sandbox/bobos-sandbox` | The sandbox: Bob Shell, the runtime, the sandbox runner | `images/sandbox/Containerfile`, target `native` |
 
 Rules:
 
@@ -46,8 +46,8 @@ Services in `compose.yaml`:
 | Service | Image | Notes |
 |---|---|---|
 | `postgres` | `docker.io/library/postgres:17` | Volume `pgdata`. Not published to the host. Health check. |
-| `migrate` | the server image, command `bobos-admin migrate` | Runs once, then exits. The server starts only after it succeeds. |
-| `server` | the server image | Published on `${BOBOS_BIND:-127.0.0.1}:${BOBOS_PORT:-7700}`. Mounts the engine socket. Health check on `/v1/health`. Restarts unless stopped. |
+| `migrate` | the server image, command `bobos-admin migrate --wait 120` | Waits for Postgres itself, runs once, then exits. The server starts only after it succeeds. |
+| `server` | the server image | Published on `${BOBOS_BIND:-127.0.0.1}:${BOBOS_PORT:-7700}`. Mounts the engine socket, and runs as root because rootless Podman gives the socket only to the container's root user. Health check on `/v1/health`. Restarts unless stopped. |
 
 The compose project name is the stack name (`COMPOSE_PROJECT_NAME`, default `bobos`). Resource names keep the form the server uses today (`<stack>-sbx-*` for sandboxes), so the existing clean-up logic stays valid.
 
@@ -61,7 +61,7 @@ Settings in `.env`:
 | `POSTGRES_PASSWORD` | yes | The database password. |
 | `BOBOS_ENGINE_SOCKET` | yes | The path of the Podman or Docker socket on the host. |
 | `BOBOS_BIND`, `BOBOS_PORT` | no | Where the API listens. Default `127.0.0.1:7700`. |
-| `BOBOS_SERVER_IMAGE`, `BOBOS_SANDBOX_IMAGE` | no | Full image references, to use another registry or a mirror. |
+| `BOBOS_SERVER_IMAGE`, `BOBOS_SANDBOX_IMAGE` | yes | Full image references. `.env.example` sets both from `BOBOS_VERSION`. Change them to use another registry or a mirror. |
 | `BOBOS_SANDBOX_BACKEND` | no | `native` (default) or `agno`. |
 | `BOBOS_FAKE_BOB` | no | `1` runs sessions with fake Bob. For tests. |
 

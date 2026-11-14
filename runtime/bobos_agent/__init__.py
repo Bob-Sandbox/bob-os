@@ -8,10 +8,14 @@ Importing `bobos_agent.turn` does not import Agno. The names below load the
 Agno adapter on first use.
 """
 
+from importlib.metadata import PackageNotFoundError as _NotFound, version as _version
 from typing import Any
 
 __all__ = ["BobAgent", "BobPlanEvent", "run_result"]
-__version__ = "0.1.0"
+try:  # the version comes from VERSION at the repository root, through the package metadata
+    __version__ = _version("bobos-runtime")
+except _NotFound:  # pragma: no cover - not installed
+    __version__ = "0.0.0"
 
 
 def __getattr__(name: str) -> Any:

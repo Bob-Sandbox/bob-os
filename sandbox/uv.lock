@@ -135,7 +135,6 @@ dev = [
 
 [[package]]
 name = "bobos-runtime"
-version = "0.1.0"
 source = { editable = "../runtime" }
 dependencies = [
     { name = "agno", extra = ["postgres"] },
@@ -160,7 +159,6 @@ dev = [
 
 [[package]]
 name = "bobos-sandbox"
-version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "agno" },

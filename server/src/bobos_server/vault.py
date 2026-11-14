@@ -76,6 +76,37 @@ class Vault:
         return result
 
 
+def rotate(engine: Engine, old_key: str, new_key: str) -> tuple[int, int]:
+    """Encrypt every secret again under `new_key`, in one transaction: all or none.
+
+    A secret that already opens with the new key (a second run before the operator changed the
+    setting) is left as it is. A secret that opens with neither key stops the rotation, and
+    nothing changes. Returns (rotated, already under the new key).
+    """
+    try:
+        old, new = Fernet(old_key.encode()), Fernet(new_key.encode())
+    except (ValueError, TypeError) as error:
+        raise RuntimeError("A vault key is not valid (32 url-safe base64 bytes)") from error
+    rotated = already = 0
+    with engine.begin() as conn:
+        rows = conn.execute(select(db.secrets.c.name, db.secrets.c.ciphertext).with_for_update()).all()
+        for row in rows:
+            try:
+                plain = old.decrypt(row.ciphertext)
+            except InvalidToken:
+                try:
+                    new.decrypt(row.ciphertext)
+                except InvalidToken:
+                    raise RuntimeError(f"Secret {row.name} opens with neither the current nor the new key; "
+                                       "nothing was changed") from None
+                already += 1
+                continue
+            conn.execute(db.secrets.update().where(db.secrets.c.name == row.name)
+                         .values(ciphertext=new.encrypt(plain), updated_at=db.now()))
+            rotated += 1
+    return rotated, already
+
+
 class Redactor:
     """Replaces every secret value in text and JSON with `[secret:NAME]`."""
 

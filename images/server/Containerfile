@@ -1,11 +1,17 @@
-# The Bob OS server image: AgentOS + the Bob OS /v1 API, the web console, the Bob runtime and the native sandbox
-# packages (host side), unpatched Agno 3.2.0, and an engine CLI to drive the engine through its socket.
+# The Bob OS server image: AgentOS + the Bob OS /v1 API, the web console, bobos-admin, the Bob
+# runtime and the native sandbox packages (host side), unpatched Agno 3.2.0, the Postgres client
+# (backup and restore), and podman-remote and docker-cli to drive the engine through its socket.
 #
-# Build from the repository root with images/server/build.sh. AGNO_PATCHES=1 applies the Agno
-# patches, which only the agno sandbox backend (BOBOS_SANDBOX_BACKEND=agno) needs.
+# Build context: the repository root (images/README.md).
+#
+#   docker buildx build -f images/server/Containerfile --build-arg BOBOS_VERSION=$(cat VERSION) .
+#
+# AGNO_PATCHES=1 applies the Agno patches, which only the agno sandbox backend needs.
 
-# Stage 1: the web console (console/), built to static files.
-FROM docker.io/library/node:22-slim AS console
+# Stage 1: the web console (console/), built to static files. Node output is the same on every
+# platform, so this stage runs on the build host's platform.
+FROM --platform=$BUILDPLATFORM docker.io/library/node:22-slim AS console
+COPY VERSION /VERSION
 WORKDIR /console
 COPY console/package.json console/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -14,13 +20,25 @@ RUN npm run build
 
 # Stage 2: the server.
 FROM docker.io/library/python:3.12-slim-trixie
+ARG BOBOS_VERSION
+ARG VCS_REF=unknown
+ARG BUILD_DATE=unknown
+ARG SOURCE_URL=https://github.com/Bob-Sandbox/bob-os
+ARG AGNO_PATCHES=0
 
-# podman-remote (Podman hosts, CONTAINER_HOST) or docker-cli (Docker hosts, DOCKER_HOST) talks to the
-# engine socket mounted into the container.
+# podman-remote talks to a Podman socket, docker-cli to a Docker socket; the server uses the
+# one that answers. postgresql-client: pg_dump, pg_restore and psql for bobos-admin backup
+# and restore (Debian trixie ships version 17, the version of the bundle's Postgres).
 # patch applies the Agno change set.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends podman-remote docker-cli patch ca-certificates \
+    && apt-get install -y --no-install-recommends podman-remote docker-cli postgresql-client patch ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+
+# The one version source. The packages read it from ../VERSION when they are built.
+COPY VERSION /src/VERSION
+RUN test -n "${BOBOS_VERSION}" || { echo "--build-arg BOBOS_VERSION=\$(cat VERSION) is required" >&2; exit 1; } \
+    && test "$(cat /src/VERSION)" = "${BOBOS_VERSION}" \
+    || { echo "BOBOS_VERSION=${BOBOS_VERSION} differs from VERSION $(cat /src/VERSION)" >&2; exit 1; }
 
 # Dependencies first (bob-agent-sdk and the runtime are local packages, not on PyPI).
 COPY runtime/vendor/bob-agent-sdk /src/runtime/vendor/bob-agent-sdk
@@ -36,11 +54,12 @@ COPY server/src /src/server/src
 RUN pip install --no-cache-dir /src/server
 
 # Optional: the Agno patches for the agno backend; apply.sh fails loudly if one does not apply.
-ARG AGNO_PATCHES=0
 COPY runtime/agno-patches /src/agno-patches
 RUN if [ "$AGNO_PATCHES" = 1 ]; then sh /src/agno-patches/apply.sh /usr/local/lib/python3.12/site-packages; fi \
     && python -c "import bobos_server.app; from bobos_sandbox import NativeBobAgent; from bobos_server.runner import agno_patched; p = agno_patched(); print('agno patched:', p); assert p == ('$AGNO_PATCHES' == '1')" \
-    && podman-remote --version
+    && python -c "import bobos_server; assert bobos_server.__version__ == '${BOBOS_VERSION}', bobos_server.__version__" \
+    && bobos-admin --help >/dev/null && podman-remote --version && docker --version && pg_dump --version \
+    && rm -rf /src
 
 # The console, served at /console/.
 COPY --from=console /console/dist /usr/share/bobos/console
@@ -48,12 +67,28 @@ COPY --from=console /console/dist /usr/share/bobos/console
 COPY images/server/entrypoint.sh /usr/local/bin/bobos-entrypoint
 RUN chmod 0755 /usr/local/bin/bobos-entrypoint && mkdir -p /var/lib/bobos/checkpoints
 
-ENV BOBOS_ENGINE=podman-remote \
-    BOBOS_CONSOLE_DIR=/usr/share/bobos/console \
+ENV BOBOS_CONSOLE_DIR=/usr/share/bobos/console \
     BOBOS_SANDBOX_BACKEND=native \
+    BOBOS_BIND=0.0.0.0 \
     BOBOS_PORT=7700 \
     BOBOS_CHECKPOINT_DIR=/var/lib/bobos/checkpoints \
+    CONTAINER_HOST=unix:///var/run/docker.sock \
+    DOCKER_HOST=unix:///var/run/docker.sock \
     PYTHONUNBUFFERED=1
 EXPOSE 7700
-# Root, because the engine socket of a rootful engine belongs to root.
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=6 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7700/v1/health', timeout=4)"
+
+LABEL org.opencontainers.image.title="bobos-server" \
+      org.opencontainers.image.description="Bob OS server: the API, the web console and bobos-admin" \
+      org.opencontainers.image.source="${SOURCE_URL}" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.version="${BOBOS_VERSION}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      io.bobos.image=server io.bobos.version="${BOBOS_VERSION}"
+
+# Root in the container. The server must open the engine socket: on rootless Podman the socket
+# belongs to the host user, which is root inside the container (a non-root container user maps to
+# a subordinate uid and is refused); on rootful Podman and Docker it belongs to root (or the
+# host's docker group, whose id differs from host to host). See images/README.md.
 ENTRYPOINT ["/usr/local/bin/bobos-entrypoint"]
