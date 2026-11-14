@@ -33,9 +33,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from bobos_sandbox import protocol
+from bobos_sandbox import __version__ as VERSION, protocol
 
-VERSION = "0.1.0"
 WORKSPACE = os.environ.get("BOBOS_WORKSPACE", "/workspace")
 STATE_FILE = ".bobos/native-session.json"
 
