@@ -148,7 +148,7 @@ describe("loadDefinitions", () => {
   });
 
   it("treats several dropped folders as a project", () => {
-    const files: FileTree = new Map([...fromDisk(join(EXAMPLES, "hello"), "hello"), ...fromDisk(join(EXAMPLES, "environments"), "environments")]);
+    const files: FileTree = new Map([...fromDisk(join(EXAMPLES, "hello"), "hello"), ["environments/python-dev.yaml", new Uint8Array(readFileSync(join(EXAMPLES, "environments", "python-dev.yaml")))]]);
     expect(pickedRoot(files)).toBe("");
     expect(loadDefinitions(new Tree(files), "").map((x) => x.name)).toEqual(["python-dev", "hello"]);
   });
