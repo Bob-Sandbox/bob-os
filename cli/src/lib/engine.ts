@@ -109,6 +109,9 @@ export const SERVER_PORT_IN_CONTAINER = 7700;
 export const CHECKPOINT_DIR = "/var/lib/bobos/checkpoints";
 export const POSTGRES_IMAGE = "docker.io/library/postgres:17";
 
+export function nativeImage(version: string): string {
+  return `bobos-sandbox-native:${version}`;
+}
 export function serverImage(version: string): string {
   return `bobos-server:${version}`;
 }
@@ -125,6 +128,7 @@ export interface ServerSpec {
   fakeBob?: boolean;
   /** The engine CLI that the server uses inside its container. */
   serverEngine: "podman-remote" | "docker";
+  backend: "native" | "agno";
   /**
    * The sandbox image as the engine names it. Podman stores local builds as
    * `localhost/<name>`, and the server must use that name.
@@ -165,7 +169,11 @@ export const commands = {
   listSandboxes: (n: StackNames) => [
     "ps", "-a", "--filter", `name=^${n.sandboxPrefix}`, "--format", "{{.Names}}",
   ],
-  /** Their volumes: `<project>-sbx-<hex>-workspace` and `-runtime`. */
+  /** Sandbox networks: agno's `<project>-sbx-net` and native per-turn `<project>-sbx-*-net`. */
+  listSandboxNetworks: (n: StackNames) => [
+    "network", "ls", "--filter", `name=^${n.sandboxPrefix}`, "--format", "{{.Name}}",
+  ],
+  /** Their volumes: agno `-workspace`/`-runtime`, native `-work`/`-home`. */
   listSandboxVolumes: (n: StackNames) => [
     "volume", "ls", "--filter", `name=^${n.sandboxPrefix}`, "--format", "{{.Name}}",
   ],
@@ -202,7 +210,8 @@ export const commands = {
       "-e", "DOCKER_HOST=unix:///var/run/docker.sock",
       "-e", "CONTAINER_HOST=unix:///var/run/docker.sock",
       "-e", `BOBOS_ENGINE=${s.serverEngine}`,
-      "-e", `BOBOS_SANDBOX_IMAGE=${s.sandboxRef ?? sandboxImage(s.version)}`,
+      "-e", `BOBOS_SANDBOX_BACKEND=${s.backend}`,
+      "-e", `BOBOS_SANDBOX_IMAGE=${s.sandboxRef ?? (s.backend === "native" ? nativeImage(s.version) : sandboxImage(s.version))}`,
       "-e", `BOBOS_CHECKPOINT_DIR=${CHECKPOINT_DIR}`,
       "-e", `BOBOS_PROJECT=${s.project}`,
     ];

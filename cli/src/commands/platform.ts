@@ -20,6 +20,7 @@ import {
   engineSocket,
   run,
   runVisible,
+  nativeImage,
   sandboxImage,
   serverImage,
   stackNames,
@@ -69,24 +70,40 @@ function containerState(engine: string, name: string): { exists: boolean; runnin
   }
 }
 
+/** The three images, in build order. Each later one builds on or uses the ones before it. */
+export function imagePlan(version: string): { kind: ImageKind; image: string; args: string[] }[] {
+  return [
+    // images/sandbox/build.sh and images/server/build.sh take a full tag;
+    // images/sandbox-native/build.sh takes the version and builds on bobos-sandbox:<version>.
+    { kind: "sandbox", image: sandboxImage(version), args: [sandboxImage(version)] },
+    { kind: "sandbox-native", image: nativeImage(version), args: [version] },
+    { kind: "server", image: serverImage(version), args: [serverImage(version)] },
+  ];
+}
+
+type ImageKind = "sandbox" | "sandbox-native" | "server";
+
 async function buildImage(
   engine: EngineName,
   root: string,
-  kind: "sandbox" | "server",
-  version: string,
-): Promise<void> {
+  kind: ImageKind,
+  image: string,
+  args: string[],
+): Promise<number> {
   const script = join(root, "images", kind, "build.sh");
   if (!existsSync(script)) {
-    throw new Error(`Cannot build the ${kind} image: ${script} does not exist yet.`);
+    throw new Error(`Cannot build the ${kind} image: ${script} does not exist.`);
   }
-  const tag = kind === "sandbox" ? sandboxImage(version) : serverImage(version);
-  step(`Building image ${tag} with ${script}`);
-  // The scripts take the tag as their first argument (images/*/build.sh [tag]).
-  const code = await runVisible("sh", [script, tag], {
+  step(`Building image ${image} with ${script}`);
+  const start = Date.now();
+  const code = await runVisible("sh", [script, ...args], {
     cwd: root,
     env: { ...process.env, BOBOS_ENGINE: engine },
   });
   if (code !== 0) throw new Error(`Building the ${kind} image failed (exit ${code}).`);
+  const secs = (Date.now() - start) / 1000;
+  step(`Built ${image} in ${secs.toFixed(0)}s`);
+  return secs;
 }
 
 export async function waitForHealth(
@@ -111,24 +128,27 @@ function specHash(spec: ServerSpec): string {
   return createHash("sha256").update(JSON.stringify(spec)).digest("hex").slice(0, 16);
 }
 
-async function up(cmd: Command, opts: { port: string; build?: boolean; rebuild?: boolean; fakeBob?: boolean; timeout: string }) {
+async function up(
+  cmd: Command,
+  opts: { port: string; build?: boolean; rebuild?: boolean; fakeBob?: boolean; timeout: string; tag?: string; backend: string },
+) {
   const project = projectOf(cmd);
   const port = Number(opts.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Invalid port ${opts.port}.`);
   const { config, created } = ensureConfig(project, port);
   const engine = detectEngine(config.engine);
-  const version = cliVersion();
+  const version = opts.tag || process.env.BOBOS_IMAGE_TAG || cliVersion();
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(version)) throw new Error(`Invalid image tag "${version}".`);
+  const backend = opts.backend;
+  if (backend !== "native" && backend !== "agno") throw new Error(`Unknown backend "${backend}". Use native or agno.`);
   const names = stackNames(project);
   step(`Engine: ${engine}. Project: ${project}. Port: ${port}.`);
 
-  // 1. Images.
-  for (const [kind, image] of [
-    ["sandbox", sandboxImage(version)],
-    ["server", serverImage(version)],
-  ] as const) {
+  // 1. Images: sandbox, then sandbox-native on top of it, then the server.
+  for (const { kind, image, args } of imagePlan(version)) {
     const present = exists(engine, commands.imageExists(image));
     if (opts.rebuild || (!present && opts.build !== false)) {
-      await buildImage(engine, findSourceRoot(), kind, version);
+      await buildImage(engine, findSourceRoot(), kind, image, args);
     } else if (!present) {
       throw new Error(`Image ${image} does not exist. Run \`bobos up\` without --no-build to build it.`);
     } else {
@@ -187,7 +207,11 @@ async function up(cmd: Command, opts: { port: string; build?: boolean; rebuild?:
     dbPassword: config.db_password,
     fakeBob: opts.fakeBob,
     serverEngine: engine === "podman" ? "podman-remote" : "docker",
-    sandboxRef: run(engine, commands.imageRef(sandboxImage(version))).stdout.trim() || undefined,
+    backend,
+    // The engine's own name for the image (`localhost/...` on Podman).
+    sandboxRef:
+      run(engine, commands.imageRef(backend === "native" ? nativeImage(version) : sandboxImage(version))).stdout.trim() ||
+      undefined,
   };
   // A rebuilt image keeps its tag; its id makes the server be replaced too.
   const imageId = run(engine, ["image", "inspect", "--format", "{{.Id}}", serverImage(version)]).stdout.trim();
@@ -199,7 +223,7 @@ async function up(cmd: Command, opts: { port: string; build?: boolean; rebuild?:
   }
   const srvNow = containerState(engine, names.server);
   if (!srvNow.exists) {
-    step(`Starting ${names.server} on 127.0.0.1:${port}${opts.fakeBob ? " (fake Bob)" : ""}`);
+    step(`Starting ${names.server} on 127.0.0.1:${port} (${backend} sandboxes${opts.fakeBob ? ", fake Bob" : ""})`);
     const args = commands.serverRun(spec);
     args.splice(args.length - 1, 0, "--label", `bobos.spec=${hash}`);
     must(engine, args, "Starting the server", secretEnv);
@@ -247,21 +271,24 @@ async function down(cmd: Command, opts: { volumes?: boolean; yes?: boolean }) {
     if (!ok) throw new Exit(1);
   }
 
-  const sandboxes = run(engine, commands.listSandboxes(names)).stdout.split("\n").filter(Boolean);
+  // Engine filters differ (regex or substring), so check the prefix here too.
+  const ofStack = (args: string[]) =>
+    run(engine, args).stdout.split("\n").map((x) => x.trim()).filter((x) => x.startsWith(names.sandboxPrefix));
+  const sandboxes = ofStack(commands.listSandboxes(names));
   for (const name of [names.server, ...sandboxes, names.postgres]) {
     if (containerState(engine, name).exists) {
       step(`Removing ${name}`);
       must(engine, commands.remove(name), `Removing ${name}`);
     }
   }
-  for (const net of [names.network, names.sandboxNetwork]) {
+  for (const net of [...new Set([...ofStack(commands.listSandboxNetworks(names)), names.sandboxNetwork]), names.network]) {
     if (exists(engine, ["network", "inspect", net])) {
       const r = run(engine, commands.networkRemove(net));
       if (r.code === 0) step(`Removed network ${net}`);
     }
   }
   if (opts.volumes) {
-    const sandboxVolumes = run(engine, commands.listSandboxVolumes(names)).stdout.split("\n").filter(Boolean);
+    const sandboxVolumes = ofStack(commands.listSandboxVolumes(names));
     for (const v of [names.pgVolume, names.checkpointVolume, ...sandboxVolumes]) {
       if (exists(engine, commands.volumeExists(v))) {
         step(`Removing volume ${v}`);
@@ -339,6 +366,8 @@ export function registerPlatform(program: Command): void {
     .option("--no-build", "do not build missing images")
     .option("--rebuild", "build the images even if they exist")
     .option("--fake-bob", "developer flag: run sessions with the runtime's fake Bob (no credits)")
+    .option("--backend <backend>", "developer flag: sandbox backend, native or agno", "native")
+    .option("--tag <version>", "developer flag: image version tag (default: BOBOS_IMAGE_TAG, or the CLI version)")
     .option("--timeout <seconds>", "how long to wait for the server", "120")
     .action(act(async (opts, cmd: Command) => up(cmd, opts)));
 

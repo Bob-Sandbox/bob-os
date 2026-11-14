@@ -1,3 +1,4 @@
+import { imagePlan } from "../src/commands/platform.js";
 import { commands, databaseUrl, SERVER_SECRET_VARS, stackNames } from "../src/lib/engine.js";
 
 describe("engine commands", () => {
@@ -27,7 +28,8 @@ describe("engine commands", () => {
       dbPassword: "s3cret",
       fakeBob: true,
       serverEngine: "podman-remote",
-      sandboxRef: "localhost/bobos-sandbox:0.1.0",
+      backend: "native",
+      sandboxRef: "localhost/bobos-sandbox-native:0.1.0",
     });
     const line = args.join(" ");
     expect(args.slice(0, 2)).toEqual(["run", "-d"]);
@@ -37,7 +39,8 @@ describe("engine commands", () => {
     expect(line).toContain("-v /run/podman/podman.sock:/var/run/docker.sock");
     expect(line).toContain("-v bobos-cli-test-checkpoints:/var/lib/bobos/checkpoints");
     expect(line).toContain("-e DOCKER_HOST=unix:///var/run/docker.sock");
-    expect(line).toContain("-e BOBOS_SANDBOX_IMAGE=localhost/bobos-sandbox:0.1.0");
+    expect(line).toContain("-e BOBOS_SANDBOX_IMAGE=localhost/bobos-sandbox-native:0.1.0");
+    expect(line).toContain("-e BOBOS_SANDBOX_BACKEND=native");
     expect(line).toContain("-e BOBOS_ENGINE=podman-remote");
     expect(line).toContain("-e CONTAINER_HOST=unix:///var/run/docker.sock");
     expect(line).toContain("-e BOBOS_FAKE_BOB=1");
@@ -60,5 +63,23 @@ describe("engine commands", () => {
 
   it("points the database URL at the Postgres container", () => {
     expect(databaseUrl("bobos", "pw")).toBe("postgresql://bobos:pw@bobos-postgres:5432/bobos");
+  });
+});
+
+describe("imagePlan", () => {
+  it("builds sandbox, then sandbox-native on it, then the server, with each script's arguments", () => {
+    expect(imagePlan("t1")).toEqual([
+      { kind: "sandbox", image: "bobos-sandbox:t1", args: ["bobos-sandbox:t1"] },
+      { kind: "sandbox-native", image: "bobos-sandbox-native:t1", args: ["t1"] },
+      { kind: "server", image: "bobos-server:t1", args: ["bobos-server:t1"] },
+    ]);
+  });
+
+  it("falls back to the plain sandbox image name for the agno backend", () => {
+    const args = commands.serverRun({
+      project: "p", port: 1, version: "v", socket: "/s", dbPassword: "x", serverEngine: "docker", backend: "agno",
+    });
+    expect(args).toContain("BOBOS_SANDBOX_IMAGE=bobos-sandbox:v");
+    expect(args).toContain("BOBOS_SANDBOX_BACKEND=agno");
   });
 });
