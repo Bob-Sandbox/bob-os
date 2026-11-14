@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import YAML from "yaml";
 
@@ -72,7 +72,25 @@ export function relativeInside(agentDir: string, abs: string, label: string): st
       `${label} is outside the agent folder. Every file of an agent must be inside its folder (${agentDir}).`,
     );
   }
+  assertRealInside(agentDir, abs, label);
   return rel.split(sep).join("/");
+}
+
+/**
+ * Refuse a path whose real location is outside the agent folder: a symbolic
+ * link (of the file or of any folder on the way to it) must not pull in files
+ * from elsewhere on this machine.
+ */
+export function assertRealInside(agentDir: string, abs: string, label: string): void {
+  if (!existsSync(abs)) return;
+  const root = realpathSync(agentDir);
+  const real = realpathSync(abs);
+  const rel = relative(root, real);
+  if (rel.startsWith("..") || isAbsolute(rel)) {
+    throw new Error(
+      `${label} (${relative(agentDir, abs) || abs}) is a symbolic link to ${real}, outside the agent folder. Every file of an agent must be inside its folder (${agentDir}).`,
+    );
+  }
 }
 
 function resolveRef(agentDir: string, ref: unknown, label: string): string {
@@ -85,15 +103,18 @@ function resolveRef(agentDir: string, ref: unknown, label: string): string {
   return resolve(agentDir, ref);
 }
 
-function listFiles(dir: string): string[] {
+/** Every file under `dir`. Symbolic links are followed only when they stay in the agent folder. */
+function listFiles(agentDir: string, dir: string, label: string): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
     a.name.localeCompare(b.name),
   )) {
     if (entry.name === ".DS_Store") continue;
     const p = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...listFiles(p));
-    else if (entry.isFile()) out.push(p);
+    if (entry.isSymbolicLink()) assertRealInside(agentDir, p, label);
+    const st = entry.isSymbolicLink() ? statSync(p) : undefined;
+    if (entry.isDirectory() || st?.isDirectory()) out.push(...listFiles(agentDir, p, label));
+    else if (entry.isFile() || st?.isFile()) out.push(p);
   }
   return out;
 }
@@ -127,6 +148,7 @@ export function collectAgentFiles(
   for (const ref of asList(header.skills, "skills")) {
     const label = `Skill "${String(ref)}"`;
     let abs = resolveRef(agentDir, ref, label);
+    if (existsSync(abs)) assertRealInside(agentDir, abs, label);
     if (existsSync(abs) && statSync(abs).isFile() && basename(abs) === "SKILL.md") {
       abs = dirname(abs);
     }
@@ -136,7 +158,7 @@ export function collectAgentFiles(
     if (!existsSync(join(abs, "SKILL.md"))) {
       throw new Error(`${label} has no SKILL.md in ${abs}.`);
     }
-    for (const f of listFiles(abs)) add(f, label);
+    for (const f of listFiles(agentDir, abs, label)) add(f, label);
   }
 
   for (const ref of asList(header.subagents, "subagents")) {
@@ -181,6 +203,7 @@ export function collectAgentFiles(
   }
 
   const rulesDir = join(agentDir, "rules");
+  if (existsSync(rulesDir)) assertRealInside(agentDir, rulesDir, 'The "rules" folder');
   if (existsSync(rulesDir) && statSync(rulesDir).isDirectory()) {
     for (const f of readdirSync(rulesDir).sort()) {
       const abs = join(rulesDir, f);
@@ -210,6 +233,7 @@ export function loadAgent(path: string): LoadedAgent {
     existsSync(abs) && statSync(abs).isDirectory() ? join(abs, "agent.md") : abs;
   if (!existsSync(manifestPath)) throw new Error(`No agent manifest at ${manifestPath}.`);
   const dir = dirname(manifestPath);
+  assertRealInside(dir, manifestPath, "The manifest");
   const { header, body } = parseFrontmatter(
     readText(manifestPath, manifestPath),
     manifestPath,

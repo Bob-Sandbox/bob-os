@@ -1,6 +1,6 @@
 import chalk from "chalk";
 import type { Command } from "commander";
-import { enc, type ApiClient } from "../lib/api.js";
+import { ApiError, enc, type ApiClient } from "../lib/api.js";
 import { act, clientOf, projectOf } from "../lib/context.js";
 import { fetchEvents, followEvents, type Session, type SessionEvent } from "../lib/events.js";
 import { ago, fields, info, money, print, printJson, table, wantsJson } from "../lib/output.js";
@@ -108,7 +108,18 @@ export function registerSessions(program: Command): void {
         if (opts.title) body.title = opts.title;
         if (opts.repo) body.repository = { url: opts.repo, ...(opts.ref ? { ref: opts.ref } : {}) };
         const client = clientOf(cmd);
-        const s = await client.post<Session>("/v1/sessions", body);
+        let s: Session;
+        try {
+          s = await client.post<Session>("/v1/sessions", body);
+        } catch (err) {
+          if (err instanceof ApiError && err.code === "environment_not_ready") {
+            const env = opts.env ?? "default";
+            err.message +=
+              `. Its image is still building, or its build failed. Check it with \`bobos${projectFlag(cmd)} environments get ${env}\`, ` +
+              `or wait for it with \`bobos${projectFlag(cmd)} apply <environment file> --wait\`.`;
+          }
+          throw err;
+        }
         if (opts.connect) {
           info(chalk.dim(`Started session ${s.id}.`));
           return connect(client, cmd, s.id);

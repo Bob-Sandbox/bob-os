@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -109,6 +109,87 @@ describe("loadAgent", () => {
     write(d, "agent.md", "---\nname: x\nskills: [./skills/s]\n---\n");
     write(d, "skills/s/README.md", "x");
     expect(() => loadAgent(d)).toThrow(/no SKILL.md/);
+  });
+
+  describe("symbolic links", () => {
+    // A secret outside the agent folder, as ~/.bobos/config.json would be.
+    function withSecret() {
+      const outside = tmp();
+      write(outside, "config.json", '{"api_token":"SECRET"}');
+      mkdirSync(join(outside, "dir"));
+      write(outside, "dir/SKILL.md", "---\nname: s\n---\nSECRET");
+      const d = tmp();
+      write(d, "agent.md", "---\nname: x\n---\nbody");
+      return { outside, d };
+    }
+
+    it("refuses a rule that links outside the agent folder", () => {
+      const { outside, d } = withSecret();
+      mkdirSync(join(d, "rules"));
+      symlinkSync(join(outside, "config.json"), join(d, "rules", "style.md"));
+      expect(() => loadAgent(d)).toThrow(/Rule "style.md" \(rules\/style.md\) is a symbolic link to .*config.json, outside the agent folder/);
+    });
+
+    it("refuses a rules folder that links outside", () => {
+      const { outside, d } = withSecret();
+      write(outside, "r/a.md", "SECRET");
+      symlinkSync(join(outside, "r"), join(d, "rules"));
+      expect(() => loadAgent(d)).toThrow(/"rules" folder .*symbolic link/);
+    });
+
+    it("refuses a hook script, a subagent and a modes file that link outside", () => {
+      const { outside, d } = withSecret();
+      mkdirSync(join(d, "hooks"));
+      symlinkSync(join(outside, "config.json"), join(d, "hooks", "x.sh"));
+      write(d, "agent.md", "---\nname: x\nhooks:\n  PreToolUse:\n    - command: ./hooks/x.sh\n---\n");
+      expect(() => loadAgent(d)).toThrow(/Hook command .*symbolic link/);
+      mkdirSync(join(d, "agents"));
+      symlinkSync(join(outside, "config.json"), join(d, "agents", "t.md"));
+      write(d, "agent.md", "---\nname: x\nsubagents: [./agents/t.md]\n---\n");
+      expect(() => loadAgent(d)).toThrow(/Subagent .*symbolic link/);
+      symlinkSync(join(outside, "config.json"), join(d, "modes.yaml"));
+      write(d, "agent.md", "---\nname: x\nmodes: ./modes.yaml\n---\n");
+      expect(() => loadAgent(d)).toThrow(/Modes file .*symbolic link/);
+    });
+
+    it("refuses a skill folder, or a file inside a skill, that links outside", () => {
+      const { outside, d } = withSecret();
+      mkdirSync(join(d, "skills"));
+      symlinkSync(join(outside, "dir"), join(d, "skills", "s"));
+      write(d, "agent.md", "---\nname: x\nskills: [./skills/s]\n---\n");
+      expect(() => loadAgent(d)).toThrow(/Skill .*symbolic link/);
+
+      const d2 = tmp();
+      write(d2, "agent.md", "---\nname: x\nskills: [./skills/t]\n---\n");
+      write(d2, "skills/t/SKILL.md", "---\nname: t\n---\n");
+      symlinkSync(join(outside, "config.json"), join(d2, "skills", "t", "notes.txt"));
+      expect(() => loadAgent(d2)).toThrow(/notes.txt\) is a symbolic link/);
+    });
+
+    it("refuses a manifest that links outside", () => {
+      const { outside, d } = withSecret();
+      write(outside, "agent.md", "---\nname: y\n---\n");
+      const d2 = tmp();
+      symlinkSync(join(outside, "agent.md"), join(d2, "agent.md"));
+      expect(() => loadAgent(d2)).toThrow(/The manifest .*symbolic link/);
+      void d;
+    });
+
+    it("accepts a link that stays inside the agent folder, and an agent folder that is itself a link", () => {
+      const d = tmp();
+      write(d, "agent.md", "---\nname: x\nskills: [./skills/s]\n---\n");
+      write(d, "skills/s/SKILL.md", "---\nname: s\n---\n");
+      write(d, "shared/a.md", "shared rule");
+      mkdirSync(join(d, "rules"));
+      symlinkSync(join(d, "shared", "a.md"), join(d, "rules", "a.md"));
+      symlinkSync(join(d, "shared"), join(d, "skills", "s", "more"));
+      const a = loadAgent(d);
+      expect(a.payload.files["rules/a.md"]).toBe("shared rule");
+      expect(a.payload.files["skills/s/more/a.md"]).toBe("shared rule");
+      const linkParent = tmp();
+      symlinkSync(d, join(linkParent, "agent-link"));
+      expect(loadAgent(join(linkParent, "agent-link")).name).toBe("x");
+    });
   });
 
   it("rejects binary files", () => {

@@ -130,6 +130,53 @@ describe("apply", () => {
   });
 });
 
+describe("apply --wait", () => {
+  function envFile(name: string): string {
+    const dir = tempHome();
+    const f = join(dir, `${name}.yaml`);
+    writeFileSync(f, `name: ${name}\npackages:\n  pip: [ruff]\n`);
+    return f;
+  }
+
+  it("without --wait, a session in a building environment says so and how to wait", async () => {
+    await setupAgent();
+    const f = envFile("slowenv");
+    let r = await cli(["apply", f, "--yes"]);
+    expect(json(r.stdout).applied[0]).toMatchObject({ name: "slowenv", status: "building" });
+    r = await cli(["sessions", "start", "hello", "-m", "x", "--env", "slowenv"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("Environment 'slowenv' is building. Its image is still building");
+    expect(r.stderr).toContain("bobos environments get slowenv");
+    expect(r.stderr).toContain("--wait");
+  });
+
+  it("--wait waits until the environment is ready, with progress on stderr", async () => {
+    await setupAgent();
+    const f = envFile("waitenv");
+    const r = await cli(["apply", f, "--yes", "--wait"]);
+    expect(r.code).toBe(0);
+    expect(json(r.stdout).applied[0].name).toBe("waitenv");
+    expect(r.stderr).toContain("environment waitenv is ready");
+    const s = await cli(["sessions", "start", "hello", "-m", "x", "--env", "waitenv"]);
+    expect(s.code).toBe(0);
+  });
+
+  it("--wait also waits when the definition is unchanged", async () => {
+    const f = envFile("againenv");
+    await cli(["apply", f, "--yes"]);
+    const r = await cli(["apply", f, "--yes", "--wait"]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain("environment againenv is ready");
+  });
+
+  it("--wait fails with the end of the build log when the build fails", async () => {
+    const r = await cli(["apply", envFile("broken-env"), "--yes", "--wait"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("The image of environment broken-env failed to build.");
+    expect(r.stderr).toContain("E: Unable to locate package nope");
+  });
+});
+
 describe("resources", () => {
   it("lists, gets and archives agents", async () => {
     await cli(["apply", join(EXAMPLES, "hello"), "--yes"]);

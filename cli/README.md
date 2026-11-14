@@ -35,7 +35,7 @@ bobos down                                   # stop Bob OS; the data is kept
 | Group | Commands |
 |---|---|
 | Platform | `up`, `down`, `status` |
-| Definitions | `apply <path>` with `--dry-run` and `--yes` |
+| Definitions | `apply <path>` with `--dry-run`, `--yes` and `--wait` |
 | Agents | `agents list`, `get <id>`, `versions <id>`, `archive <id>` |
 | Environments | `environments list`, `get <name>`, `archive <name>` (alias `envs`) |
 | Secrets | `secrets set <NAME>`, `list`, `delete <NAME>` |
@@ -54,6 +54,10 @@ Run `bobos <command> --help` for the options.
 
 It reads the manifest, resolves the paths in `skills`, `subagents`, `modes` and hook commands relative to the agent folder, and collects those files and `rules/*.md`. Every file must be text and inside the agent folder. The whole agent must be under 700 KB. Then it shows a plan (`+` create, `~` update with the changed parts, `=` unchanged) and asks before it changes anything.
 
+A symbolic link in the agent folder is followed only when its real target is inside the folder too. `apply` refuses a link that points outside, so that an agent folder from someone else cannot copy files such as `~/.bobos/config.json` or SSH keys from your machine into the agent.
+
+An environment with `packages` needs an image. The server builds it after `apply`, and a session can use the environment only when its status is `ready`. `--wait` waits for that, shows the progress on stderr, and fails with the end of the build log when the build fails. Without `--wait`, check the status with `bobos environments get <name>`.
+
 ### `secrets set`
 
 The value comes from a hidden prompt, from stdin when it is piped, or from an environment variable with `--from-env <VAR>`. It is never an argument and is never printed:
@@ -62,6 +66,16 @@ The value comes from a hidden prompt, from stdin when it is piped, or from an en
 bobos secrets set BOB_API_KEY --from-env BOB_API_KEY
 printf %s "$TOKEN" | bobos secrets set GIT_TOKEN
 ```
+
+### `sessions push`
+
+`bobos sessions push <id>` commits the session's pending changes and pushes its branch (`bobos/<session-id-prefix>`) to the session's repository. It needs a git credential in the vault:
+
+```bash
+bobos secrets set GIT_TOKEN
+```
+
+The vault secret `GIT_TOKEN` is passed to every session that has a repository, not only to `push`: the sandbox uses it to clone and to push. Bob can therefore use it during the session. Store a token with only the access that these sessions need, for example a fine-grained token for the repositories you give to agents.
 
 ### `sessions connect`
 

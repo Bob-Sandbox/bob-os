@@ -11,10 +11,14 @@ Apply them with the `bobos` CLI (see `../cli/README.md` to install it):
 ```bash
 bobos apply examples/hello
 bobos apply examples/pr-reviewer
-bobos apply examples/environments/python-dev.yaml
+bobos apply examples/environments/python-dev.yaml --wait
 ```
 
+Or apply all of them at once with `bobos apply examples --wait`.
+
 `bobos apply` shows what changes and asks before it changes anything. Add `--dry-run` to only see the plan.
+
+`python-dev` adds packages, so Bob OS builds an image for it first. This takes a few minutes the first time. `--wait` waits until the image is ready. Without it, `bobos environments get python-dev` shows the status, and a session can use the environment when the status is `ready`.
 
 ## Run one
 

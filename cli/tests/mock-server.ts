@@ -271,15 +271,27 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       const name = body?.name;
       if (!name) return err(res, 422, "invalid_environment", "An environment needs a name.");
       const prev = envs.get(name);
-      const next = { ...body, image: body?.packages ? `bobos-env-${name}:1` : "bobos-sandbox:test", status: "ready", archived: false };
+      // With packages the image builds for a while: "broken" in the name makes it fail.
+      const next: Json = { ...body, image: body?.packages ? `bobos-env-${name}:1` : "bobos-sandbox:test", status: body?.packages ? "building" : "ready", archived: false };
       let action = "create";
       let changes: string[] = [];
       if (prev) {
         changes = diff({ ...prev, status: undefined, archived: undefined }, { ...next, status: undefined, archived: undefined });
         action = changes.length ? "update" : "unchanged";
       }
-      if (!dry) envs.set(name, next);
-      return send(res, 200, { name, action, changes, image: next.image, status: "ready" });
+      if (action === "unchanged") next.status = prev!.status;
+      if (!dry) {
+        envs.set(name, next);
+        if (next.status === "building") {
+          setTimeout(() => {
+            if (name.includes("broken")) {
+              next.status = "failed";
+              next.build_log = "STEP 1/2: FROM base\nE: Unable to locate package nope\nError: build failed";
+            } else next.status = "ready";
+          }, 1500);
+        }
+      }
+      return send(res, 200, { name, action, changes, image: next.image, status: next.status });
     }
     if (method === "GET" && path === "/v1/environments") return send(res, 200, { environments: [...envs.values()] });
     if ((m = path.match(/^\/v1\/environments\/([^/]+)(\/archive)?$/))) {
@@ -318,6 +330,9 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
         return err(res, 409, "missing_bob_api_key", "No BOB_API_KEY secret. Run `bobos secrets set BOB_API_KEY`.");
       }
       if (body?.environment && !envs.has(body.environment)) return err(res, 404, "not_found", `Environment "${body.environment}" not found.`);
+      if (body?.environment && envs.get(body.environment)!.status !== "ready") {
+        return err(res, 409, "environment_not_ready", `Environment '${body.environment}' is ${envs.get(body.environment)!.status}`);
+      }
       sessionCounter += 1;
       const id = `sesn_${String(sessionCounter).padStart(4, "0")}abcdefgh`;
       const s: SessionRecord = {
