@@ -1,54 +1,55 @@
 # Bob OS
 
-Bob OS, or Bob Managed Agents, is an agent management platform for IBM Bob. You define a custom Bob agent in a manifest, and Bob OS runs it as an autonomous agent in a sandbox on your own machine.
+Bob OS (Bob Managed Agents) runs custom IBM Bob agents as autonomous agents, on infrastructure you host. You define an agent in one Markdown file with a YAML header, in the formats Bob already uses. Bob OS runs each session of that agent in its own sandbox container, keeps the full event log, asks you before sensitive actions, and gives you the answer and the changes as a patch or a branch. You use it from the `bobos` CLI or from the web console.
 
-Status: MVP on the `mvp` branch. Tested on macOS with Podman.
+**Status:** version 0.2.0, private. Tested on macOS with Podman. No release is published yet, so you build the images from this repository.
+
+![The Bob OS console: the Home page with an approval request, the key numbers and the live activity](docs/images/console-home.png)
 
 ## Quickstart
 
-You need Podman or Docker, Node 22 or later, and a Bob API key.
+You need Node 22 or later, Podman (or Docker) with compose, and a Bob API key.
 
 ```bash
-cd cli && npm install && npm run build && npm link && cd ..
-```
-
-```bash
-bobos up
-```
-
-```bash
+cd cli && npm ci && npm run build && npm link && cd ..
+bobos local up --build
 bobos secrets set BOB_API_KEY
+bobos apply examples/hello --yes
+bobos sessions start hello --repo https://github.com/octocat/Hello-World \
+    --message "What does this repository contain?" --connect
 ```
 
-```bash
-bobos apply examples/hello
-```
+The first `bobos local up --build` builds two images and takes several minutes. `bobos console` opens the web console.
 
-```bash
-bobos sessions start hello --repo https://github.com/octocat/Hello-World --message "What does this repository contain?" --connect
-```
+## Documentation
 
-To use the web console instead of the terminal:
+| You want to | Read |
+|---|---|
+| Try Bob OS on your machine | [Quickstart](#quickstart) and [the CLI guide](cli/README.md) |
+| Define an agent | [Example agents](examples/README.md) |
+| Configure an environment | [Example agents](examples/README.md) and [the CLI guide](cli/README.md#apply) |
+| Run sessions | [The CLI guide](cli/README.md#sessions-connect) |
+| Use the console | [The console](console/README.md) |
+| Deploy on a server | [Deploy Bob OS](deploy/README.md) |
+| Test everything | [Test Bob OS by hand](docs/MANUAL-TEST.md) |
+| Build and release | [Release and pipeline](docs/operate/release-and-pipeline.md) |
 
-```bash
-bobos console
-```
-
-`bobos up` builds three container images the first time. `cli/README.md` has the full command reference. `docs/MANUAL-TEST.md` is a guide to test every feature by hand.
-
-## What is here
+## Repository layout
 
 | Path | What it is |
 |---|---|
-| `SPEC.md` | What Bob OS is. The guiding document. |
-| `IMPLEMENTATION.md` | How the work is done. |
-| `docs/CONTRACTS.md` | The contracts between the parts: the topology, the compiled agent definition, the HTTP API. |
-| `cli/` | The `bobos` CLI (TypeScript). |
-| `console/` | The console: the web UI of Bob OS (React). The server serves it at `/console/`. |
-| `server/` | The server: an AgentOS application with the Bob OS API (Python). |
-| `sandbox/` | The sandbox: container manager, runner, firewall (Python). |
-| `runtime/` | The turn logic that runs Bob: agent files, workspace and git, fake Bob for tests (Python). |
-| `images/` | The container images. |
-| `examples/` | Example agents and an example environment. |
-| `e2e/` | End-to-end scripts, including the acceptance test `e2e/run.sh`. |
-| `research/` | Research reports on Claude Managed Agents and Omnara. |
+| `cli/` | The `bobos` CLI (TypeScript) |
+| `console/` | The web console (React). The server serves it at `/console/` |
+| `server/` | The server and `bobos-admin`: an AgentOS application with the Bob OS API (Python) |
+| `sandbox/` | The sandbox: container manager, runner, firewall (Python) |
+| `runtime/` | The turn logic that runs Bob in a sandbox (Python) |
+| `images/` | The two container images: server and sandbox |
+| `deploy/` | The deployment bundle: compose files and `.env.example` |
+| `examples/` | Example agents and environments |
+| `e2e/` | End-to-end test scripts |
+| `docs/` | User documentation and design documents |
+| `.github/` | The CI, image, release and deploy workflows |
+| `VERSION` | The one version of the CLI, the images and the bundle |
+| `SPEC.md` | What Bob OS is: the guiding document |
+| `IMPLEMENTATION.md` | How the work is done |
+| `research/` | Research on Claude Managed Agents and Omnara |
