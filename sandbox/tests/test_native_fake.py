@@ -1,0 +1,399 @@
+"""Integration tests with the fake Bob mode in real containers (no credits).
+
+They mirror the Agno-sandbox track's tests in `runtime/tests`: two turns, approvals,
+cancel, repository clone and push. Each test uses its own name prefix `bobos-nat-<hex>`
+and removes everything with that prefix afterwards.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import pytest
+
+from bobos_agent import run_result
+from bobos_sandbox import NativeBobAgent, SandboxManager
+from conftest import free_port, names, run
+
+pytestmark = pytest.mark.integration
+
+FAKE_ENV = {"BOBOS_FAKE_BOB": "1"}
+
+
+class RecordingManager(SandboxManager):
+    """Records each turn's container name and how long its start took."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.started: List[str] = []
+
+    async def start_turn(self, session_id: str, turn: int, image: str, env: Any) -> Any:
+        handle = await super().start_turn(session_id, turn, image, env)
+        self.started.append(handle.name)
+        return handle
+
+
+def make_agent(db: Any, image: str, prefix: str, manager: Optional[SandboxManager] = None, **definition: Any) -> NativeBobAgent:
+    spec = {"name": "native-test", "instructions": "You are a test agent.", "approval": "auto", **definition}
+    return NativeBobAgent.from_definition(
+        spec, id="native-test", db=db, image=image, env=dict(FAKE_ENV), prefix=prefix,
+        manager=manager or RecordingManager(prefix), heartbeat_timeout=15,
+    )
+
+
+async def turn(agent: NativeBobAgent, text: str, session_id: str, metadata: Optional[Dict[str, Any]] = None,
+               run_id: Optional[str] = None) -> Tuple[Any, List[Any]]:
+    events: List[Any] = []
+    run_output = None
+    async for item in agent.arun(text, session_id=session_id, run_id=run_id, stream=True, stream_events=True,
+                                 yield_run_output=True, metadata=metadata or {}):
+        if type(item).__name__ == "RunOutput":
+            run_output = item
+        else:
+            events.append(item)
+    assert run_output is not None
+    return run_output, events
+
+
+async def test_two_turns_in_two_containers(db: Any, image: str, prefix: str) -> None:
+    manager = RecordingManager(prefix)
+    agent = make_agent(db, image, prefix, manager)
+    session_id = "sesn_" + uuid.uuid4().hex
+
+    first, events = await turn(agent, "turn one", session_id)
+    assert first.status.value == "COMPLETED", first.content
+    assert "Fake Bob turn 1" in first.content
+    kinds = {e.event for e in events}
+    assert {"RunStarted", "RunContent", "ToolCallStarted", "ToolCallCompleted", "CustomEvent", "RunCompleted"} <= kinds
+    plan = [e for e in events if e.event == "CustomEvent"][0]
+    assert plan.name == "bob_plan" and plan.entries[0]["status"] == "in_progress"
+    output = run_result(first)
+    assert output["stop_reason"] == "end_turn"
+    assert output["workspace"]["branch"] == "bobos/" + session_id[5:13]
+    assert output["workspace"]["changed_files"] == [{"path": "fake-1.txt", "status": "A"}]
+    assert not names("container", prefix), "the turn's container must be gone"
+    assert not names("network", prefix), "the turn's network must be gone"
+
+    second, _ = await turn(agent, "turn two", session_id)
+    assert second.status.value == "COMPLETED", second.content
+    # The fake's turn counter lives on the home volume, the files on the work volume.
+    assert "Fake Bob turn 2" in second.content
+    files = [f["path"] for f in run_result(second)["workspace"]["changed_files"]]
+    assert files == ["fake-1.txt", "fake-2.txt"]
+    assert manager.started == [f"{prefix}-{session_id}-1", f"{prefix}-{session_id}-2"]
+
+    session = await agent.aget_session(session_id)
+    data = session.session_data
+    assert data["bob_session_id"].startswith("fake-") and data["bob_session_cwd"] == "/workspace"
+    assert data["bobos"]["branch"] == "bobos/" + session_id[5:13]
+    assert data["bobos_native"]["turns"] == 2
+    assert sorted(names("volume", prefix)) == [f"{prefix}-{session_id}-home", f"{prefix}-{session_id}-work"]
+
+
+@pytest.mark.parametrize("allow", [True, False])
+async def test_approval_pause_and_continue(db: Any, image: str, prefix: str, allow: bool) -> None:
+    agent = make_agent(db, image, prefix, approval="ask")
+    assert agent._uses_native_hitl
+    session_id = "sesn_" + uuid.uuid4().hex
+    paused = asyncio.Event()
+    seen: Dict[str, Any] = {}
+
+    async def consume() -> Any:
+        result = None
+        async for item in agent.arun("please APPROVAL", session_id=session_id, stream=True, stream_events=True,
+                                     yield_run_output=True):
+            if type(item).__name__ == "RunOutput":
+                result = item
+            elif item.event == "RunPaused":
+                seen["event"] = item
+                seen["containers"] = names("container", prefix)
+                paused.set()
+        return result
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(paused.wait(), 120)
+    event = seen["event"]
+    assert seen["containers"] == [f"{prefix}-{session_id}-1"], "the container waits while the run is paused"
+    stored = await agent.aget_run_output(event.run_id, session_id)
+    assert stored.status.value == "PAUSED"
+    tool = [t for t in event.tools if t.requires_confirmation][0]
+    assert tool.tool_name == "execute_command" and tool.tool_args == {"command": "echo approved"}
+    tool.confirmed = allow
+    # A fresh agent object, as a server request handler would build, delivers the decision.
+    other = make_agent(db, image, prefix, approval="ask")
+    continued = await asyncio.wait_for(
+        other.acontinue_run(run_id=event.run_id, session_id=session_id, updated_tools=[tool]), 120
+    )
+    result = await asyncio.wait_for(task, 120)
+    assert result.status.value == "COMPLETED", result.content
+    assert continued.status.value == "COMPLETED"
+    paths = [f["path"] for f in run_result(result)["workspace"]["changed_files"]]
+    if allow:
+        assert "The command was approved" in result.content
+        assert paths == ["approved-1.txt", "fake-1.txt"]
+    else:
+        assert "The command was denied" in result.content
+        assert paths == ["fake-1.txt"]
+    assert not names("container", prefix)
+
+
+async def test_interrupt_a_slow_turn(db: Any, image: str, prefix: str) -> None:
+
+    agent = make_agent(db, image, prefix)
+    session_id = "sesn_" + uuid.uuid4().hex
+    first, _ = await turn(agent, "one", session_id)
+    assert first.status.value == "COMPLETED"
+    run_id = str(uuid.uuid4())
+    chunks = asyncio.Event()
+
+    async def consume() -> Any:
+        result = None
+        async for item in agent.arun("SLOW please", session_id=session_id, run_id=run_id, stream=True,
+                                     stream_events=True, yield_run_output=True):
+            if type(item).__name__ == "RunOutput":
+                result = item  # Read on to the end: Agno releases the session after the last item.
+            elif item.event == "RunContent" and "[slow 2/" in (item.content or ""):
+                chunks.set()
+        return result
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(chunks.wait(), 120)
+    started = time.monotonic()
+    assert await agent.acancel_run(run_id)
+    # Without agno.sandbox, Agno's own path ends the stream with a cancelled RunOutput (it does not raise).
+    cancelled = await asyncio.wait_for(task, 120)
+    stopped = time.monotonic() - started
+    assert stopped < 10, f"the interrupt took {stopped:.1f} s"
+    assert cancelled.status.value == "CANCELLED"
+    assert run_result(cancelled)["stop_reason"] == "cancelled"
+    stored = await agent.aget_run_output(run_id, session_id)
+    assert stored.status.value == "CANCELLED"
+    assert run_result(stored)["stop_reason"] == "cancelled"
+    assert run_result(stored)["workspace"]["branch"] == "bobos/" + session_id[5:13]
+    assert not names("container", prefix)
+    # Unlike the Agno-sandbox track, the cancelled turn's work is kept: the volume is the state.
+    third, _ = await turn(agent, "three", session_id)
+    assert third.status.value == "COMPLETED", third.content
+    assert "Fake Bob turn 3" in third.content
+    assert [f["path"] for f in run_result(third)["workspace"]["changed_files"]] == ["fake-1.txt", "fake-3.txt"]
+
+
+async def test_failed_turn_reports_and_session_continues(db: Any, image: str, prefix: str) -> None:
+    agent = make_agent(db, image, prefix)
+    session_id = "sesn_" + uuid.uuid4().hex
+    failed, _ = await turn(agent, "FAIL now", session_id)
+    assert failed.status.value == "ERROR"
+    assert "Fake Bob failed on purpose" in failed.content
+    assert run_result(failed)["workspace"]["branch"] == "bobos/" + session_id[5:13]
+    second, _ = await turn(agent, "again", session_id)
+    assert second.status.value == "COMPLETED", second.content
+    assert "Fake Bob turn 2" in second.content
+
+
+async def test_archive_removes_volumes(db: Any, image: str, prefix: str) -> None:
+    agent = make_agent(db, image, prefix)
+    session_id = "sesn_" + uuid.uuid4().hex
+    keep = "sesn_" + uuid.uuid4().hex
+    for sid in (session_id, keep):
+        done, _ = await turn(agent, "hello", sid)
+        assert done.status.value == "COMPLETED"
+    assert len(names("volume", prefix)) == 4
+    removed = await agent.aarchive_session(session_id)
+    assert sorted(removed["volumes"]) == [f"{prefix}-{session_id}-home", f"{prefix}-{session_id}-work"]
+    assert sorted(names("volume", prefix)) == [f"{prefix}-{keep}-home", f"{prefix}-{keep}-work"]
+
+
+# ----------------------------------------------------------------- repository
+
+SETUP = (
+    "set -e; git init -q --bare -b main /srv/git/repo.git; git clone -q /srv/git/repo.git /tmp/w; cd /tmp/w; "
+    "echo hello > README.md; git add README.md; git -c user.name=t -c user.email=t@t commit -q -m init; "
+    "git push -q origin HEAD:main"
+)
+
+
+@pytest.fixture
+def git_server(image: str, prefix: str):
+    """A git daemon serving a bare repository, published on a host port.
+
+    The sandbox reaches it as `host.containers.internal`, because an isolated sandbox
+    network cannot reach other networks (which is the point of it).
+    """
+    name = f"{prefix}-gitd"
+    volume = f"{name}-data"
+    port = free_port()
+    run("volume", "create", volume)
+    run("run", "--rm", "--user", "0", "-v", f"{volume}:/srv/git", image, "sh", "-c", SETUP)
+    run("run", "-d", "--name", name, "--user", "0", "-p", f"127.0.0.1:{port}:9418", "-v", f"{volume}:/srv/git", image,
+        "git", "daemon", "--reuseaddr", "--base-path=/srv/git", "--export-all", "--enable=receive-pack",
+        "--informative-errors", "/srv/git")
+    time.sleep(1)
+    yield f"git://host.containers.internal:{port}/repo.git", volume
+
+
+def bare(volume: str, image: str, command: str) -> str:
+    return run("run", "--rm", "--user", "0", "-v", f"{volume}:/srv/git", image, "sh", "-c",
+               f"git config --global --add safe.directory '*'; cd /srv/git/repo.git && {command}").stdout
+
+
+async def test_clone_patch_and_push(db: Any, image: str, prefix: str, git_server: Tuple[str, str]) -> None:
+    url, volume = git_server
+    agent = make_agent(db, image, prefix, subagents=["helper"],
+                       files={"agents/helper.md": "---\nname: helper\ndescription: Helps.\n---\nHelp.\n"})
+    session_id = "sesn_" + uuid.uuid4().hex
+    metadata = {"bobos": {"repository": {"url": url, "ref": "main"}}}
+
+    first, _ = await turn(agent, "change something", session_id, metadata)
+    assert first.status.value == "COMPLETED", first.content
+    out = run_result(first)["workspace"]
+    branch = "bobos/" + session_id[5:13]
+    assert out["branch"] == branch
+    assert out["changed_files"] == [{"path": "fake-1.txt", "status": "A"}]
+    assert out["base_commit"] == bare(volume, image, "git rev-parse main").strip()
+    assert "+fake turn 1" in out["patch"] and out["patch_truncated"] is False
+    session = await agent.aget_session(session_id)
+    assert session.session_data["bob_session_cwd"] == "/workspace/repository"
+
+    second, _ = await turn(agent, "more", session_id)  # The repository comes from the session now.
+    assert second.status.value == "COMPLETED", second.content
+    assert [f["path"] for f in run_result(second)["workspace"]["changed_files"]] == ["fake-1.txt", "fake-2.txt"]
+
+    pushed, _ = await turn(agent, "/bobos:push", session_id, metadata)
+    assert pushed.status.value == "COMPLETED", pushed.content
+    assert f"Pushed branch {branch}" in pushed.content
+    assert run_result(pushed)["stop_reason"] == "end_turn"
+    files = bare(volume, image, f"git ls-tree --name-only {branch}").split()
+    assert sorted(files) == ["README.md", "fake-1.txt", "fake-2.txt"]
+    assert bare(volume, image, f"git log -1 --format=%an%%%ae {branch}").strip() == "Bob OS%bobos@localhost"
+
+
+# ---------------------------------------------------------- a killed host
+
+HOST_SCRIPT = """
+import asyncio, sys
+from agno.db.postgres import PostgresDb
+from bobos_sandbox import NativeBobAgent
+
+url, schema, image, prefix, session_id = sys.argv[1:6]
+
+async def main():
+    agent = NativeBobAgent.from_definition(
+        {"name": "native-test", "instructions": "x", "approval": "auto"}, id="native-test",
+        db=PostgresDb(db_url=url, db_schema=schema), image=image, env={"BOBOS_FAKE_BOB": "1"},
+        prefix=prefix, heartbeat_timeout=15,
+    )
+    async for item in agent.arun("SLOW please", session_id=session_id, stream=True, stream_events=True):
+        if getattr(item, "event", "") == "RunContent" and "[slow 2/" in (item.content or ""):
+            print("RUNNING", flush=True)
+
+asyncio.run(main())
+"""
+
+
+async def test_killed_host_leaves_no_container_and_session_resumes(postgres_url: str, image: str, prefix: str,
+                                                                   tmp_path: Path) -> None:
+    from agno.db.postgres import PostgresDb
+
+    schema = "bobos_nat_" + uuid.uuid4().hex[:8]
+    session_id = "sesn_" + uuid.uuid4().hex
+    script = tmp_path / "host.py"
+    script.write_text(HOST_SCRIPT)
+    host = subprocess.Popen([sys.executable, str(script), postgres_url, schema, image, prefix, session_id],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            cwd=str(Path(__file__).parent), start_new_session=True)
+    try:
+        assert host.stdout is not None
+        line = await asyncio.wait_for(asyncio.to_thread(host.stdout.readline), 120)
+        assert line.strip() == "RUNNING", host.stderr.read() if host.stderr else ""
+        assert names("container", prefix) == [f"{prefix}-{session_id}-1"]
+        killed = time.monotonic()
+        # The whole process group: the host and the engine CLI it started.
+        os.killpg(host.pid, signal.SIGKILL)
+        host.wait(10)
+        gone = None
+        while time.monotonic() - killed < 60:
+            if not names("container", prefix):
+                gone = time.monotonic() - killed
+                break
+            await asyncio.sleep(0.5)
+        assert gone is not None, "the container outlived its host by more than 60 s"
+        print(f"\ncontainer gone {gone:.1f} s after the host was killed")
+    finally:
+        if host.poll() is None:
+            host.kill()
+
+    # A new host process (here, this test) continues the session from the volumes.
+    manager = SandboxManager(prefix)
+    swept = await manager.sweep()
+    assert swept["containers"] == []
+    agent = make_agent(PostgresDb(db_url=postgres_url, db_schema=schema), image, prefix, manager)
+    next_turn, _ = await turn(agent, "after the crash", session_id)
+    assert next_turn.status.value == "COMPLETED", next_turn.content
+    # The fake counted the killed turn: Bob's conversation was resumed, not restarted.
+    assert "Fake Bob turn 2" in next_turn.content
+    session = await agent.aget_session(session_id)
+    assert session.session_data["bob_session_id"].startswith("fake-")
+
+
+async def test_sweep_removes_orphans(image: str, prefix: str) -> None:
+    manager = SandboxManager(prefix)
+    handle = await manager.start_turn("sesn_orphan", 1, image, FAKE_ENV)
+    assert (await handle.receive())["type"] == "ready"
+    other = SandboxManager(prefix)  # Another process: it does not own the turn.
+    swept = await other.sweep()
+    assert swept["containers"] == [f"{prefix}-sesn_orphan-1"]
+    assert swept["networks"] == [f"{prefix}-sesn_orphan-1-net"]
+    assert await handle.wait(30) is not None
+    assert not names("container", prefix) and not names("network", prefix)
+
+
+# ----------------------------------------------------------------- isolation
+
+PROBE = """
+import sys, urllib.request
+for url in sys.argv[1:]:
+    try:
+        urllib.request.urlopen(url, timeout=4).read(1); print("REACH", url)
+    except Exception as e:
+        print("BLOCK", url)
+"""
+
+
+async def test_network_isolation(image: str, prefix: str) -> None:
+    """Sandboxes reach the internet and the host gateway, but not other sandboxes or the server network."""
+    manager = SandboxManager(prefix)
+    server_net = f"{prefix}-servernet"
+    run("network", "create", server_net)
+    run("run", "-d", "--name", f"{prefix}-server", "--network", server_net, image, "python", "-m", "http.server", "8000")
+    peer = await manager.start_turn("sesn_peer", 1, image, {})
+    try:
+        assert (await peer.receive())["type"] == "ready"
+        await asyncio.sleep(1)
+        peer_net = manager.network_name("sesn_peer", 1)
+        # The runner does not listen; a port on the peer's address that refuses or times out shows the route.
+        server_ip = run("inspect", f"{prefix}-server", "--format",
+                        "{{(index .NetworkSettings.Networks \"%s\").IPAddress}}" % server_net).stdout.strip()
+        run("run", "-d", "--name", f"{prefix}-peerweb", "--network", peer_net, image, "python", "-m", "http.server", "8000")
+        peer_ip = run("inspect", f"{prefix}-peerweb", "--format",
+                      "{{(index .NetworkSettings.Networks \"%s\").IPAddress}}" % peer_net).stdout.strip()
+        time.sleep(1)
+        probe_net = f"{prefix}-probe-net"
+        run(*manager.network_create_args(probe_net, "sesn_probe"))
+        out = run("run", "--rm", "--network", probe_net, image, "python", "-c", PROBE,
+                  f"http://{server_ip}:8000/", f"http://{peer_ip}:8000/", "https://pypi.org/simple/").stdout
+        print("\n" + out)
+        assert f"BLOCK http://{server_ip}:8000/" in out, "a sandbox must not reach the server network"
+        assert f"BLOCK http://{peer_ip}:8000/" in out, "a sandbox must not reach another sandbox"
+        assert "REACH https://pypi.org/simple/" in out, "a sandbox must reach the internet"
+    finally:
+        peer.close_stdin()
+        await peer.finish()

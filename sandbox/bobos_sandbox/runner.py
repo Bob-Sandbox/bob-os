@@ -147,8 +147,6 @@ class Runner:
             return
         if warning:
             self.warnings.append(warning)
-        if why == "host_gone":
-            self.host_gone = True
         self.stop_reason_override = "cancelled"
         self.turn_task.cancel()
 
