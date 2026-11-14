@@ -71,8 +71,7 @@ def settings(database_url, backend):
     if leftovers:
         subprocess.run([ENGINE, "rm", "-f", "-v", *leftovers], capture_output=True)
     nets = [n for n in _engine_list("network") if n != f"{PROJECT}-sbx-net"]
-    if nets:
-        subprocess.run([ENGINE, "network", "rm", "-f", *nets], capture_output=True)
+    subprocess.run([ENGINE, "network", "rm", "-f", *nets, f"{PROJECT}-sbx-net"], capture_output=True)
     vols = _engine_list("volume")
     if vols:
         subprocess.run([ENGINE, "volume", "rm", "-f", *vols], capture_output=True)

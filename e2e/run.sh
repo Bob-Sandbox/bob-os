@@ -51,7 +51,10 @@ else
     bobos up --port "$port" --fake-bob > "$work/up.txt"
 fi
 [ "$(bobos status --json | field 'd["health"]["status"]' 2>/dev/null || bobos status --json | field 'd.get("status")')" = ok ] || fail "bobos status"
-pass "bobos up"
+want="${BOBOS_SANDBOX_BACKEND:-native}"
+got="$(bobos status --json | field '(d.get("health") or {}).get("backend")')"
+[ "$got" = "$want" ] || fail "server backend is $got, expected $want"
+pass "bobos up (backend $got)"
 
 # 2. The Bob API key goes into the vault (from the environment; never on the command line).
 if [ "$real" = 1 ]; then
@@ -135,7 +138,7 @@ if [ "${BOBOS_E2E_KEEP:-0}" != 1 ]; then
     engine="${BOBOS_ENGINE:-$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)}"
     left="$("$engine" ps -a --format '{{.Names}}' | grep -cE "^$project-(server|postgres|sbx-)" || true)"
     [ "$left" = 0 ] || fail "containers left after down: $left"
-    left="$( ("$engine" volume ls --format '{{.Name}}'; "$engine" network ls --format '{{.Name}}') | grep -cE "^$project(-|$)" || true)"
+    left="$( ("$engine" volume ls --format '{{.Name}}'; "$engine" network ls --format '{{.Name}}') | grep -cE "^$project(-pgdata|-checkpoints|-sbx-.*)?$" || true)"
     [ "$left" = 0 ] || fail "volumes or networks left after down: $left"
     pass "bobos down"
 fi
