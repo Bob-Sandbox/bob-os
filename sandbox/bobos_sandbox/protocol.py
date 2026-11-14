@@ -243,9 +243,12 @@ def _workspace_record(value: Any) -> Dict[str, Any]:
 def check_session_data(value: Any) -> Dict[str, Any]:
     data = _object(value, "session_data")
     out: Dict[str, Any] = {}
-    for key in ("bob_session_id", "bob_session_cwd"):
-        if data.get(key) is not None:
-            out[key] = _text(data[key], f"session_data.{key}", PATH_LIMIT)
+    # Every session key but the workspace record is text or None (None clears it on the host).
+    # The sandbox's own usage totals are not kept: the server counts the limits.
+    for key in SESSION_KEYS:
+        if key in ("bobos", "bobos_usage") or key not in data:
+            continue
+        out[key] = None if data[key] is None else _text(data[key], f"session_data.{key}", PATH_LIMIT)
     if data.get("bobos") is not None:
         out["bobos"] = _workspace_record(data["bobos"])
     return out
