@@ -43,7 +43,8 @@ async def test_files_without_auth_and_spa_fallback(dist):
             r = await anon.get(path)
             assert r.status_code == 200 and "id=root" in r.text, path
         r = await anon.get("/console", follow_redirects=False)
-        assert r.status_code == 308 and r.headers["location"] == "/console/"
+        assert r.status_code == 200 and "id=root" in r.text
+        assert (await anon.head("/console/")).status_code == 200
 
 
 async def test_missing_asset_and_paths_outside_are_404(dist):
@@ -72,7 +73,8 @@ async def test_no_console_built(tmp_path):
 async def test_console_on_the_full_server(database_url, dist):
     async with running_app(make_settings(database_url, console_dir=str(dist))) as client:
         anon = httpx.AsyncClient(transport=client._transport, base_url="http://test")
-        r = await anon.get("/console/sessions")
-        assert r.status_code == 200 and "id=root" in r.text
+        for path in ("/console", "/console/", "/console/sessions"):
+            r = await anon.get(path, follow_redirects=False)
+            assert r.status_code == 200 and "id=root" in r.text, path
         assert (await anon.get("/v1/sessions")).status_code == 401
         assert (await client.get("/v1/sessions")).status_code == 200

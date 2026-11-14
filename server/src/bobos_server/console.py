@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from bobos_server.errors import error_body
 
@@ -40,11 +40,13 @@ def install(app: FastAPI, directory: str | None) -> None:
                                        "in console/ and set BOBOS_CONSOLE_DIR, or use the server image."),
                             status_code=404)
 
-    @app.get(PREFIX, include_in_schema=False)
+    # /console and /console/ both serve the app: AgentOS strips trailing slashes, so a redirect
+    # from one to the other would loop.
+    @app.api_route(PREFIX, methods=["GET", "HEAD"], include_in_schema=False)
     async def console_root() -> Response:
-        return RedirectResponse(PREFIX + "/", status_code=308)
+        return await console_file("")
 
-    @app.get(PREFIX + "/{path:path}", include_in_schema=False)
+    @app.api_route(PREFIX + "/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     async def console_file(path: str) -> Response:
         if root is None or not (root / "index.html").is_file():
             return missing()
