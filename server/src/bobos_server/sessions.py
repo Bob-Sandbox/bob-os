@@ -227,7 +227,10 @@ class SessionManager:
     async def _request(self, row: dict[str, Any], text: str, run_id: str, reattach: bool = False) -> TurnRequest:
         _, definition = await db.off_loop(self.agents.resolve, row["agent"], row["agent_version"])
         environment = await db.off_loop(self.environments.record, row["environment"])
-        names = ["BOB_API_KEY", *(definition.get("secrets") or []), *(environment["spec"].get("secrets") or [])]
+        guard = getattr(self, "guard", None)
+        if guard is not None and not reattach:
+            await guard.check(environment["image"])  # the same release as the server (versioncheck.py)
+        names =["BOB_API_KEY", *(definition.get("secrets") or []), *(environment["spec"].get("secrets") or [])]
         # A session with a repository also gets GIT_TOKEN when the vault holds one: the runtime
         # uses it for clone and push (CONTRACTS section 2). It is optional.
         wanted = names + ([GIT_TOKEN] if row["repository"] else [])

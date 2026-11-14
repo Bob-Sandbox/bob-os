@@ -16,14 +16,15 @@ from agno.os.settings import AgnoAPISettings
 from fastapi import FastAPI
 from sqlalchemy.engine import Engine
 
-from bobos_server import __version__, api, console, engine as eng, errors
+from bobos_server import __version__, api, console, engine as eng, errors, migrations
 from bobos_server.agents import AgentStore
-from bobos_server.config import Settings
+from bobos_server.config import ConfigError, Settings
 from bobos_server.db import make_engine
 from bobos_server.environments import EnvironmentStore
 from bobos_server.runner import FakeRunner, NativeRunner, SandboxRunner, TurnRunner
 from bobos_server.sessions import SessionManager
 from bobos_server.vault import Vault
+from bobos_server.versioncheck import ImageGuard
 
 log = logging.getLogger("bobos")
 
@@ -38,10 +39,12 @@ class State:
     environments: EnvironmentStore
     runner: TurnRunner
     sessions: SessionManager
+    guard: ImageGuard | None = None
 
 
 def build_state(settings: Settings, runner: TurnRunner | None = None) -> State:
     engine = make_engine(settings.database_url)
+    migrations.require_latest(engine)  # the server never changes the schema; `bobos-admin migrate` does
     agno_db = PostgresDb(db_url=settings.database_url, db_schema=settings.agno_schema)
     binary = eng.detect(settings.engine)
     vault = Vault(engine, settings.vault_key)
@@ -59,7 +62,11 @@ def build_state(settings: Settings, runner: TurnRunner | None = None) -> State:
     if settings.fake_bob:
         extra["BOBOS_FAKE_BOB"] = "1"
     sessions.extra_env = extra
-    return State(settings, engine, agno_db, vault, agents, environments, runner, sessions)
+    guard = None
+    if runner.name != "fake":
+        guard = ImageGuard(binary, __version__, settings.allow_version_mismatch)
+        sessions.guard = guard
+    return State(settings, engine, agno_db, vault, agents, environments, runner, sessions, guard)
 
 
 def create_app(settings: Settings | None = None, runner: TurnRunner | None = None) -> FastAPI:
@@ -69,6 +76,8 @@ def create_app(settings: Settings | None = None, runner: TurnRunner | None = Non
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if state.guard is not None:
+            await state.guard.startup(settings.sandbox_image)
         await state.runner.startup()
         state.environments.ensure_default()
         await state.environments.resume_builds()
@@ -108,13 +117,32 @@ def create_app(settings: Settings | None = None, runner: TurnRunner | None = Non
     return app
 
 
-def main() -> None:  # pragma: no cover - console entry point
-    import os
+def preflight() -> Settings:
+    """The checks that must pass before the server starts, with a clear message instead of a trace."""
+    from sqlalchemy.exc import OperationalError
 
+    try:
+        settings = Settings.from_env()
+    except ConfigError as error:
+        raise SystemExit(str(error)) from None
+    engine = make_engine(settings.database_url, pool=False)
+    try:
+        migrations.require_latest(engine)
+    except migrations.SchemaError as error:
+        raise SystemExit(f"Bob OS cannot start: {error}") from None
+    except OperationalError as error:
+        raise SystemExit(f"Bob OS cannot start: the database does not answer: {error.orig}") from None
+    finally:
+        engine.dispose()
+    return settings
+
+
+def main() -> None:  # pragma: no cover - console entry point
     import uvicorn
 
-    uvicorn.run("bobos_server.app:create_app", factory=True, host=os.environ.get("BOBOS_HOST", "0.0.0.0"),
-                port=int(os.environ.get("BOBOS_PORT", "7700")), log_level="info")
+    settings = preflight()
+    uvicorn.run("bobos_server.app:create_app", factory=True, host=settings.bind, port=settings.port,
+                log_level="info")
 
 
 __all__: list[Any] = ["create_app", "build_state", "main"]
