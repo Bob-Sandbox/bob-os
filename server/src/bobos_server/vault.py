@@ -17,6 +17,8 @@ NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 MAX_VALUE = 64 * 1024
 # Shorter values would redact ordinary words and digits all over the log.
 MIN_REDACT = 4
+# The shortest value `set` accepts: a short value would be replaced inside ordinary words and ids.
+MIN_VALUE = 8
 
 
 def check_name(name: str) -> None:
@@ -36,6 +38,10 @@ class Vault:
         check_name(name)
         if not isinstance(value, str) or not value:
             raise ApiError(422, "invalid_value", "Secret value must be a nonempty string")
+        if len(value) < MIN_VALUE:
+            raise ApiError(422, "invalid_value",
+                           f"Secret value must be at least {MIN_VALUE} characters: every stored value is replaced "
+                           "with [secret:NAME] wherever it appears, and a short one would also hit ordinary words")
         if len(value.encode()) > MAX_VALUE:
             raise ApiError(422, "invalid_value", "Secret value is larger than 64 KB")
         updated = db.now()
