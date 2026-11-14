@@ -99,3 +99,15 @@ def test_changes_reports_parts():
     assert changes(old, old) == []
     newer = compile_manifest(dict(MANIFEST, limits={"max_turns": 10}), "You are a reviewer.", FILES).definition
     assert changes(old, newer) == ["max_turns", "max_cost"]
+
+
+@pytest.mark.parametrize("text,needle", [
+    ("---\nname: test-runner\nmodel: gpt\n---\nRun tests", "modelTier"),
+    ("Run tests, no front matter", "front matter"),
+    ("---\nname: other\n---\nRun tests", "declares name"),
+])
+def test_subagent_file_bob_would_drop_is_422(text, needle):
+    with pytest.raises(ApiError) as error:
+        compile_manifest({"name": "a", "subagents": ["./agents/test-runner.md"]}, "x", {"agents/test-runner.md": text})
+    assert error.value.status == 422 and error.value.code == "invalid_subagent"
+    assert "agents/test-runner.md" in error.value.message and needle in error.value.message

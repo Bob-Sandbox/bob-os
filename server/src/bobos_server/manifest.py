@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
+from bobos_agent.materialize import subagent_problems
 
 from bobos_server.errors import ApiError
 
@@ -141,6 +142,11 @@ def compile_manifest(manifest: Any, instructions: Any, files: Any) -> Compiled:
         sub = posixpath.basename(clean)[:-3]
         if sub in subagents:
             raise invalid(f"subagents: two subagents are named {sub!r}")
+        # Bob drops a subagent file it cannot parse without a word; refuse it here instead.
+        problems = subagent_problems(sub, source[clean])
+        if problems:
+            where = "" if clean == f"agents/{sub}.md" else f" ({path!r} is stored as agents/{sub}.md)"
+            raise invalid(f"subagents: {clean}{where}: " + "; ".join(problems), "invalid_subagent")
         out_files[f"agents/{sub}.md"] = source[clean]
         consumed.add(clean)
         subagents.append(sub)
