@@ -22,6 +22,7 @@ import pytest
 
 from bobos_agent import run_result
 from bobos_sandbox import NativeBobAgent, SandboxManager
+from bobos_sandbox.manager import infra_name
 from conftest import free_port, names, run
 
 pytestmark = pytest.mark.integration
@@ -401,7 +402,9 @@ async def test_network_isolation(image: str, prefix: str, targets: Dict[str, str
         # A web server inside sandbox B's namespace: the peer that A must not reach.
         run("exec", "-d", b.name, "python", "-m", "http.server", "8000")
         time.sleep(1)
-        peer = f"http://{ip_of(b.name, manager.shared_network)}:8000/"
+        # B's address is on its infra container, whose network namespace B joins: Docker reports no
+        # networks for a `--network container:` container (Podman shows the infra's).
+        peer = f"http://{ip_of(infra_name(b.name), manager.shared_network)}:8000/"
         out = probe_from(a.name, image, peer, targets["server"], targets["host"], "https://pypi.org/simple/")
         print("\n" + out)
         assert f"BLOCK {peer}" in out, "a sandbox must not reach another sandbox"
