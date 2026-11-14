@@ -1,0 +1,229 @@
+# Bob OS MVP: contracts between the parts
+
+> Owner: the orchestrator. Implementers do not change this file. If a contract is wrong or cannot be built, tell the orchestrator, who changes it and informs the other implementers.
+
+The MVP has three parts with one writer each.
+
+| Part | Folder | Language | Writer |
+|---|---|---|---|
+| Runtime | `runtime/`, `images/sandbox/` | Python | `runtime-dev` |
+| Server | `server/`, `images/server/`, `e2e/` | Python | `server-dev` |
+| CLI | `cli/`, `examples/` | TypeScript | `cli-dev` |
+
+Shared rules: Agno is pinned to `agno==3.2.0`. Changes to Agno are patch files in `runtime/agno-patches/`, applied by `runtime/agno-patches/apply.sh <site-packages>`, which must fail loudly if a patch does not apply. Both images and every dev environment apply the same patches.
+
+---
+
+## 1. Topology (`bobos up`)
+
+Everything runs in containers on one machine, with Podman or Docker. The CLI drives the engine with plain commands (no compose).
+
+| Resource | Name | Notes |
+|---|---|---|
+| Network | `bobos` | Server and Postgres. |
+| Volume | `bobos-pgdata`, `bobos-checkpoints` | Database, session checkpoints. |
+| Container | `bobos-postgres` | `postgres:17`, not published to the host. |
+| Container | `bobos-server` | Image `bobos-server:<version>`. Published on `127.0.0.1:7700`. Has the engine socket mounted, and starts sandbox containers through it. |
+| Image | `bobos-sandbox:<version>` | The base image for sandboxes. |
+| Containers | `bobos-sbx-*` | Sandboxes, one for each session turn. Created by the server. |
+
+Server environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `BOBOS_DATABASE_URL` | Postgres URL. |
+| `BOBOS_API_TOKEN` | Bearer token that every API call must carry. |
+| `BOBOS_VAULT_KEY` | Fernet key that encrypts secret values. |
+| `BOBOS_SANDBOX_IMAGE` | Default sandbox image. |
+| `BOBOS_CHECKPOINT_DIR` | Where checkpoints are stored (`/var/lib/bobos/checkpoints`). |
+| `DOCKER_HOST` | The engine socket inside the server container. |
+
+The CLI keeps its state in `~/.bobos/config.json` (mode 0600): `api_url`, `api_token`, `vault_key`, `engine`, `version`. `bobos up` creates the token and the vault key on first run.
+
+`server-dev` proves this topology with `e2e/dev-up.sh` and `e2e/dev-down.sh` (plain engine commands). `cli-dev` implements `bobos up`/`down`/`status` to do the same steps. If the engine socket cannot be mounted on some setup, `server-dev` documents a fallback where the server runs on the host with `uv run`, and tells the orchestrator.
+
+---
+
+## 2. Compiled agent definition (server ↔ runtime)
+
+The server compiles a manifest into this JSON. It is stored as the Agno component config of a `BobAgent`, and it is what the sandbox runtime receives. Plain JSON only. It must stay under 700 KB.
+
+```json
+{
+  "name": "pr-reviewer",
+  "description": "Reviews pull requests.",
+  "instructions": "You are a pull request reviewer...",
+  "groups": ["read", "execute", "mcp", "skill", "subagent"],
+  "mode": null,
+  "skills": ["review-checklist"],
+  "subagents": ["test-runner"],
+  "mcp_servers": {"github": {"url": "https://mcp.example.com/github", "headers": {"Authorization": "Bearer ${GITHUB_TOKEN}"}}},
+  "hooks": {"PreToolUse": [{"matcher": "execute_command", "command": "./hooks/check-command.sh"}]},
+  "approval": "ask",
+  "max_turns": 50,
+  "max_cost": 20,
+  "secrets": ["GITHUB_TOKEN"],
+  "files": {
+    "skills/review-checklist/SKILL.md": "...",
+    "agents/test-runner.md": "...",
+    "rules/style.md": "...",
+    "hooks/check-command.sh": "...",
+    "modes.yaml": "..."
+  }
+}
+```
+
+Rules:
+
+- `instructions` + `groups` define the agent's own Bob mode. The agent starts in it. If `mode` is set (a built-in mode or a slug from `modes.yaml`), the agent starts in that mode instead and `instructions` may be empty.
+- `files` holds the agent folder as text, keyed by path relative to the agent folder. The runtime writes these where Bob reads them, **without touching the session's repository** (prefer Bob's user-level folder under `$HOME/.bob`; if Bob only reads a kind from the workspace, write it there and add it to `.git/info/exclude`).
+- `skills` and `subagents` name entries in `files` (`skills/<name>/`, `agents/<name>.md`). `modes.yaml` uses Bob's `custom_modes.yaml` format. `rules/*.md` are always active.
+- `hooks[*][*].command` paths starting with `./` are relative to the agent folder.
+- `${NAME}` in `mcp_servers` values is replaced in the sandbox from the environment variable `NAME`.
+- `secrets` lists the vault secret names that the agent needs as environment variables.
+- `approval`: `ask` sends Bob's approval requests to a person through Agno's human-in-the-loop path. `auto` lets Bob decide by its own safety rules.
+
+### Per-session input
+
+The server passes session data to the runtime on each run in run metadata, key `bobos`:
+
+```json
+{"repository": {"url": "https://github.com/acme/shop-api", "ref": "main"}}
+```
+
+On the first turn of a session, if `repository` is set, the runtime clones it into `/workspace/repository` (any HTTPS git URL), checks out `ref` (default: the remote default branch), and creates the branch `bobos/<session-id-prefix>`. Bob works there. If the environment variable `GIT_TOKEN` is set, the runtime uses it for clone and push through a credential helper, never in a URL and never in git config on disk. Without `repository`, Bob works in `/workspace`, which the runtime makes a git repository so that changes can be reported.
+
+A run input that starts with `/bobos:push` is a control message: the runtime does not call Bob. It commits pending changes on the session branch and pushes the branch to `origin`. The run's content says what was pushed.
+
+### Per-run output
+
+When a turn ends, the runtime commits Bob's changes on the session branch (author `Bob OS <bobos@localhost>`) and puts this in the run metadata, key `bobos`:
+
+```json
+{
+  "stop_reason": "end_turn",
+  "usage": {"cost": 0.4, "total_cost": 1.2, "num_turns": 3, "duration_ms": 8100, "num_tool_calls": 2},
+  "workspace": {
+    "branch": "bobos/1a2b3c4d", "base_commit": "<sha>", "head_commit": "<sha>",
+    "changed_files": [{"path": "src/a.py", "status": "M"}],
+    "patch": "<git diff base..head, at most 256 KB>", "patch_truncated": false
+  }
+}
+```
+
+`stop_reason` is Bob's (`end_turn`, `cancelled`, `max_tokens`, `refusal`) or `max_turns` / `max_cost`.
+
+The runtime streams Agno run events as the proof does: content chunks, tool call started and completed. It also emits Bob's plan as an Agno `CustomEvent` named `bob_plan` with `entries: [{content, status}]`.
+
+---
+
+## 3. HTTP API (server ↔ CLI)
+
+Base URL `http://127.0.0.1:7700`. Every request carries `Authorization: Bearer <BOBOS_API_TOKEN>`. JSON in and out. Errors are `{"error": {"code": "...", "message": "..."}}` with a fitting HTTP status. The Bob OS API lives under `/v1`. The standard AgentOS routes stay mounted on the same server, but the CLI uses only `/v1`.
+
+### Health
+
+`GET /v1/health` → `{"status": "ok", "version": "...", "sandbox_image": "...", "engine": "ok|error", "database": "ok|error"}`. No auth.
+
+### Agents
+
+| Call | Body | Result |
+|---|---|---|
+| `POST /v1/agents/apply?dry_run=bool` | `{"manifest": {<the YAML header as JSON>}, "instructions": "<body>", "files": {"<path>": "<text>"}}` | `{"id", "version", "action": "create\|update\|unchanged", "changes": ["instructions", "skills", ...], "warnings": []}` |
+| `GET /v1/agents` | | `{"agents": [{"id", "name", "description", "version", "updated_at", "archived"}]}` |
+| `GET /v1/agents/{id}?version=n` | | `{"id", "name", "version", "definition": {<section 2>}, "created_at", "updated_at"}` |
+| `GET /v1/agents/{id}/versions` | | `{"versions": [{"version", "created_at"}]}` |
+| `POST /v1/agents/{id}/archive` | | `{"id", "archived": true}` |
+
+The agent id is the manifest `name` (lowercase letters, digits, dashes). `apply` validates the manifest strictly: an unknown key is a 422 that names the key. A new version is created only when the compiled definition changes.
+
+Manifest header keys: `name` (required), `description`, `groups`, `mode`, `skills` (paths), `subagents` (paths), `modes` (path to a modes file), `mcp_servers`, `hooks`, `approval` (`ask` default, or `auto`), `limits` (`max_turns`, `max_cost`), `secrets` (names). The CLI resolves the paths and sends the file contents in `files`; the server derives `skills` and `subagents` names from the paths.
+
+### Environments
+
+| Call | Body | Result |
+|---|---|---|
+| `POST /v1/environments/apply?dry_run=bool` | `{"name", "description"?, "image"?, "packages"?: {"apt": [], "pip": [], "npm": []}, "env"?: {"K": "V"}, "secrets"?: ["NAME"], "network"?: {"mode": "open\|restricted", "allow": ["host"]}}` | `{"name", "action", "changes", "image", "status": "ready\|building\|failed"}` |
+| `GET /v1/environments` | | `{"environments": [...]}` |
+| `GET /v1/environments/{name}` | | the environment, with `status` and `build_log` when it failed |
+| `POST /v1/environments/{name}/archive` | | |
+
+An environment named `default` always exists and uses `BOBOS_SANDBOX_IMAGE`. With `packages`, the server builds an image on top of the base image and the environment is `ready` when the build ends. `network.mode: restricted` is accepted and stored; if the MVP cannot enforce it, the response carries a warning that says so.
+
+### Secrets
+
+| Call | Body | Result |
+|---|---|---|
+| `PUT /v1/secrets/{name}` | `{"value": "..."}` | `{"name", "updated_at"}` |
+| `GET /v1/secrets` | | `{"secrets": [{"name", "updated_at"}]}` |
+| `DELETE /v1/secrets/{name}` | | 204 |
+
+Names match `[A-Z][A-Z0-9_]*`. Values are encrypted at rest and never returned. A sandbox gets `BOB_API_KEY`, the secrets that its agent names, and the secrets that its environment names. Starting a session without a `BOB_API_KEY` secret is a 409 with a message that tells the user to run `bobos secrets set BOB_API_KEY`. The server removes secret values from event payloads before it stores them.
+
+### Sessions
+
+| Call | Body | Result |
+|---|---|---|
+| `POST /v1/sessions` | `{"agent", "agent_version"?, "environment"?, "repository"?: {"url", "ref"?}, "message", "title"?}` | the session object |
+| `GET /v1/sessions?agent=&state=&limit=` | | `{"sessions": [...]}` |
+| `GET /v1/sessions/{id}` | | the session object |
+| `POST /v1/sessions/{id}/messages` | `{"message"}` | the session object. 409 `session_busy` while running. |
+| `POST /v1/sessions/{id}/interrupt` | | the session object |
+| `POST /v1/sessions/{id}/approvals/{approval_id}` | `{"decision": "allow\|deny"}` | the session object |
+| `GET /v1/sessions/{id}/events?after=<seq>&limit=` | | `{"events": [...], "last_seq"}` |
+| `GET /v1/sessions/{id}/events/stream?after=<seq>` | | Server-sent events. `id:` is the `seq`. Includes `agent.message_delta`, which is not stored. Stays open while the session is not `ended`. |
+| `GET /v1/sessions/{id}/result` | | `{"session": {...}, "answer", "usage", "workspace": {...section 2...}}` (`?patch=false` leaves out the patch) |
+| `POST /v1/sessions/{id}/push` | | starts the `/bobos:push` control turn; the session object |
+| `POST /v1/sessions/{id}/archive` | | the session object, `state: ended` |
+
+The session object:
+
+```json
+{
+  "id": "sesn_...", "title": "...", "agent": "pr-reviewer", "agent_version": 3,
+  "environment": "default", "repository": {"url": "...", "ref": "main"},
+  "state": "running|idle|ended",
+  "reason": "end_turn|awaiting_approval|limit|interrupted|error|archived|null",
+  "pending_approvals": [{"id": "...", "tool": "execute_command", "input": {...}}],
+  "turns": 2, "usage": {"total_cost": 1.2},
+  "created_at": "...", "updated_at": "...", "last_seq": 41
+}
+```
+
+A turn runs in the background on the server. The session keeps running when the client disconnects. If the server restarts during a turn, the session becomes `idle` with reason `error` or resumes the turn; it never stays `running` forever.
+
+### Events
+
+Each event: `{"seq": 12, "session_id": "...", "type": "...", "created_at": "...", "data": {...}}`. `seq` starts at 1 and has no gaps for stored events.
+
+| Type | `data` |
+|---|---|
+| `user.message` | `{"text"}` |
+| `user.interrupt` | `{}` |
+| `user.approval` | `{"approval_id", "decision"}` |
+| `agent.message` | `{"text"}` (the full message of a turn or a part of it) |
+| `agent.message_delta` | `{"text"}` (stream only) |
+| `agent.plan` | `{"entries": [{"content", "status"}]}` |
+| `agent.tool_call` | `{"tool_call_id", "tool", "input"}` |
+| `agent.tool_result` | `{"tool_call_id", "tool", "output", "is_error"}` (output cut to 16 KB) |
+| `approval.requested` | `{"approval_id", "tool", "input"}` |
+| `session.state` | `{"state", "reason"}` |
+| `turn.completed` | `{"stop_reason", "usage": {...}, "workspace": {"branch", "changed_files"}}` |
+| `session.error` | `{"message"}` |
+
+---
+
+## 4. The MVP path (the acceptance test)
+
+```bash
+bobos up
+bobos secrets set BOB_API_KEY
+bobos apply examples/pr-reviewer
+bobos sessions start pr-reviewer --repo <url> --message "..."
+bobos sessions connect <id>     # detach, come back
+bobos sessions events <id>
+bobos sessions result <id> --patch
+bobos down
+```
+
+`e2e/run.sh` runs this path against a small public repository and checks each step.
