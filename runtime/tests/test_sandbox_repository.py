@@ -53,7 +53,7 @@ def bare(volume: str, image: str, command: str) -> str:
 async def test_clone_patch_and_push(image: str, db: Any, network: str, sandbox_prefix: str, tmp_path: Path,
                                     git_server: tuple[str, str]) -> None:
     url, volume = git_server
-    sandbox = sandbox_for(image, sandbox_prefix, network, tmp_path)
+    sandbox = sandbox_for(image, sandbox_prefix, network, tmp_path, BOBOS_TEST_INSECURE_GIT="1")
     agent = make_agent(db, sandbox, subagents=["helper"],
                        files={"agents/helper.md": "---\nname: helper\ndescription: Helps.\n---\nHelp.\n"})
     session_id = "sesn_" + uuid.uuid4().hex

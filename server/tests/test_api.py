@@ -178,8 +178,9 @@ async def test_session_turns_events_result(database_url):
         r = (await client.post(f"/v1/sessions/{s['id']}/archive")).json()
         assert r["state"] == "ended" and r["reason"] == "archived"
         assert (await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "x"})).status_code == 409
-        assert (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "x",
-                                                        "repository": {"url": "http://insecure"}})).status_code == 422
+        for url in ("http://insecure/a.git", "git://insecure/a.git"):  # https only: a session may carry GIT_TOKEN
+            assert (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "x",
+                                                            "repository": {"url": url}})).status_code == 422
 
 
 async def test_busy_interrupt_and_failure(database_url):

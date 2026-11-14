@@ -187,12 +187,24 @@ def test_branch_name_and_repository_validation() -> None:
     assert branch_name("sesn_1A2B3C4D5E6F") == "bobos/1a2b3c4d"
     assert branch_name("0f8e7d6c-1111-2222") == "bobos/0f8e7d6c"
     assert validate_repository({"url": "https://github.com/a/b"}) == {"url": "https://github.com/a/b", "ref": None}
-    for bad in ({"url": "https://user:pw@github.com/a/b"}, {"url": "file:///etc"}, {"url": "ssh://x/y"}, {}):
+    for bad in ({"url": "https://user:pw@github.com/a/b"}, {"url": "file:///etc"}, {"url": "ssh://x/y"}, {},
+                {"url": "http://github.com/a/b"}, {"url": "git://github.com/a/b"}):
         with pytest.raises(WorkspaceError):
             validate_repository(bad)
 
 
+def test_plain_http_and_git_urls_only_under_the_test_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session may carry GIT_TOKEN: no token over plain http or the git protocol."""
+    monkeypatch.delenv("BOBOS_TEST_INSECURE_GIT", raising=False)
+    with pytest.raises(WorkspaceError, match="https://"):
+        validate_repository({"url": "http://127.0.0.1:8080/repo.git"})
+    monkeypatch.setenv("BOBOS_TEST_INSECURE_GIT", "1")
+    for url in ("http://127.0.0.1:8080/repo.git", "git://gitd/repo.git"):
+        assert validate_repository({"url": url})["url"] == url
+
+
 def test_clone_over_http_keeps_the_token_off_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BOBOS_TEST_INSECURE_GIT", "1")  # A local http server stands in for an https host.
     source = tmp_path / "source"
     subprocess.run(["git", "init", "-q", "-b", "main", str(source)], check=True)
     (source / "README.md").write_text("hi\n")

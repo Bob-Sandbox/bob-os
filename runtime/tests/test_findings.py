@@ -158,7 +158,8 @@ async def test_tracked_bob_settings_is_not_committed(tmp_path: Path, home: Path)
 
 
 @pytest.fixture
-def served_repo(tmp_path: Path) -> Iterator[str]:
+def served_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    monkeypatch.setenv("BOBOS_TEST_INSECURE_GIT", "1")  # A local http server stands in for an https host.
     source = tmp_path / "source"
     subprocess.run(["git", "init", "-q", "-b", "main", str(source)], check=True)
     (source / "README.md").write_text("hi\n")

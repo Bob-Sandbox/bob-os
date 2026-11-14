@@ -252,6 +252,7 @@ async def test_clone_patch_and_push(db: Any, image: str, prefix: str, git_server
     agent = make_agent(db, image, prefix, subagents=["helper"],
                        files={"agents/helper.md": "---\nname: helper\ndescription: Helps.\n---\nHelp.\n"})
     agent.network = network
+    agent.env = {**agent.env, "BOBOS_TEST_INSECURE_GIT": "1"}  # The test's git daemon speaks git://.
     session_id = "sesn_" + uuid.uuid4().hex
     metadata = {"bobos": {"repository": {"url": url, "ref": "main"}}}
 

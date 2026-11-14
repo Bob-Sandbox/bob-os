@@ -19,7 +19,7 @@ bobos sessions start pr-reviewer \
 | Option | Meaning |
 |---|---|
 | `-m, --message <text>` | The first message: the task. Required. |
-| `--repo <url>` | An HTTPS git repository to clone into the workspace. The URL must not contain a user name or password. |
+| `--repo <url>` | An HTTPS git repository to clone into the workspace. Only `https://` URLs are accepted, so that a `GIT_TOKEN` never travels unencrypted. The URL must not contain a user name or password. |
 | `--ref <ref>` | The branch, tag or commit to check out. Needs `--repo`. Default: the repository's default branch. |
 | `--env <environment>` | The environment. Default: `default`. |
 | `--title <title>` | A title for lists. Default: the first line of the message. |

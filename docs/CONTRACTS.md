@@ -103,7 +103,7 @@ The server passes session data to the runtime on each run in run metadata, key `
 {"repository": {"url": "https://github.com/acme/shop-api", "ref": "main"}}
 ```
 
-On the first turn of a session, if `repository` is set, the runtime clones it into `/workspace/repository` (any HTTPS git URL), checks out `ref` (default: the remote default branch), and creates the branch `bobos/<session-id-prefix>`. Bob works there. If the environment variable `GIT_TOKEN` is set, the runtime uses it for clone and push through a credential helper, never in a URL and never in git config on disk. Without `repository`, Bob works in `/workspace`, which the runtime makes a git repository so that changes can be reported.
+On the first turn of a session, if `repository` is set, the runtime clones it into `/workspace/repository` (any HTTPS git URL; no other scheme), checks out `ref` (default: the remote default branch), and creates the branch `bobos/<session-id-prefix>`. Bob works there. If the environment variable `GIT_TOKEN` is set, the runtime uses it for clone and push through a credential helper, never in a URL and never in git config on disk. Without `repository`, Bob works in `/workspace`, which the runtime makes a git repository so that changes can be reported.
 
 A run input that starts with `/bobos:push` is a control message: the runtime does not call Bob. It commits pending changes on the session branch and pushes the branch to `origin`. The run's content says what was pushed.
 
@@ -131,7 +131,7 @@ Notes from the implementation (accepted by the orchestrator):
 - `changed_files` and `patch` are cumulative from the session's base commit, not for one turn.
 - The output may also carry `warnings`, and a push turn carries `pushed: true`.
 - The branch is `bobos/` plus the first 8 letters or digits of the session id after any `xxx_` prefix.
-- Repository URLs may use `https`, `http` or `git`. A URL that contains credentials is refused.
+- Repository URLs must use `https`: a session may carry `GIT_TOKEN`, which must never travel over plain `http` or the `git` protocol. The server refuses another scheme with a 422, and the runtime refuses it too. Only tests that serve a repository on a local `http` or `git://` server set `BOBOS_TEST_INSECURE_GIT=1` in the runtime's environment. A URL that contains credentials is refused.
 - A stored `bob_plan` event carries its data in `metadata = {"name": "bob_plan", "entries": [...]}`. A live event has `.name` and `.entries`.
 - `max_turns` and `max_cost` are limits for the whole session. The running totals are in session data under `bobos_usage: {num_turns, cost}`. When nothing is left, Bob is not started and the turn completes with `stop_reason` `max_turns` or `max_cost`.
 - `patch` is always text. When the diff is not valid UTF-8, the output also carries `patch_base64` with the exact bytes. A truncated patch ends at a line boundary.
