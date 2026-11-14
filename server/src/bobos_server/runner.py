@@ -1,7 +1,9 @@
 """How a turn runs. The session manager talks only to the `TurnRunner` interface.
 
-- `SandboxRunner` builds a real `BobAgent` for every turn and runs it through Agno's sandbox
-  coordinator and session storage (the production path).
+- `NativeRunner` (default, `BOBOS_SANDBOX_BACKEND=native`) builds a `NativeBobAgent` for every
+  turn: one container per turn with per-session volumes, on unpatched Agno.
+- `SandboxRunner` (`BOBOS_SANDBOX_BACKEND=agno`) builds a `BobAgent` and runs it through Agno's
+  sandbox coordinator and checkpoints; it needs the Agno patches.
 - `FakeRunner` is an in-process script that yields the same Agno event objects. It is for
   API tests that must not start containers.
 """
@@ -64,6 +66,15 @@ class TurnRunner(Protocol):
 
     def can_reattach(self) -> bool:
         """Whether a turn that was live before a restart can be continued."""
+
+    async def startup(self) -> None:
+        """Called once when the server starts, before restart recovery."""
+
+    async def abandon(self, request: TurnRequest) -> None:
+        """Settle a turn that a previous server process left live and that cannot be reattached."""
+
+    async def archive_session(self, request: TurnRequest) -> None:
+        """Remove the session's sandbox resources when the session is archived."""
 
 
 def is_run_output(item: Any) -> bool:
@@ -149,6 +160,62 @@ class SandboxRunner:
 
     def can_reattach(self) -> bool:
         return True
+
+    async def startup(self) -> None:
+        if not agno_patched():
+            raise RuntimeError(
+                "BOBOS_SANDBOX_BACKEND=agno needs Agno with the Bob OS patches "
+                "(runtime/agno-patches/apply.sh); use the native backend on an unpatched Agno")
+
+    async def abandon(self, request: TurnRequest) -> None:
+        await self.cancel(request)
+
+    async def archive_session(self, request: TurnRequest) -> None:
+        return None  # checkpoints are kept, as Agno keeps them
+
+
+def agno_patched() -> bool:
+    """Whether the installed Agno carries the Bob OS patches (the agno backend needs them)."""
+    from agno.sandbox.protocol import NATIVE_SESSION_KEYS
+
+    return "bob" in NATIVE_SESSION_KEYS
+
+
+class NativeRunner(SandboxRunner):
+    """The native backend (CONTRACTS section 5): `NativeBobAgent`, one container per turn with
+    per-session volumes, on unpatched Agno. No reattach after a restart."""
+
+    name = "native"
+
+    def _agent(self, request: TurnRequest) -> Any:
+        from bobos_sandbox import NativeBobAgent  # type: ignore
+
+        return NativeBobAgent.from_definition(
+            request.definition,
+            id=request.agent_id,
+            db=self.db,
+            image=request.image,
+            env=request.env,
+            prefix=self.settings.sandbox_prefix,
+            network="isolated",
+            engine=self.binary,
+        )
+
+    def can_reattach(self) -> bool:
+        return False
+
+    async def startup(self) -> None:
+        from bobos_sandbox import shared_manager  # type: ignore
+
+        removed = await shared_manager(self.settings.sandbox_prefix, engine=self.binary, network="isolated").sweep()
+        log.info("native sandbox sweep at start: %s", removed)
+
+    async def abandon(self, request: TurnRequest) -> None:
+        # No live handle exists in this process, so Agno marks the stored run cancelled.
+        await self._agent(request).acancel_run(request.run_id)
+
+    async def archive_session(self, request: TurnRequest) -> None:
+        await self._agent(request).aarchive_session(request.session_id)
 
 
 # ---------------------------------------------------------------------------
@@ -276,3 +343,12 @@ class FakeRunner:
 
     def can_reattach(self) -> bool:
         return False
+
+    async def startup(self) -> None:
+        return None
+
+    async def abandon(self, request: TurnRequest) -> None:
+        return None
+
+    async def archive_session(self, request: TurnRequest) -> None:
+        self.archived = getattr(self, "archived", []) + [request.session_id]

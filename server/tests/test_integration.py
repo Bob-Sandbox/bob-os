@@ -1,8 +1,12 @@
-"""Integration tests: real BobAgent turns through Agno's sandbox on Podman/Docker, with the
-runtime's fake Bob mode (no credits). Run with `uv run pytest -m integration`.
+"""Integration tests: real turns in real sandboxes on Podman/Docker, with the runtime's fake
+Bob mode (no credits). Run with `uv run pytest -m integration`.
 
-Needs Postgres (see conftest), the engine, and the sandbox image (BOBOS_TEST_IMAGE,
-default localhost/bobos-sandbox:0.1.0). Sandboxes are named bobos-dev-it-sbx-*.
+Each test runs on both backends:
+- native: `NativeBobAgent`, image BOBOS_TEST_NATIVE_IMAGE (default localhost/bobos-sandbox-native:0.1.0),
+  works on unpatched Agno;
+- agno: `BobAgent` in Agno's sandbox, image BOBOS_TEST_IMAGE (default localhost/bobos-sandbox:0.1.0),
+  skipped unless the venv's Agno carries the patches (runtime/agno-patches/apply.sh).
+BOBOS_TEST_BACKENDS=native (or agno) limits the run. Sandbox resources are named bobos-dev-it-sbx-*.
 """
 
 from __future__ import annotations
@@ -20,39 +24,64 @@ from test_api import types, wait_idle
 
 pytestmark = pytest.mark.integration
 
-IMAGE = os.environ.get("BOBOS_TEST_IMAGE", "localhost/bobos-sandbox:0.1.0")
+IMAGES = {
+    "agno": os.environ.get("BOBOS_TEST_IMAGE", "localhost/bobos-sandbox:0.1.0"),
+    "native": os.environ.get("BOBOS_TEST_NATIVE_IMAGE", "localhost/bobos-sandbox-native:0.1.0"),
+}
+BACKENDS = [b for b in os.environ.get("BOBOS_TEST_BACKENDS", "native,agno").split(",") if b]
 ENGINE = os.environ.get("BOBOS_ENGINE") or shutil.which("podman") and "podman" or "docker"
 PROJECT = "bobos-dev-it"
 REPO = os.environ.get("BOBOS_TEST_REPO", "https://github.com/octocat/Hello-World")
 AGENT = {"manifest": {"name": "it-agent", "approval": "ask"}, "instructions": "You help."}
 
 
-def _engine_ready() -> bool:
+def _image_ready(image: str) -> bool:
     try:
-        return subprocess.run([ENGINE, "image", "inspect", IMAGE], capture_output=True).returncode == 0
+        return subprocess.run([ENGINE, "image", "inspect", image], capture_output=True).returncode == 0
     except FileNotFoundError:
         return False
 
 
+def _engine_list(kind: str) -> list[str]:
+    fmt = "{{.Name}}" if kind in ("volume", "network") else "{{.Names}}"
+    args = [ENGINE, kind, "ls", "--format", fmt] if kind in ("volume", "network") else [ENGINE, "ps", "-a", "--format", fmt]
+    out = subprocess.run(args, capture_output=True, text=True).stdout.split()
+    return [n for n in out if n.startswith(f"{PROJECT}-sbx")]
+
+
+@pytest.fixture(params=BACKENDS)
+def backend(request):
+    return request.param
+
+
 @pytest.fixture
-def settings(database_url):
-    if not _engine_ready():
-        pytest.skip(f"{ENGINE} or the image {IMAGE} is not available")
+def settings(database_url, backend):
+    from bobos_server.runner import agno_patched
+
+    image = IMAGES[backend]
+    if backend == "agno" and not agno_patched():
+        pytest.skip("the agno backend needs the Agno patches in this venv")
+    if not _image_ready(image):
+        pytest.skip(f"{ENGINE} or the image {image} is not available")
     checkpoints = tempfile.mkdtemp(prefix="bobos-it-")
-    yield make_settings(database_url, runner="sandbox", fake_bob=True, sandbox_image=IMAGE,
-                        checkpoint_dir=checkpoints, project=PROJECT, engine=ENGINE)
+    yield make_settings(database_url, runner="sandbox", sandbox_backend=backend, fake_bob=True,
+                        sandbox_image=image, checkpoint_dir=checkpoints, project=PROJECT, engine=ENGINE)
     shutil.rmtree(checkpoints, ignore_errors=True)
-    out = subprocess.run([ENGINE, "ps", "-aq", "--filter", f"name={PROJECT}-sbx"], capture_output=True, text=True)
-    leftovers = out.stdout.split()
+    leftovers = _engine_list("container")
     if leftovers:
         subprocess.run([ENGINE, "rm", "-f", "-v", *leftovers], capture_output=True)
+    nets = [n for n in _engine_list("network") if n != f"{PROJECT}-sbx-net"]
+    if nets:
+        subprocess.run([ENGINE, "network", "rm", "-f", *nets], capture_output=True)
+    vols = _engine_list("volume")
+    if vols:
+        subprocess.run([ENGINE, "volume", "rm", "-f", *vols], capture_output=True)
     assert not leftovers, f"sandbox containers left behind: {leftovers}"
+    assert not nets, f"turn networks left behind: {nets}"
 
 
 def sandboxes() -> list[str]:
-    out = subprocess.run([ENGINE, "ps", "-a", "--format", "{{.Names}}", "--filter", f"name={PROJECT}-sbx"],
-                         capture_output=True, text=True)
-    return out.stdout.split()
+    return _engine_list("container")
 
 
 async def start(client, message, **extra):
@@ -117,21 +146,54 @@ async def test_interrupt(settings):
         assert (await wait_idle(client, s["id"], timeout=120))["reason"] == "end_turn"
 
 
-async def test_restart_reattaches_to_the_turn(settings):
+async def test_restart_during_a_turn(settings, backend):
     async with running_app(settings) as client:
         s = await start(client, "SLOW")
         await asyncio.sleep(8)
         before = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
-    # The server stopped during the turn (graceful shutdown detaches); the sandbox keeps running.
-    assert sandboxes(), "the sandbox should outlive the server"
+    # The server stopped during the turn (graceful shutdown).
+    if backend == "agno":
+        assert sandboxes(), "the agno sandbox should outlive the server"
     async with running_app(settings) as client:
-        s = await wait_idle(client, s["id"], timeout=120)
-        assert s["reason"] == "end_turn", s
-        events = (await client.get(f"/v1/sessions/{s['id']}/events?limit=1000")).json()["events"]
-        assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
-        assert events[: len(before)] == before
-        assert types(events).count("agent.tool_call") == 1  # replayed events were not logged twice
-        assert "session.error" not in types(events)
+        if backend == "agno":
+            # Reattach: the same turn finishes, and replayed events are not logged twice.
+            s = await wait_idle(client, s["id"], timeout=120)
+            assert s["reason"] == "end_turn", s
+            events = (await client.get(f"/v1/sessions/{s['id']}/events?limit=1000")).json()["events"]
+            assert events[: len(before)] == before
+            assert types(events).count("agent.tool_call") == 1
+            assert "session.error" not in types(events)
+        else:
+            # Native: no reattach. The session is idle/error at once, its container is gone,
+            # and the next message resumes Bob's conversation from the session volumes.
+            s = (await client.get(f"/v1/sessions/{s['id']}")).json()
+            assert (s["state"], s["reason"]) == ("idle", "error"), s
+            events = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
+            assert events[: len(before)] == before and events[-2]["type"] == "session.error"
+            for _ in range(40):
+                if not sandboxes():
+                    break
+                await asyncio.sleep(1)
+            assert sandboxes() == []
+            r = await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "go on"})
+            assert r.status_code == 200, r.text
+            s = await wait_idle(client, s["id"], timeout=120)
+            assert s["reason"] == "end_turn", s
+            events = (await client.get(f"/v1/sessions/{s['id']}/events?limit=1000")).json()["events"]
+            assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
+            last = [e["data"]["text"] for e in events if e["type"] == "agent.message"]
+            assert any("turn 2" in t for t in last), last  # the fake's counter on the home volume continued
+
+
+async def test_archive_removes_session_volumes(settings, backend):
+    if backend != "native":
+        pytest.skip("only the native backend keeps per-session volumes")
+    async with running_app(settings) as client:
+        s = await start(client, "first")
+        await wait_idle(client, s["id"], timeout=120)
+        assert any(s["id"] in v for v in _engine_list("volume"))
+        await client.post(f"/v1/sessions/{s['id']}/archive")
+        assert not any(s["id"] in v for v in _engine_list("volume"))
 
 
 async def test_repository_clone_and_patch(settings):

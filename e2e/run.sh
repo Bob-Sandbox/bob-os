@@ -12,6 +12,7 @@
 #                  Default: the runtime's fake Bob (no credits).
 #   BOBOS_E2E_REPO repository to work on (default https://github.com/octocat/Hello-World)
 #   BOBOS_E2E_KEEP=1  leave the stack running at the end
+#   BOBOS_SANDBOX_BACKEND  passed on to `bobos up` (native by default, or agno)
 # Needs: the built CLI (cli/dist/index.js; run `npm run build` in cli/), node, python3.
 set -eu
 
@@ -134,5 +135,7 @@ if [ "${BOBOS_E2E_KEEP:-0}" != 1 ]; then
     engine="${BOBOS_ENGINE:-$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)}"
     left="$("$engine" ps -a --format '{{.Names}}' | grep -cE "^$project-(server|postgres|sbx-)" || true)"
     [ "$left" = 0 ] || fail "containers left after down: $left"
+    left="$( ("$engine" volume ls --format '{{.Name}}'; "$engine" network ls --format '{{.Name}}') | grep -cE "^$project(-|$)" || true)"
+    [ "$left" = 0 ] || fail "volumes or networks left after down: $left"
     pass "bobos down"
 fi

@@ -163,12 +163,38 @@ dev = [
 ]
 
 [[package]]
+name = "bobos-sandbox"
+version = "0.1.0"
+source = { editable = "../sandbox" }
+dependencies = [
+    { name = "agno" },
+    { name = "bob-agent-sdk" },
+    { name = "bobos-runtime" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "agno", specifier = "==3.2.0" },
+    { name = "bob-agent-sdk", directory = "../runtime/vendor/bob-agent-sdk" },
+    { name = "bobos-runtime", editable = "../runtime" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "aiosqlite" },
+    { name = "pytest", specifier = ">=8" },
+    { name = "pytest-asyncio", specifier = ">=0.24" },
+    { name = "sqlalchemy", extras = ["asyncio"] },
+]
+
+[[package]]
 name = "bobos-server"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "agno", extra = ["os", "postgres"] },
     { name = "bobos-runtime" },
+    { name = "bobos-sandbox" },
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx" },
@@ -190,6 +216,7 @@ dev = [
 requires-dist = [
     { name = "agno", extras = ["os", "postgres"], specifier = "==3.2.0" },
     { name = "bobos-runtime", editable = "../runtime" },
+    { name = "bobos-sandbox", editable = "../sandbox" },
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx" },

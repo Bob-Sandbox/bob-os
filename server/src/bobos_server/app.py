@@ -21,7 +21,7 @@ from bobos_server.agents import AgentStore
 from bobos_server.config import Settings
 from bobos_server.db import make_engine
 from bobos_server.environments import EnvironmentStore
-from bobos_server.runner import FakeRunner, SandboxRunner, TurnRunner
+from bobos_server.runner import FakeRunner, NativeRunner, SandboxRunner, TurnRunner
 from bobos_server.sessions import SessionManager
 from bobos_server.vault import Vault
 
@@ -48,7 +48,12 @@ def build_state(settings: Settings, runner: TurnRunner | None = None) -> State:
     agents = AgentStore(agno_db)
     environments = EnvironmentStore(engine, settings, binary)
     if runner is None:
-        runner = FakeRunner() if settings.runner == "fake" else SandboxRunner(settings, agno_db, binary)
+        if settings.runner == "fake":
+            runner = FakeRunner()
+        elif settings.sandbox_backend == "agno":
+            runner = SandboxRunner(settings, agno_db, binary)
+        else:
+            runner = NativeRunner(settings, agno_db, binary)
     sessions = SessionManager(engine, agents, environments, vault, runner)
     extra = dict(settings.extra_sandbox_env)
     if settings.fake_bob:
@@ -64,10 +69,12 @@ def create_app(settings: Settings | None = None, runner: TurnRunner | None = Non
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        await state.runner.startup()
         state.environments.ensure_default()
         await state.environments.resume_builds()
         await state.sessions.recover()
-        log.info("Bob OS server %s ready (runner=%s, project=%s)", __version__, state.runner.name, settings.project)
+        log.info("Bob OS server %s ready (runner=%s, project=%s, image=%s)", __version__, state.runner.name,
+                 settings.project, settings.sandbox_image)
         try:
             yield
         finally:

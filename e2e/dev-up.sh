@@ -9,6 +9,9 @@
 #   BOBOS_VERSION  image version (default: server version in server/pyproject.toml)
 #   BOBOS_ENGINE   podman or docker (default: podman if found)
 #   BOBOS_STATE    folder for the generated token and keys (default ~/.bobos-dev)
+#   BOBOS_SANDBOX_BACKEND  native (default: bobos_sandbox, unpatched Agno, image bobos-sandbox-native)
+#                  or agno (Agno's sandbox: image bobos-sandbox, server image bobos-server:<v>-agno
+#                  built with the Agno patches)
 # Prints the API URL; the token is in $BOBOS_STATE/<project>.env (mode 0600).
 set -eu
 
@@ -26,12 +29,21 @@ if [ -z "$engine" ]; then
 fi
 e() { "$engine" "$@"; }
 
-server_image="bobos-server:$version"
-sandbox_image="bobos-sandbox:$version"
+backend="${BOBOS_SANDBOX_BACKEND:-native}"
+base_image="bobos-sandbox:$version"
+case "$backend" in
+    native) server_image="bobos-server:$version";      sandbox_image="bobos-sandbox-native:$version"; patches=0 ;;
+    agno)   server_image="bobos-server:$version-agno"; sandbox_image="$base_image"; patches=1 ;;
+    *) echo "error: BOBOS_SANDBOX_BACKEND must be native or agno" >&2; exit 1 ;;
+esac
 
-# 1. Images. Build what is missing.
-e image inspect "$sandbox_image" >/dev/null 2>&1 || BOBOS_ENGINE="$engine" sh "$root/images/sandbox/build.sh" "$sandbox_image"
-e image inspect "$server_image" >/dev/null 2>&1 || BOBOS_ENGINE="$engine" sh "$root/images/server/build.sh" "$server_image"
+# 1. Images. Build what is missing. The native image builds on the base sandbox image.
+e image inspect "$base_image" >/dev/null 2>&1 || BOBOS_ENGINE="$engine" sh "$root/images/sandbox/build.sh" "$base_image"
+if [ "$backend" = native ]; then
+    e image inspect "$sandbox_image" >/dev/null 2>&1 || BOBOS_ENGINE="$engine" sh "$root/images/sandbox-native/build.sh" "$version"
+fi
+e image inspect "$server_image" >/dev/null 2>&1 || \
+    BOBOS_ENGINE="$engine" BOBOS_AGNO_PATCHES="$patches" sh "$root/images/server/build.sh" "$server_image"
 # Podman stores local builds as localhost/<name>; the server must name the image the engine knows.
 sandbox_ref="$(e image inspect --format '{{index .RepoTags 0}}' "$sandbox_image")"
 
@@ -93,6 +105,7 @@ BOBOS_VAULT_KEY=$BOBOS_VAULT_KEY
 BOBOS_SANDBOX_IMAGE=$sandbox_ref
 BOBOS_CHECKPOINT_DIR=/var/lib/bobos/checkpoints
 BOBOS_PROJECT=$project
+BOBOS_SANDBOX_BACKEND=$backend
 BOBOS_ENGINE=$server_engine
 DOCKER_HOST=unix:///var/run/docker.sock
 CONTAINER_HOST=unix:///var/run/docker.sock

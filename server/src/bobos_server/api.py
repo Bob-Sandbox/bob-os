@@ -62,7 +62,7 @@ async def health(request: Request) -> dict:
         database = "error"
     return {"status": "ok" if database == "ok" else "degraded", "version": __version__,
             "sandbox_image": s.settings.sandbox_image, "engine": await s.runner.health(),
-            "database": database, "runner": s.runner.name, "project": s.settings.project}
+            "database": database, "runner": s.runner.name, "backend": s.settings.sandbox_backend, "project": s.settings.project}
 
 
 # -- agents ---------------------------------------------------------------------

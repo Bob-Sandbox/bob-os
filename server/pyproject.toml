@@ -14,6 +14,7 @@ dependencies = [
     "httpx",
     "python-multipart",
     "bobos-runtime",
+    "bobos-sandbox",
 ]
 
 [dependency-groups]
@@ -40,4 +41,5 @@ bobos-server = "bobos_server.app:main"
 
 [tool.uv.sources]
 bobos-runtime = { path = "../runtime", editable = true }
+bobos-sandbox = { path = "../sandbox", editable = true }
 bob-agent-sdk = { path = "../runtime/vendor/bob-agent-sdk" }

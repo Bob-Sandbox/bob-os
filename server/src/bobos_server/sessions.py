@@ -409,7 +409,19 @@ class SessionManager:
             except (asyncio.TimeoutError, Exception):
                 pass
             row = await self._row(session_id)
+        try:
+            await self.runner.archive_session(await self._bare_request(row))
+        except Exception as error:  # the session is archived either way; the sandbox sweep is the backstop
+            log.warning("removing the sandbox resources of %s failed: %s", session_id, error)
         return public(row)
+
+    async def _bare_request(self, row: dict, run_id: str | None = None) -> TurnRequest:
+        """A request with the session's agent and no secrets: enough to address its sandbox."""
+        _, definition = await db.off_loop(self.agents.resolve, row["agent"], row["agent_version"])
+        environment = await db.off_loop(self.environments.get, row["environment"])
+        return TurnRequest(session_id=row["id"], run_id=run_id or row["run_id"] or "none", agent_id=row["agent"],
+                           agent_version=row["agent_version"], definition=definition,
+                           image=environment["image"], env={}, input="", metadata={})
 
     async def get(self, session_id: str) -> dict[str, Any]:
         return public(await self._row(session_id))
@@ -643,7 +655,11 @@ class SessionManager:
                 self._redactors[session_id] = await self._redactor()
                 self._launch(request, skip=row["run_events_seen"] or 0)
             else:
-                await self._fail_live(row, "The server restarted during the turn")
+                try:
+                    await self.runner.abandon(await self._bare_request(row))
+                except Exception as error:
+                    log.warning("could not settle the old run %s of %s: %s", run_id, session_id, error)
+                await self._fail_live(row, "The server restarted during the turn; send a message to continue")
 
     async def _fail_live(self, row: dict, message: str) -> None:
         def change(current: dict) -> tuple[list, dict]:

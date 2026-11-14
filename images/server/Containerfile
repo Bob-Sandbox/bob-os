@@ -1,7 +1,8 @@
-# The Bob OS server image: AgentOS + the Bob OS /v1 API, the Bob runtime package (host side),
-# Agno 3.2.0 with the Bob OS patches, and podman-remote to drive the engine through its socket.
+# The Bob OS server image: AgentOS + the Bob OS /v1 API, the Bob runtime and the native sandbox
+# packages (host side), unpatched Agno 3.2.0, and an engine CLI to drive the engine through its socket.
 #
-# Build from the repository root with images/server/build.sh.
+# Build from the repository root with images/server/build.sh. AGNO_PATCHES=1 applies the Agno
+# patches, which only the agno sandbox backend (BOBOS_SANDBOX_BACKEND=agno) needs.
 FROM docker.io/library/python:3.12-slim-trixie
 
 # podman-remote (Podman hosts, CONTAINER_HOST) or docker-cli (Docker hosts, DOCKER_HOST) talks to the
@@ -17,20 +18,25 @@ RUN pip install --no-cache-dir /src/runtime/vendor/bob-agent-sdk
 COPY runtime/pyproject.toml runtime/README.md /src/runtime/
 COPY runtime/bobos_agent /src/runtime/bobos_agent
 RUN pip install --no-cache-dir /src/runtime
+COPY sandbox/pyproject.toml sandbox/README.md /src/sandbox/
+COPY sandbox/bobos_sandbox /src/sandbox/bobos_sandbox
+RUN pip install --no-cache-dir /src/sandbox
 COPY server/pyproject.toml server/README.md /src/server/
 COPY server/src /src/server/src
 RUN pip install --no-cache-dir /src/server
 
-# The same Agno patches as the sandbox image and every dev venv; fails loudly if one does not apply.
+# Optional: the Agno patches for the agno backend; apply.sh fails loudly if one does not apply.
+ARG AGNO_PATCHES=0
 COPY runtime/agno-patches /src/agno-patches
-RUN sh /src/agno-patches/apply.sh /usr/local/lib/python3.12/site-packages \
-    && python -c "import bobos_server.app, bobos_agent.sandbox; from bobos_agent import BobAgent" \
+RUN if [ "$AGNO_PATCHES" = 1 ]; then sh /src/agno-patches/apply.sh /usr/local/lib/python3.12/site-packages; fi \
+    && python -c "import bobos_server.app; from bobos_sandbox import NativeBobAgent; from bobos_server.runner import agno_patched; p = agno_patched(); print('agno patched:', p); assert p == ('$AGNO_PATCHES' == '1')" \
     && podman-remote --version
 
 COPY images/server/entrypoint.sh /usr/local/bin/bobos-entrypoint
 RUN chmod 0755 /usr/local/bin/bobos-entrypoint && mkdir -p /var/lib/bobos/checkpoints
 
 ENV BOBOS_ENGINE=podman-remote \
+    BOBOS_SANDBOX_BACKEND=native \
     BOBOS_PORT=7700 \
     BOBOS_CHECKPOINT_DIR=/var/lib/bobos/checkpoints \
     PYTHONUNBUFFERED=1
