@@ -34,13 +34,19 @@ class ProcessError(BobSDKError):
 
 
 class ACPError(BobSDKError):
-    """Bob answered a request with a JSON-RPC error."""
+    """Bob answered a request with a JSON-RPC error.
+
+    For an internal error (code -32603) the message is only "Internal error";
+    Bob puts the cause in `data["details"]`, so the text of the error includes it.
+    """
 
     def __init__(self, code: int, message: str, data: Any = None) -> None:
         self.code = code
         self.message = message
         self.data = data
-        super().__init__(f"{message} (code {code})")
+        self.details = _details(message, data)
+        text = f"{message}: {self.details}" if self.details else message
+        super().__init__(f"{text} (code {code})")
 
     @classmethod
     def from_request_error(cls, error: RequestError) -> BobSDKError:
@@ -51,3 +57,15 @@ class ACPError(BobSDKError):
 
 class AuthenticationError(BobSDKError):
     """There is no Bob API key, or Bob did not accept the login."""
+
+
+_DETAILS_LIMIT = 2000
+
+
+def _details(message: str, data: Any) -> str:
+    """The cause that a JSON-RPC error carries in its data, if the message does not say it."""
+    if isinstance(data, dict):
+        data = data.get("details")
+    if not isinstance(data, str) or not data.strip() or data in message:
+        return ""
+    return data.strip()[:_DETAILS_LIMIT]

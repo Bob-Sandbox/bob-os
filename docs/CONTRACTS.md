@@ -249,7 +249,7 @@ Each event: `{"seq": 12, "session_id": "...", "type": "...", "created_at": "..."
 | `agent.tool_result` | `{"tool_call_id", "tool", "output", "is_error"}` (output cut to 16 KB) |
 | `approval.requested` | `{"approval_id", "tool", "input"}` |
 | `session.state` | `{"state", "reason"}` |
-| `turn.completed` | `{"stop_reason", "usage": {...}, "workspace": {"branch", "changed_files"}}` |
+| `turn.completed` | `{"stop_reason", "usage": {...}, "workspace": {"branch", "changed_files"}, "warnings"?}`. `warnings` (a list of strings, only when there are any) says, for example, why the sandbox stopped the turn or how Bob OS resumed Bob's conversation. |
 | `session.error` | `{"message"}` |
 
 ---

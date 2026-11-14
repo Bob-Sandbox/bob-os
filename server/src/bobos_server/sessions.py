@@ -714,6 +714,8 @@ class SessionManager:
                     "usage": turn_usage or {"duration_ms": int(seconds * 1000)},
                     "workspace": {"branch": (workspace or {}).get("branch"),
                                   "changed_files": (workspace or {}).get("changed_files") or []},
+                    # Why the sandbox stopped the turn, or what it did to resume Bob's conversation.
+                    **({"warnings": result["warnings"]} if result.get("warnings") else {}),
                 }))
             updates: dict[str, Any] = {
                 "run_id": None, "run_input": None, "run_kind": None, "run_events_seen": 0,

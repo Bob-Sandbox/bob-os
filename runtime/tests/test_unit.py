@@ -296,16 +296,68 @@ async def test_host_turns_resume_and_fail_closed(tmp_path: Path, home: Path) -> 
     assert first.status.value == "COMPLETED" and "turn 1" in first.content
     second, _ = await collect(agent, "two", "sesn_00000001")
     assert "turn 2" in second.content
-    # Bob's own state is lost: the next turn must fail, not start a new conversation.
+    # Bob's own state is lost: this turn fails and says so, it does not start a new conversation.
     (home / ".bobos/fake-bob.json").unlink()
     third, _ = await collect(agent, "three", "sesn_00000001")
-    assert third.status.value == "ERROR" and "no session" in third.content
+    assert third.status.value == "ERROR" and "could not resume" in third.content
+    assert "Resource not found" in third.content and "new Bob conversation" in third.content
+    # The next turn works, in a new conversation, and its answer says that Bob forgot.
+    fourth, _ = await collect(agent, "four", "sesn_00000001")
+    assert fourth.status.value == "COMPLETED" and "turn 1" in fourth.content
+    assert "starts a new Bob conversation" in fourth.content
+    assert "starts a new Bob conversation" in run_result(fourth)["warnings"][0]
+    fifth, _ = await collect(agent, "five", "sesn_00000001")
+    assert "turn 2" in fifth.content and "new Bob conversation" not in fifth.content
     # The session id itself is lost: Agno's native-resume check refuses the turn.
     session = await agent.aget_session("sesn_00000001")
     session.session_data.pop("bob_session_id")
     await agent.aupsert_session(session)
-    fourth, _ = await collect(agent, "four", "sesn_00000001")
-    assert fourth.status.value == "ERROR" and "Native conversation identity is missing" in fourth.content
+    sixth, _ = await collect(agent, "six", "sesn_00000001")
+    assert sixth.status.value == "ERROR" and "Native conversation identity is missing" in sixth.content
+
+
+async def test_resume_waits_for_a_killed_turns_lease(tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from bobos_agent import turn as turn_module
+
+    # Bob is killed during a turn; its conversation stays "running" for the lease (here 1 s).
+    monkeypatch.setenv("BOBOS_FAKE_LEASE", "1")
+    monkeypatch.setattr(turn_module, "BUSY_WAIT_SECONDS", 1.5)
+    agent = BobAgent(name="t", instructions="T", approval="auto", cwd=str(tmp_path / "ws"))
+    first, _ = await collect(agent, "one", "sesn_00000005")
+    crashed, _ = await collect(agent, "CRASH now", "sesn_00000005")
+    assert crashed.status.value == "ERROR" and "killed" in crashed.content
+    # The next turn at once: Bob says the conversation is running; the turn waits and resumes it.
+    after, _ = await collect(agent, "three", "sesn_00000005")
+    assert after.status.value == "COMPLETED" and "turn 3" in after.content
+    assert "currently running" in run_result(after)["warnings"][0]
+
+
+async def test_resume_that_stays_busy_fails_clearly_then_recovers(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from bobos_agent import turn as turn_module
+
+    monkeypatch.setenv("BOBOS_FAKE_LEASE", "3600")
+    monkeypatch.setattr(turn_module, "BUSY_WAIT_SECONDS", 0.1)
+    agent = BobAgent(name="t", instructions="T", approval="auto", cwd=str(tmp_path / "ws"))
+    await collect(agent, "one", "sesn_00000006")
+    await collect(agent, "CRASH now", "sesn_00000006")
+    failed, _ = await collect(agent, "three", "sesn_00000006")
+    # The error carries Bob's own message, not only "Internal error".
+    assert failed.status.value == "ERROR" and "could not resume" in failed.content
+    assert "Internal error: Task fake-" in failed.content and "is currently running (code -32603)" in failed.content
+    recovered, _ = await collect(agent, "four", "sesn_00000006")
+    assert recovered.status.value == "COMPLETED" and "turn 1" in recovered.content
+    assert "starts a new Bob conversation" in recovered.content
+
+
+def test_acp_error_message_includes_bob_details() -> None:
+    import bob_agent_sdk as sdk
+
+    error = sdk.ACPError(-32603, "Internal error", {"details": "Task abc is currently running"})
+    assert str(error) == "Internal error: Task abc is currently running (code -32603)"
+    assert str(sdk.ACPError(-32002, "Resource not found: abc", {"uri": "abc"})) == "Resource not found: abc (code -32002)"
+    assert str(sdk.ACPError(-32603, "Internal error", None)) == "Internal error (code -32603)"
 
 
 async def test_host_approval_denied(tmp_path: Path, home: Path) -> None:

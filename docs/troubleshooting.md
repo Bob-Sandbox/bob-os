@@ -80,6 +80,29 @@ A package install failed. The message shows the end of the build log, for exampl
 
 The turn failed. `bobos sessions events <session-id>` shows the error line, which starts with `!`. Send a message to try again; the workspace is kept. A real-Bob error such as `Invalid or expired API key` means: set `BOB_API_KEY` again.
 
+### `Bob could not resume this session's conversation (<id>): ...`
+
+Bob OS keeps one Bob conversation per session and resumes it on every turn. This error means Bob cannot continue it. The text after the colon is Bob's own reason:
+
+- `Resource not found: <id>`: Bob's state on the session's home volume no longer has the conversation.
+- `Internal error: Task <id> is currently running`: Bob was killed during an earlier turn (for example out of memory, or a removed container), so it still marks the conversation as running. Bob OS already waited 35 seconds for that mark to expire and started Bob again; the mark was still there.
+
+Send the next message. That turn starts a new Bob conversation in the same workspace, and its answer starts with a line that says so. Bob does not remember the earlier turns. The files and the session branch are unchanged.
+
+When Bob was killed less than 30 seconds before the next turn, the turn waits up to 35 seconds before Bob starts. The `turn.completed` event then has a warning that says so. Nothing is lost.
+
+### `Internal error (code -32603)` with no reason
+
+Bob OS 0.2.1 and earlier dropped Bob's reason from this error. Update Bob OS; the error then shows Bob's reason after `Internal error:`. If it says `Task <id> is currently running`, see the entry above.
+
+### A turn ends with stop reason `cancelled`, and nobody interrupted it
+
+The sandbox stopped the turn itself. `bobos sessions events <session-id>` shows the reason as a warning under the `turn.completed` line, for example `No message from the host for 30 s; the turn was stopped`. The server and the sandbox exchange a message every 5 seconds; when the machine is short of memory, the server can stall for longer than that. Run fewer sessions at the same time, or give the machine more memory (`podman machine set --memory`).
+
+### A long command stops with `[TIMED OUT after <n>s]`
+
+Bob Shell ends a command after the `timeout_seconds` that Bob gives the command. The default is 30 seconds and the most is 270 seconds (Bob Shell 2.1.0). Bob sets a longer timeout for a command it expects to be slow, such as `sleep 180` or a test suite, but it can guess too short. For a slow build or test suite, say so in the task or in the agent's instructions, for example: "The test suite takes about 4 minutes; run it with a timeout of 270 seconds". A command that takes longer than 270 seconds must run in the background (Bob's `background` option) with its output written to a file that Bob reads afterwards.
+
 ### `The session is working on a turn`
 
 `send` and `push` need an idle session. Wait for the turn, or stop it with `bobos sessions interrupt <session-id>`.
