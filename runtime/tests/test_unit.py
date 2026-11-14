@@ -18,7 +18,7 @@ import yaml
 
 from bobos_agent import BobAgent, run_result
 from bobos_agent.materialize import DefinitionError, build_modes, command_hook, expand, materialize, mcp_options
-from bobos_agent.turn import Definition
+from bobos_agent.turn import Definition, Turn
 from bobos_agent.workspace import Workspace, WorkspaceError, branch_name, validate_repository
 
 PATCHES = Path(__file__).resolve().parents[1] / "agno-patches"
@@ -70,7 +70,7 @@ def test_materialize_places_every_part(tmp_path: Path, home: Path) -> None:
     assert (home / ".bob/rules/style.md").read_text() == "Be brief."
     assert (ws.path / ".bob/agents/test-runner.md").exists()
     assert os.access(home / ".bobos/agent/hooks/check.sh", os.X_OK)
-    assert layout.hooks == {"PreToolUse": [("execute_command", f"{home}/.bobos/agent/hooks/check.sh --x")]}
+    assert layout.hooks == {"PreToolUse": [("execute_command", f"{home}/.bobos/agent/hooks/check.sh --x", 60.0)]}
     # Nothing the runtime wrote shows up as a change in the repository.
     assert ws.commit("x") is None
     exclude = (ws.path / ".git/info/exclude").read_text()
@@ -157,6 +157,27 @@ async def test_command_hook(tmp_path: Path) -> None:
     reply = command_hook("""echo '{"decision": "approve"}'""", tmp_path)
     assert await reply({}) == {"decision": "approve"}
     assert await command_hook("true", tmp_path)({}) is None
+
+
+async def test_a_hooks_timeout_is_used(tmp_path: Path, home: Path) -> None:
+    """Regression: `timeout` was accepted but every hook got 60 seconds."""
+    import time
+
+    hooks = {"PreToolUse": [{"matcher": "execute_command", "command": "sleep 5", "timeout": 1}],
+             "Stop": [{"command": "true"}]}
+    ws = workspace(tmp_path)
+    layout = materialize(definition(hooks=hooks), home=home, workspace=ws)
+    assert layout.hooks == {"PreToolUse": [("execute_command", "sleep 5", 1.0)], "Stop": [(None, "true", 60.0)]}
+    options = Turn(definition(hooks=hooks), "x", session_id="sesn_hook0001", session_data={}, cwd=tmp_path / "ws",
+                   home=home).options(layout)
+    started = time.monotonic()
+    out = await options.hooks["PreToolUse"][0].hooks[0]({"hook_event_name": "PreToolUse"})
+    assert time.monotonic() - started < 3
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "timed out after 1 s" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    for bad in (0, -1, 601, "10", True):
+        with pytest.raises(DefinitionError, match="at most 600"):
+            materialize(definition(hooks={"Stop": [{"command": "true", "timeout": bad}]}), home=home, workspace=ws)
 
 
 # -------------------------------------------------------------------- workspace

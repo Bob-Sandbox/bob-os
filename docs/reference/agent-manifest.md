@@ -103,7 +103,7 @@ hooks:
 | Event name | `SessionStart`, `UserPromptSubmit`, `PreCompact`, `PostCompact`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `PermissionResolved`, `Notification`, `Stop`, `SessionEnd`. |
 | `matcher` | The Bob tool name, for example `execute_command`. |
 | `command` | A shell command. A first word that starts with `./` is a file in the agent folder, and `apply` sends it. In the sandbox, files under `hooks/` and files that start with `#!` are executable. A missing file is a warning. |
-| `timeout` | Accepted, but every hook gets 60 seconds. |
+| `timeout` | Seconds the hook may run: more than 0 and at most 600. Default 60. |
 
 The hook gets the event as JSON on stdin, with `tool_name` and `tool_input`. What the hook does decides the result:
 
@@ -113,7 +113,7 @@ The hook gets the event as JSON on stdin, with `tool_name` and `tool_input`. Wha
 | Exit code 2 | Blocks the action. Stderr is the reason. |
 | Prints another JSON object | Bob gets it as the hook's reply. |
 | Prints `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"..."}}` | Denies the tool call (`PreToolUse`). A top-level `decision: block` does not block a `PreToolUse` call. |
-| Runs longer than 60 seconds | Denies the action for `PreToolUse` and `PermissionRequest`; other events go on. |
+| Runs longer than its `timeout` (default 60 seconds) | The hook is stopped. Denies the action for `PreToolUse` and `PermissionRequest`; other events go on. |
 
 ## Limits
 
@@ -138,6 +138,7 @@ All are HTTP 422 with the code in brackets, shown by `bobos apply` as `Error: ag
 | `subagents: ...` (`invalid_subagent`) | A subagent file fails a check in [Subagent files](#subagent-files). |
 | `modes: the file must be Bob's custom_modes.yaml format (a customModes list)` | The modes file has no `customModes` list. |
 | `approval must be 'ask' or 'auto'` | Another value. |
+| `hooks.<event>[i].timeout must be a number of seconds, more than 0 and at most 600` | `0`, a negative number, text, or more than 600. |
 | `limits.max_turns must be a positive integer` | `0`, a negative number or text. |
 | `limits.max_cost must be a positive number` | `0`, a negative number or text. |
 | `secrets: '<name>' must match [A-Z][A-Z0-9_]*` | A lowercase or otherwise invalid secret name. |

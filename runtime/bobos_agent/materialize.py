@@ -39,7 +39,9 @@ BUILTIN_MODES = ("agent", "plan", "ask")
 _SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _SUBAGENT = re.compile(r"^[A-Za-z0-9_-]+$")
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# A hook's `timeout` in seconds: the default, and the largest value a manifest may set.
 HOOK_TIMEOUT_SECONDS = 60.0
+MAX_HOOK_TIMEOUT_SECONDS = 600.0
 MAX_DEFINITION_BYTES = 700 * 1024
 
 
@@ -245,6 +247,15 @@ def block_output(event: Any, reason: str) -> dict[str, Any]:
     return {"decision": "block", "reason": reason}
 
 
+def hook_timeout_problem(value: Any) -> Optional[str]:
+    """Why a hook's `timeout` is invalid, or None. None (not set) gives the default."""
+    if value is None:
+        return None
+    if type(value) not in (int, float) or not 0 < value <= MAX_HOOK_TIMEOUT_SECONDS:
+        return f"timeout must be a number of seconds, more than 0 and at most {MAX_HOOK_TIMEOUT_SECONDS:.0f}"
+    return None
+
+
 def command_hook(command: str, cwd: Path, timeout: float = HOOK_TIMEOUT_SECONDS) -> Any:
     """A bob-agent-sdk hook callback that runs a shell command the way Bob runs a native hook.
 
@@ -324,7 +335,7 @@ class Layout:
     mode: Optional[str]
     agent_dir: Path
     mcp_servers: dict[str, dict[str, Any]]
-    hooks: dict[str, list[tuple[Optional[str], str]]]  # event -> [(matcher, resolved command)]
+    hooks: dict[str, list[tuple[Optional[str], str, float]]]  # event -> [(matcher, resolved command, timeout)]
     excluded: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -447,14 +458,18 @@ def _materialize(
     if not gitconfig.exists():
         _write(gitconfig, "[user]\n\tname = Bob OS\n\temail = bobos@localhost\n")
 
-    hooks: dict[str, list[tuple[Optional[str], str]]] = {}
+    hooks: dict[str, list[tuple[Optional[str], str, float]]] = {}
     for event, entries in (agent.hooks or {}).items():
         if not isinstance(entries, list):
             raise DefinitionError(f"hooks.{event} must be a list")
         for entry in entries:
             if not isinstance(entry, dict) or not isinstance(entry.get("command"), str):
                 raise DefinitionError(f"Every hook in hooks.{event} needs a command")
-            hooks.setdefault(event, []).append((entry.get("matcher"), resolve_command(entry["command"], agent_dir)))
+            problem = hook_timeout_problem(entry.get("timeout"))
+            if problem:
+                raise DefinitionError(f"hooks.{event}: {problem}")
+            timeout = float(entry.get("timeout") or HOOK_TIMEOUT_SECONDS)
+            hooks.setdefault(event, []).append((entry.get("matcher"), resolve_command(entry["command"], agent_dir), timeout))
 
     return Layout(
         mode=mode,

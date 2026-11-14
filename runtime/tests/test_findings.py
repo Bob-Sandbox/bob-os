@@ -133,7 +133,7 @@ def test_the_sdk_timeout_cannot_cancel_a_hook_first(tmp_path: Path, home: Path) 
     from bobos_agent.materialize import Layout
 
     turn = Turn(Definition(), "x", session_id="s", session_data={}, cwd=tmp_path, home=home)
-    layout = Layout(mode=None, agent_dir=home, mcp_servers={}, hooks={"PreToolUse": [(None, "true")]})
+    layout = Layout(mode=None, agent_dir=home, mcp_servers={}, hooks={"PreToolUse": [(None, "true", 60.0)]})
     options = turn.options(layout)
     assert options.hooks["PreToolUse"][0].timeout is None
 

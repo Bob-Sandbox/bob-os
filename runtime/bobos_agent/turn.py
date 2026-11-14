@@ -153,7 +153,7 @@ class Turn:
         hooks: Dict[Any, List[sdk.HookMatcher]] = {
             # timeout=None: command_hook owns the timeout and its outcome; the SDK's own 60 s
             # timeout would cancel it first and fail the whole turn.
-            event: [sdk.HookMatcher(matcher=m, hooks=[command_hook(c, path)], timeout=None) for m, c in entries]
+            event: [sdk.HookMatcher(matcher=m, hooks=[command_hook(c, path, t)], timeout=None) for m, c, t in entries]
             for event, entries in layout.hooks.items()
         }
         options: Dict[str, Any] = {

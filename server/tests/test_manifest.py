@@ -67,11 +67,19 @@ def test_unknown_key_is_422_naming_the_key(manifest, key):
     ({"name": "a", "limits": {"max_turns": 0}}, {}, "max_turns"),
     ({"name": "a", "secrets": ["lower"]}, {}, "secrets"),
     ({"name": "a", "skills": ["../outside"]}, {}, "outside"),
+    ({"name": "a", "hooks": {"Stop": [{"command": "x", "timeout": 0}]}}, {}, "hooks.Stop[0].timeout"),
+    ({"name": "a", "hooks": {"Stop": [{"command": "x", "timeout": 601}]}}, {}, "at most 600"),
+    ({"name": "a", "hooks": {"Stop": [{"command": "x", "timeout": "30"}]}}, {}, "hooks.Stop[0].timeout"),
 ])
 def test_invalid_manifests(manifest, files, text):
     with pytest.raises(ApiError) as error:
         compile_manifest(manifest, "x", files)
     assert error.value.status == 422 and text in error.value.message
+
+
+def test_a_hook_timeout_is_kept_in_the_definition():
+    hooks = {"Stop": [{"command": "x", "timeout": 120}]}
+    assert compile_manifest({"name": "a", "hooks": hooks}, "x", {}).definition["hooks"] == hooks
 
 
 def test_empty_instructions_need_a_mode():

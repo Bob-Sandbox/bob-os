@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
-from bobos_agent.materialize import subagent_problems
+from bobos_agent.materialize import hook_timeout_problem, subagent_problems
 
 from bobos_server.errors import ApiError
 
@@ -187,6 +187,9 @@ def compile_manifest(manifest: Any, instructions: Any, files: Any) -> Compiled:
             command = entry.get("command")
             if not isinstance(command, str) or not command:
                 raise invalid(f"hooks.{event}[{i}].command is required")
+            problem = hook_timeout_problem(entry.get("timeout"))
+            if problem:
+                raise invalid(f"hooks.{event}[{i}].{problem}")
             if command.startswith("./"):
                 script = _clean_path(command.split()[0], f"hooks.{event}[{i}].command")
                 if script not in source:
