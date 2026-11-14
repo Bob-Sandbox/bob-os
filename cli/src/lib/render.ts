@@ -95,13 +95,16 @@ export function formatEvent(ev: SessionEvent): string | undefined {
 export class Renderer {
   private streamed = "";
   private midLine = false;
+  /** Deltas belong to a running turn. A delta after the turn is idle is late; skip it. */
+  private running = true;
 
   constructor(private out: NodeJS.WritableStream = process.stdout) {}
 
   event(ev: SessionEvent): void {
+    if (ev.type === "session.state") this.running = ev.data?.state === "running";
     if (ev.type === "agent.message_delta") {
       const text = String(ev.data?.text ?? "");
-      if (!text) return;
+      if (!text || !this.running) return;
       if (!this.midLine) {
         this.out.write(`${chalk.green.bold("bob>")} `);
         this.midLine = true;

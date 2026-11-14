@@ -54,6 +54,17 @@ describe("Renderer", () => {
     r.event({ type: "agent.message", data: { text: "Again" } });
     expect(text).toBe("bob> Hello\nbob> Again\n");
   });
+
+  it("skips a delta that arrives after the turn went idle", () => {
+    const out = new PassThrough();
+    let text = "";
+    out.on("data", (d) => (text += d));
+    const r = new Renderer(out);
+    r.event({ type: "agent.message", data: { text: "Done" } });
+    r.event({ type: "session.state", data: { state: "idle", reason: "end_turn" } });
+    r.event({ type: "agent.message_delta", data: { text: "Done" } });
+    expect(text).toBe("bob> Done\n· idle (end_turn)\n");
+  });
 });
 
 describe("renderPlan", () => {
