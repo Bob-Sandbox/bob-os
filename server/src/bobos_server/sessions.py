@@ -201,6 +201,10 @@ class SessionManager:
         # The translator of each live turn: its buffer holds the text of the message Bob is writing.
         self._translators: dict[str, Translator] = {}
         self._archiving: set[str] = set()
+        # The runner's own tool call id of each pending approval, by session and approval id. It is
+        # kept raw, in memory only: stored events and pending_approvals carry the redacted form,
+        # which may not match what the runner waits for.
+        self._calls: dict[str, dict[str, str]] = {}
         self._closing = False
 
     # -- helpers ------------------------------------------------------------
@@ -227,7 +231,10 @@ class SessionManager:
     async def _request(self, row: dict[str, Any], text: str, run_id: str, reattach: bool = False) -> TurnRequest:
         _, definition = await db.off_loop(self.agents.resolve, row["agent"], row["agent_version"])
         environment = await db.off_loop(self.environments.record, row["environment"])
-        names = ["BOB_API_KEY", *(definition.get("secrets") or []), *(environment["spec"].get("secrets") or [])]
+        guard = getattr(self, "guard", None)
+        if guard is not None and not reattach:
+            await guard.check(environment["image"])  # the same release as the server (versioncheck.py)
+        names =["BOB_API_KEY", *(definition.get("secrets") or []), *(environment["spec"].get("secrets") or [])]
         # A session with a repository also gets GIT_TOKEN when the vault holds one: the runtime
         # uses it for clone and push (CONTRACTS section 2). It is optional.
         wanted = names + ([GIT_TOKEN] if row["repository"] else [])
@@ -408,7 +415,8 @@ class SessionManager:
         row = await self._append(session_id, [], fn=change)
         try:
             # The runner answers the model's tool call; the API only ever sees the server's id.
-            await self.runner.decide(request, pending[0].get("tool_call_id") or approval_id, decision == "allow")
+            raw = self._calls.get(session_id, {}).get(approval_id)
+            await self.runner.decide(request, raw or pending[0].get("tool_call_id") or approval_id, decision == "allow")
         except (LookupError, ValueError) as error:
             def undo(current: dict) -> tuple[list, dict]:
                 if current["run_id"] != request.run_id:
@@ -572,6 +580,10 @@ class SessionManager:
                     continue
                 seen += 1
                 outs = translator.feed(item)
+                if getattr(item, "event", None) == "RunPaused":
+                    raw = approval_from_paused(item, run_id)
+                    if raw is not None:
+                        self._calls.setdefault(session_id, {})[raw["id"]] = raw["tool_call_id"]
                 if seen <= skip:
                     continue  # already logged before the restart
                 await self._publish_turn_items(request, outs, item, seen)
@@ -595,6 +607,7 @@ class SessionManager:
                 self._redactors.pop(session_id, None)
                 self._streams.pop(session_id, None)
                 self._translators.pop(session_id, None)
+                self._calls.pop(session_id, None)
 
     async def _stream(self, request: TurnRequest) -> AsyncIterator[Any]:
         """The runner's stream; a reattach waits while another owner's lease is still alive."""
@@ -635,12 +648,18 @@ class SessionManager:
         approval = (approval_from_paused(item, request.run_id)
                     if getattr(item, "event", None) == "RunPaused" else None)
 
+        def keep_id(kind: str, data: dict) -> dict:
+            # The approval id is the server's own (`apr_` + hex): redaction must not change it.
+            if kind == "approval.requested" and "approval_id" in data:
+                return {**redact(data), "approval_id": data["approval_id"]}
+            return redact(data)
+
         def change(row: dict) -> tuple[list, dict]:
-            items = [(o.type, redact(o.data)) for o in stored]
+            items = [(o.type, keep_id(o.type, o.data)) for o in stored]
             updates: dict[str, Any] = {"run_events_seen": seen}
             if approval is not None:
                 pending = [a for a in row["pending_approvals"] or [] if a["id"] != approval["id"]]
-                pending.append(redact(approval))
+                pending.append({**redact(approval), "id": approval["id"]})
                 updates["pending_approvals"] = pending
                 if row["state"] == "running":
                     items.append(("session.state", {"state": "idle", "reason": "awaiting_approval"}))

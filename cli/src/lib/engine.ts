@@ -44,6 +44,29 @@ export function runVisible(
 }
 
 /**
+ * Run a command with its output shown on stderr, and keep the end of that output, so that a
+ * failure can be explained.
+ */
+export function runTee(
+  bin: string,
+  args: string[],
+  opts: { env?: NodeJS.ProcessEnv; cwd?: string } = {},
+): Promise<{ code: number; output: string }> {
+  return new Promise((resolvePromise) => {
+    let output = "";
+    const keep = (d: Buffer) => {
+      process.stderr.write(d);
+      output = (output + d.toString("utf8")).slice(-16_000);
+    };
+    const child = spawn(bin, args, { env: opts.env ?? process.env, cwd: opts.cwd, stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.on("data", keep);
+    child.stderr.on("data", keep);
+    child.on("error", (err) => resolvePromise({ code: 127, output: err.message }));
+    child.on("close", (code) => resolvePromise({ code: code ?? 1, output }));
+  });
+}
+
+/**
  * Pick the container engine. `BOBOS_ENGINE` or a stored choice wins. Otherwise
  * Podman first, then Docker. A `docker` that is a shim for Podman counts as Podman.
  */
@@ -81,27 +104,31 @@ export function engineSocket(engine: EngineName): string {
   return "/var/run/docker.sock";
 }
 
-/** Names of every resource of one stack. The default project gives the CONTRACTS names. */
+/** Names of the resources of one stack that the CLI handles itself (not through compose). */
 export interface StackNames {
+  /** The network of a pre-0.2 stack. */
   network: string;
+  /** Volumes of a pre-0.2 stack; a taken-over stack keeps using them. */
   pgVolume: string;
   checkpointVolume: string;
+  /** Containers of a pre-0.2 stack. */
   postgres: string;
   server: string;
+  /** Sandboxes, their networks and their volumes, created by the server. */
   sandboxPrefix: string;
   /** Created by the runtime on first use. */
   sandboxNetwork: string;
 }
 
-export function stackNames(project: string): StackNames {
+export function stackNames(stack: string): StackNames {
   return {
-    network: project,
-    pgVolume: `${project}-pgdata`,
-    checkpointVolume: `${project}-checkpoints`,
-    postgres: `${project}-postgres`,
-    server: `${project}-server`,
-    sandboxPrefix: `${project}-sbx-`,
-    sandboxNetwork: `${project}-sbx-net`,
+    network: stack,
+    pgVolume: `${stack}-pgdata`,
+    checkpointVolume: `${stack}-checkpoints`,
+    postgres: `${stack}-postgres`,
+    server: `${stack}-server`,
+    sandboxPrefix: `${stack}-sbx-`,
+    sandboxNetwork: `${stack}-sbx-net`,
   };
 }
 
@@ -119,10 +146,7 @@ export function environmentImages(project: string, listed: string[]): string[] {
     });
 }
 
-export const SERVER_PORT_IN_CONTAINER = 7700;
-export const CHECKPOINT_DIR = "/var/lib/bobos/checkpoints";
-export const POSTGRES_IMAGE = "docker.io/library/postgres:17";
-
+/** Image names of a `--build` from source, as the build scripts in `images/` tag them. */
 export function nativeImage(version: string): string {
   return `bobos-sandbox-native:${version}`;
 }
@@ -134,59 +158,23 @@ export function sandboxImage(version: string): string {
   return `bobos-sandbox:${version}`;
 }
 
-export interface ServerSpec {
-  project: string;
-  port: number;
-  version: string;
-  socket: string;
-  dbPassword: string;
-  fakeBob?: boolean;
-  /** The engine CLI that the server uses inside its container. */
-  serverEngine: "podman-remote" | "docker";
-  backend: "native" | "agno";
-  /**
-   * The sandbox image as the engine names it. Podman stores local builds as
-   * `localhost/<name>`, and the server must use that name.
-   */
-  sandboxRef?: string;
-}
-
-/**
- * Environment variables for the server container that hold secrets. They are
- * passed as `-e NAME` and set in the engine client's environment, so that the
- * values never appear on a command line.
- */
-export const SERVER_SECRET_VARS = ["BOBOS_API_TOKEN", "BOBOS_VAULT_KEY", "BOBOS_DATABASE_URL"];
-
-export function databaseUrl(project: string, password: string): string {
-  return `postgresql://bobos:${password}@${stackNames(project).postgres}:5432/bobos`;
-}
-
-/** Argument lists for each engine step of CONTRACTS section 1. */
+/** Argument lists for the engine steps that the CLI runs itself. */
 export const commands = {
-  networkExists: (n: StackNames) => ["network", "inspect", n.network],
-  networkCreate: (n: StackNames, project: string) => [
-    "network", "create", "--label", `bobos.project=${project}`, n.network,
-  ],
   volumeExists: (name: string) => ["volume", "inspect", name],
-  volumeCreate: (name: string, project: string) => [
-    "volume", "create", "--label", `bobos.project=${project}`, name,
-  ],
-  imageExists: (image: string) => ["image", "inspect", image],
   listImages: () => ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"],
   imageRemove: (image: string) => ["rmi", image],
   imageRef: (image: string) => ["image", "inspect", "--format", "{{index .RepoTags 0}}", image],
   containerInspect: (name: string) => ["container", "inspect", name],
-  start: (name: string) => ["start", name],
-  stop: (name: string) => ["stop", "-t", "10", name],
+  stop: (name: string) => ["stop", "-t", "30", name],
   remove: (name: string) => ["rm", "-f", name],
   volumeRemove: (name: string) => ["volume", "rm", name],
+  networkExists: (name: string) => ["network", "inspect", name],
   networkRemove: (name: string) => ["network", "rm", "-f", name],
-  /** Sandboxes of this stack, created by the server: `<project>-sbx-<hex>`. */
+  /** Sandboxes of this stack, created by the server: `<stack>-sbx-<hex>`. */
   listSandboxes: (n: StackNames) => [
     "ps", "-a", "--filter", `name=^${n.sandboxPrefix}`, "--format", "{{.Names}}",
   ],
-  /** Sandbox networks: agno's `<project>-sbx-net` and native per-turn `<project>-sbx-*-net`. */
+  /** Sandbox networks: agno's `<stack>-sbx-net` and native per-turn `<stack>-sbx-*-net`. */
   listSandboxNetworks: (n: StackNames) => [
     "network", "ls", "--filter", `name=^${n.sandboxPrefix}`, "--format", "{{.Name}}",
   ],
@@ -194,47 +182,4 @@ export const commands = {
   listSandboxVolumes: (n: StackNames) => [
     "volume", "ls", "--filter", `name=^${n.sandboxPrefix}`, "--format", "{{.Name}}",
   ],
-  postgresRun: (project: string) => {
-    const n = stackNames(project);
-    return [
-      "run", "-d",
-      "--name", n.postgres,
-      "--network", n.network,
-      "--label", `bobos.project=${project}`,
-      "--restart", "unless-stopped",
-      "-v", `${n.pgVolume}:/var/lib/postgresql/data`,
-      "-e", "POSTGRES_USER=bobos",
-      "-e", "POSTGRES_DB=bobos",
-      "-e", "POSTGRES_PASSWORD",
-      POSTGRES_IMAGE,
-    ];
-  },
-  postgresReady: (project: string) => [
-    "exec", stackNames(project).postgres, "pg_isready", "-U", "bobos", "-d", "bobos",
-  ],
-  serverRun: (s: ServerSpec) => {
-    const n = stackNames(s.project);
-    const args = [
-      "run", "-d",
-      "--name", n.server,
-      "--network", n.network,
-      "--label", `bobos.project=${s.project}`,
-      "--restart", "unless-stopped",
-      "-p", `127.0.0.1:${s.port}:${SERVER_PORT_IN_CONTAINER}`,
-      "-v", `${s.socket}:/var/run/docker.sock`,
-      "-v", `${n.checkpointVolume}:${CHECKPOINT_DIR}`,
-      "--security-opt", "label=disable",
-      "-e", "DOCKER_HOST=unix:///var/run/docker.sock",
-      "-e", "CONTAINER_HOST=unix:///var/run/docker.sock",
-      "-e", `BOBOS_ENGINE=${s.serverEngine}`,
-      "-e", `BOBOS_SANDBOX_BACKEND=${s.backend}`,
-      "-e", `BOBOS_SANDBOX_IMAGE=${s.sandboxRef ?? (s.backend === "native" ? nativeImage(s.version) : sandboxImage(s.version))}`,
-      "-e", `BOBOS_CHECKPOINT_DIR=${CHECKPOINT_DIR}`,
-      "-e", `BOBOS_PROJECT=${s.project}`,
-    ];
-    for (const v of SERVER_SECRET_VARS) args.push("-e", v);
-    if (s.fakeBob) args.push("-e", "BOBOS_FAKE_BOB=1");
-    args.push(serverImage(s.version, s.backend));
-    return args;
-  },
 };

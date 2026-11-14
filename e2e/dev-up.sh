@@ -6,19 +6,19 @@
 # Environment:
 #   BOBOS_PROJECT  name prefix of every resource (default bobos)   e.g. bobos-dev
 #   BOBOS_PORT     host port of the API on 127.0.0.1 (default 7700)
-#   BOBOS_VERSION  image version (default: server version in server/pyproject.toml)
+#   BOBOS_VERSION  image version (default: the VERSION file at the repository root)
 #   BOBOS_ENGINE   podman or docker (default: podman if found)
 #   BOBOS_STATE    folder for the generated token and keys (default ~/.bobos-dev)
-#   BOBOS_SANDBOX_BACKEND  native (default: bobos_sandbox, unpatched Agno, image bobos-sandbox-native)
-#                  or agno (Agno's sandbox: image bobos-sandbox, server image bobos-server:<v>-agno
-#                  built with the Agno patches)
+#   BOBOS_SANDBOX_BACKEND  native (default: bobos_sandbox, unpatched Agno, image bobos-sandbox:<v>)
+#                  or agno (Agno's sandbox: image bobos-sandbox:<v>-agno, server image
+#                  bobos-server:<v>-agno built with the Agno patches)
 # Prints the API URL; the token is in $BOBOS_STATE/<project>.env (mode 0600).
 set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 project="${BOBOS_PROJECT:-bobos}"
 port="${BOBOS_PORT:-7700}"
-version="${BOBOS_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/server/pyproject.toml" | head -1)}"
+version="${BOBOS_VERSION:-$(tr -d ' \t\r\n' < "$root/VERSION")}"
 state_dir="${BOBOS_STATE:-$HOME/.bobos-dev}"
 fake_bob=0
 [ "${1:-}" = "--fake-bob" ] && fake_bob=1
@@ -30,20 +30,17 @@ fi
 e() { "$engine" "$@"; }
 
 backend="${BOBOS_SANDBOX_BACKEND:-native}"
-base_image="bobos-sandbox:$version"
 case "$backend" in
-    native) server_image="bobos-server:$version";      sandbox_image="bobos-sandbox-native:$version"; patches=0 ;;
-    agno)   server_image="bobos-server:$version-agno"; sandbox_image="$base_image"; patches=1 ;;
+    native) server_image="bobos-server:$version";      sandbox_image="bobos-sandbox:$version";      target=native; patches=0 ;;
+    agno)   server_image="bobos-server:$version-agno"; sandbox_image="bobos-sandbox:$version-agno"; target=agno;   patches=1 ;;
     *) echo "error: BOBOS_SANDBOX_BACKEND must be native or agno" >&2; exit 1 ;;
 esac
 
-# 1. Images. Build what is missing. The native image builds on the base sandbox image.
-e image inspect "$base_image" >/dev/null 2>&1 || BOBOS_ENGINE="$engine" sh "$root/images/sandbox/build.sh" "$base_image"
-if [ "$backend" = native ]; then
-    e image inspect "$sandbox_image" >/dev/null 2>&1 || BOBOS_ENGINE="$engine" sh "$root/images/sandbox-native/build.sh" "$version"
-fi
+# 1. Images. Build what is missing (one sandbox Containerfile; the target picks native or agno).
+e image inspect "$sandbox_image" >/dev/null 2>&1 || \
+    BOBOS_ENGINE="$engine" BOBOS_SANDBOX_TARGET="$target" BOBOS_TAG="$version" sh "$root/images/sandbox/build.sh" "$sandbox_image"
 e image inspect "$server_image" >/dev/null 2>&1 || \
-    BOBOS_ENGINE="$engine" BOBOS_AGNO_PATCHES="$patches" sh "$root/images/server/build.sh" "$server_image"
+    BOBOS_ENGINE="$engine" BOBOS_AGNO_PATCHES="$patches" BOBOS_TAG="$version" sh "$root/images/server/build.sh" "$server_image"
 # Podman stores local builds as localhost/<name>; the server must name the image the engine knows.
 sandbox_ref="$(e image inspect --format '{{index .RepoTags 0}}' "$sandbox_image")"
 
@@ -59,6 +56,7 @@ if [ ! -f "$state" ]; then
         echo "BOBOS_PG_PASSWORD=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
     } > "$state"
 fi
+# shellcheck source=/dev/null
 . "$state"
 
 # 3. Network and volumes.
@@ -112,6 +110,8 @@ CONTAINER_HOST=unix:///var/run/docker.sock
 ENV
 [ "$fake_bob" = 1 ] && echo "BOBOS_FAKE_BOB=1" >> "$env_file"
 e rm -f "$project-server" >/dev/null 2>&1 || true
+# The server does not create the schema itself: migrate first (safe to run again).
+e run --rm --network "$project" --env-file "$env_file" "$server_image" bobos-admin migrate
 e run -d --name "$project-server" --network "$project" \
     -p "127.0.0.1:$port:7700" \
     --env-file "$env_file" \

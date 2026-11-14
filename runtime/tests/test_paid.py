@@ -42,7 +42,7 @@ async def test_real_bob_turn(image: str, db: Any, network: str, sandbox_prefix: 
     assert run.status.value == "COMPLETED", run.content
     out = run_result(run)
     assert out["stop_reason"] == "end_turn", out
-    # Only Bob's file: the SDK's hook bridge in .bob/ is never committed.
+    # Only Bob's file: the SDK writes nothing to the workspace.
     assert out["workspace"]["changed_files"] == [{"path": "ok.txt", "status": "A"}]
     assert out["usage"]["cost"] > 0 and out["usage"]["num_turns"] >= 1
     tools = [e.tool.tool_name for e in events if e.event == "ToolCallStarted"]

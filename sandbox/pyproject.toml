@@ -2,9 +2,14 @@
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+# The one version source is VERSION at the repository root (docs/DISTRIBUTION.md section 2).
+[tool.hatch.version]
+path = "../VERSION"
+pattern = "^(?P<version>[^\\s]+)\\s*$"
+
 [project]
 name = "bobos-sandbox"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Bob OS native sandbox: one container per turn, driven by Bob OS, with unpatched Agno 3.2.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [

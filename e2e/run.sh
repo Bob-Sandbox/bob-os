@@ -6,6 +6,10 @@
 #
 # Usage: e2e/run.sh
 # Environment:
+#   BOBOS_API_URL, BOBOS_API_TOKEN  test a server that is already running (for example the
+#                  deploy/ bundle started with compose, as e2e.yml does). The script then does not
+#                  run `bobos up` or `bobos down`; the server must run with fake Bob unless
+#                  BOBOS_E2E_REAL=1. Without them, the script starts and removes its own stack:
 #   BOBOS_PROJECT  project of the test stack (default bobos-dev); it must not be running
 #   BOBOS_PORT     host port (default 7701)
 #   BOBOS_E2E_REAL=1  use real Bob: needs BOB_API_KEY in the environment; costs credits.
@@ -22,6 +26,11 @@ port="${BOBOS_PORT:-7701}"
 repo="${BOBOS_E2E_REPO:-https://github.com/octocat/Hello-World}"
 real="${BOBOS_E2E_REAL:-0}"
 cli="$root/cli/dist/index.js"
+external=0
+[ -n "${BOBOS_API_URL:-}" ] && external=1
+if [ "$external" = 1 ] && [ -z "${BOBOS_API_TOKEN:-}" ]; then
+    echo "error: BOBOS_API_URL is set but BOBOS_API_TOKEN is not" >&2; exit 1
+fi
 [ -f "$cli" ] || { echo "error: build the CLI first: (cd cli && npm install && npm run build)" >&2; exit 1; }
 
 # The CLI keeps its state in its own folder for this run, so the user's ~/.bobos is not touched.
@@ -35,7 +44,7 @@ fail() { echo "FAIL $1" >&2; exit 1; }
 
 cleanup() {
     status=$?
-    if [ "${BOBOS_E2E_KEEP:-0}" != 1 ]; then
+    if [ "$external" = 0 ] && [ "${BOBOS_E2E_KEEP:-0}" != 1 ]; then
         bobos down --volumes --yes >/dev/null 2>&1 || echo "warning: bobos down failed" >&2
     fi
     rm -rf "$home" "$work"
@@ -43,18 +52,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# 1. Install / start Bob OS with one command.
-if [ "$real" = 1 ]; then
+# 1. Install / start Bob OS with one command (or use the running server).
+want="${BOBOS_SANDBOX_BACKEND:-native}"
+if [ "$external" = 1 ]; then
+    health="$(curl -fsS "${BOBOS_API_URL%/}/v1/health")" || fail "server health at $BOBOS_API_URL"
+    [ "$(printf "%s" "$health" | field 'd["status"]')" = ok ] || fail "server health: $health"
+    got="$(printf "%s" "$health" | field 'd.get("backend")')"
+    [ "$got" = "$want" ] || fail "server backend is $got, expected $want"
+    pass "server at $BOBOS_API_URL (backend $got)"
+elif [ "$real" = 1 ]; then
     [ -n "${BOB_API_KEY:-}" ] || fail "BOBOS_E2E_REAL=1 needs BOB_API_KEY in the environment"
     bobos up --port "$port" > "$work/up.txt"
 else
     bobos up --port "$port" --fake-bob > "$work/up.txt"
 fi
-[ "$(bobos status --json | field 'd["health"]["status"]' 2>/dev/null || bobos status --json | field 'd.get("status")')" = ok ] || fail "bobos status"
-want="${BOBOS_SANDBOX_BACKEND:-native}"
-got="$(bobos status --json | field '(d.get("health") or {}).get("backend")')"
-[ "$got" = "$want" ] || fail "server backend is $got, expected $want"
-pass "bobos up (backend $got)"
+if [ "$external" = 0 ]; then
+    [ "$(bobos status --json | field 'd["health"]["status"]' 2>/dev/null || bobos status --json | field 'd.get("status")')" = ok ] || fail "bobos status"
+    got="$(bobos status --json | field '(d.get("health") or {}).get("backend")')"
+    [ "$got" = "$want" ] || fail "server backend is $got, expected $want"
+    pass "bobos up (backend $got)"
+fi
 
 # 2. The Bob API key goes into the vault (from the environment; never on the command line).
 if [ "$real" = 1 ]; then
@@ -83,7 +100,7 @@ sleep 5
 kill "$(cat "$work/pid")" 2>/dev/null || true
 pass "connect, then leave"
 state=""
-for i in $(seq 1 300); do
+for _ in $(seq 1 300); do
     state="$(bobos sessions get "$sid" --json | field 'd["state"] + "/" + str(d["reason"])')"
     case "$state" in running/*) sleep 2 ;; *) break ;; esac
 done
@@ -91,7 +108,7 @@ done
 while [ "${state#idle/}" = awaiting_approval ]; do
     approval="$(bobos sessions get "$sid" --json | field 'd["pending_approvals"][0]["id"]')"
     bobos sessions approve "$sid" "$approval" >/dev/null
-    for i in $(seq 1 300); do
+    for _ in $(seq 1 300); do
         state="$(bobos sessions get "$sid" --json | field 'd["state"] + "/" + str(d["reason"])')"
         case "$state" in running/*) sleep 2 ;; *) break ;; esac
     done
@@ -132,8 +149,8 @@ assert "patch" in ws
 PY
 pass "result --patch"
 
-# 8. Stop.
-if [ "${BOBOS_E2E_KEEP:-0}" != 1 ]; then
+# 8. Stop (only the stack this script started).
+if [ "$external" = 0 ] && [ "${BOBOS_E2E_KEEP:-0}" != 1 ]; then
     bobos down --volumes --yes >/dev/null
     engine="${BOBOS_ENGINE:-$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)}"
     left="$("$engine" ps -a --format '{{.Names}}' | grep -cE "^$project-(server|postgres|sbx-)" || true)"

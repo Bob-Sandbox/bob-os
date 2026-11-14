@@ -413,6 +413,21 @@ The console is the web UI of Bob OS. It follows two models: the Omnara dashboard
 
 The console is not part of the MVP path. The CLI comes first.
 
+## Setup and distribution
+
+Agreed in direction on 2026-11-14. The detail is in `docs/DISTRIBUTION.md`.
+
+Deploying Bob OS and using Bob OS are separate, as in Claude Managed Agents.
+
+- **An operator deploys Bob OS without the `bobos` CLI.** Bob OS ships as container images in a registry, with compose files and one settings file. An operator starts it with the container tools of the host, for example Podman on RHEL.
+- **`bobos-admin` is the operator's tool.** It is inside the server image. It prepares the database, creates the API token and the vault key, checks the installation, and makes backups.
+- **The `bobos` CLI is a client.** It holds the address of a server and a token. A user can work with several servers and switch between them.
+- **`bobos local up` is the one-command start.** It runs the same deployment on the user's own machine. This keeps the shortest path of the MVP: one command, then work.
+- **Secrets of the server stay on the server.** The key of the vault is a setting of the deployment. No client holds it.
+- **A pipeline builds and publishes every release.** It tests the code, builds the images, starts the deployment and tests it, and publishes the release.
+
+A later step moves the sandboxes behind a runner of their own, so that the server does not need access to the container engine and sandboxes can run on other hosts.
+
 ## Projects and teams
 
 Proposed on 2026-11-14. Not yet agreed, and not built. Today Bob OS has one user and one API token.

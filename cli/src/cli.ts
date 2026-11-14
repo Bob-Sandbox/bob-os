@@ -1,12 +1,14 @@
 import { Command, Option } from "commander";
 import { registerApply } from "./commands/apply.js";
 import { registerConsole } from "./commands/console.js";
+import { registerLocal } from "./commands/local.js";
 import { registerPlatform } from "./commands/platform.js";
 import { registerResources } from "./commands/resources.js";
+import { registerServers } from "./commands/servers.js";
 import { registerSessions } from "./commands/sessions.js";
-import { resolveApiTarget } from "./lib/config.js";
-import { projectOf } from "./lib/context.js";
-import { contextLine, disableColor, getOutputFormat } from "./lib/output.js";
+import { migrateOldConfig } from "./lib/config.js";
+import { targetOf } from "./lib/context.js";
+import { contextLine, disableColor, getOutputFormat, info } from "./lib/output.js";
 import { cliVersion } from "./lib/source.js";
 
 /** Commands that print a list table, with the context line under it. */
@@ -14,9 +16,11 @@ const LISTS = new Set(["list", "versions"]);
 
 export function createProgram(): Command {
   const program = new Command("bobos")
-    .description("Bob OS: run custom Bob agents as managed agents on your own machine")
+    .description("Bob OS: run custom Bob agents as managed agents, on your machine or on a server")
     .version(cliVersion(), "-V, --cli-version", "print the CLI version")
-    .option("-p, --project <name>", "the Bob OS stack to use (default: bobos, or BOBOS_PROJECT)")
+    .option("--server <name>", "the server to use for this command (default: the current one, or BOBOS_SERVER)")
+    .option("--stack <name>", "the local stack (default: bobos, or BOBOS_STACK); for other commands, its server")
+    .addOption(new Option("-p, --project <name>", "old name of --stack").hideHelp())
     .option("--no-color", "disable color output")
     .option("--json [fields]", "print the raw API result as JSON; with a comma list (e.g. --json id,state), only those fields")
     .addOption(
@@ -33,20 +37,29 @@ export function createProgram(): Command {
   // Before any output, help included.
   program.on("option:no-color", () => disableColor());
 
-  // As Ixora: one dim stderr line under a list table, for a person at a terminal, naming the
-  // stack: `<project> · <api url>`. Written on exit, so it comes after the table.
   program.hook("preAction", (_program, actionCmd) => {
+    const o = actionCmd.optsWithGlobals();
+    if (o.project && !o.stack) info("Note: --project is now --stack.");
+    // A pre-0.2 config moves to the new form before any command reads it.
+    for (const m of migrateOldConfig()) {
+      info(`Note: moved the old config of stack "${m.stack}" to the server "${m.server}"; the old file is kept as ${m.backup}.`);
+    }
+    // As Ixora: one dim stderr line under a list table, for a person at a terminal, naming the
+    // server: `<server name> · <url>`. Written on exit, so it comes after the table.
     if (!process.stderr.isTTY || !LISTS.has(actionCmd.name()) || getOutputFormat(actionCmd) !== "table") return;
     let line: string;
     try {
-      line = contextLine([projectOf(actionCmd), resolveApiTarget(projectOf(actionCmd)).url]);
+      const t = targetOf(actionCmd);
+      line = contextLine([t.name, t.url]);
     } catch {
       return;
     }
     process.once("exit", () => process.stderr.write(`\n${line}\n`));
   });
 
+  registerServers(program);
   registerPlatform(program);
+  registerLocal(program);
   registerApply(program);
   registerResources(program);
   registerSessions(program);

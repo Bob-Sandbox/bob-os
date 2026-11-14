@@ -1,0 +1,179 @@
+# Starts the deployment bundle (deploy/) on the runner's Docker with the images just built and fake
+# Bob, then runs e2e/api-smoke.sh and the acceptance script e2e/run.sh against it
+# (docs/DISTRIBUTION.md section 6). Runs after images.yml on main, by hand with an image tag, and
+# from release.yml.
+name: e2e
+
+on:
+  workflow_run:
+    workflows: [images]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag of both images, for example sha-1a2b3c4 or 0.2.0
+        required: true
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.event.workflow_run.head_sha || inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    # After images.yml: only when it pushed, that is a successful run for a push to main.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read # pull the private images
+    env:
+      STACK: bobos-e2e
+      LOGS: ${{ github.workspace }}/e2e-logs
+      BOBOS_ENGINE: docker
+      BOBOS_PROJECT: bobos-e2e
+      BOBOS_API_URL: http://127.0.0.1:7700
+    steps:
+      - id: what
+        name: Image tag and commit
+        env:
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_TAG: ${{ inputs.tag }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ -n "$RUN_SHA" ]; then tag="sha-${RUN_SHA::7}" ref="$RUN_SHA"
+          else tag="$INPUT_TAG" ref="$SHA"
+          fi
+          if ! [[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::not an image tag: $tag"; exit 1
+          fi
+          { echo "tag=$tag"; echo "ref=$ref"; } | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.what.outputs.ref }}
+          persist-credentials: false
+      # Needs the deployment bundle of docs/DISTRIBUTION.md section 3 (written by dist-server).
+      - name: The deployment bundle is present
+        run: |
+          for f in deploy/compose.yaml deploy/compose.sandboxes.yaml deploy/.env.example; do
+            [ -f "$f" ] || { echo "::error::$f is missing: the bundle is not in this commit"; exit 1; }
+          done
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The server starts sandboxes through the engine socket, without registry credentials, so
+      # the sandbox image must already be on the host.
+      - name: Pull the images
+        env:
+          TAG: ${{ steps.what.outputs.tag }}
+        run: |
+          echo "SERVER_IMAGE=ghcr.io/bob-sandbox/bobos-server:$TAG" >> "$GITHUB_ENV"
+          echo "SANDBOX_IMAGE=ghcr.io/bob-sandbox/bobos-sandbox:$TAG" >> "$GITHUB_ENV"
+          docker pull "ghcr.io/bob-sandbox/bobos-server:$TAG"
+          docker pull "ghcr.io/bob-sandbox/bobos-sandbox:$TAG"
+          for i in server sandbox; do
+            docker image inspect --format "$i {{index .Config.Labels \"org.opencontainers.image.version\"}} {{index .Config.Labels \"org.opencontainers.image.revision\"}}" "ghcr.io/bob-sandbox/bobos-$i:$TAG"
+          done
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - name: Build the CLI
+        working-directory: cli
+        run: npm ci --no-audit --no-fund && npm run build
+
+      # deploy/.env with fake Bob and secrets made by bobos-admin. The values are masked and only
+      # written to the file (mode 0600), never printed.
+      - name: Write deploy/.env
+        env:
+          TAG: ${{ steps.what.outputs.tag }}
+        run: |
+          admin() { docker run --rm "$SERVER_IMAGE" bobos-admin "$@"; }
+          token="$(admin token create)"
+          vault_key="$(admin vault create-key)"
+          pg_password="$(openssl rand -hex 24)"
+          for v in "$token" "$vault_key" "$pg_password"; do
+            [ -n "$v" ] || { echo "::error::bobos-admin printed an empty secret"; exit 1; }
+            echo "::add-mask::$v"
+          done
+          umask 077
+          cat > deploy/.env <<ENV
+          COMPOSE_PROJECT_NAME=$STACK
+          BOBOS_VERSION=$TAG
+          BOBOS_SERVER_IMAGE=$SERVER_IMAGE
+          BOBOS_SANDBOX_IMAGE=$SANDBOX_IMAGE
+          BOBOS_API_TOKEN=$token
+          BOBOS_VAULT_KEY=$vault_key
+          POSTGRES_PASSWORD=$pg_password
+          BOBOS_ENGINE_SOCKET=/var/run/docker.sock
+          BOBOS_BIND=127.0.0.1
+          BOBOS_PORT=7700
+          BOBOS_SANDBOX_BACKEND=native
+          BOBOS_FAKE_BOB=1
+          ENV
+          sed -i 's/^ *//' deploy/.env
+          echo "BOBOS_API_TOKEN=$token" >> "$GITHUB_ENV"
+          sed 's/=.*/=…/' deploy/.env
+      - name: Record engine events
+        run: |
+          mkdir -p "$LOGS"
+          nohup docker events --format '{{json .}}' > "$LOGS/docker-events.jsonl" 2>&1 &
+      # Not `up --wait`: some compose versions count the exited one-shot `migrate` as a failure.
+      - name: Start the bundle
+        run: |
+          compose() { docker compose --project-directory deploy -f deploy/compose.yaml -f deploy/compose.sandboxes.yaml "$@"; }
+          compose up -d
+          for _ in $(seq 1 120); do
+            if curl -fsS "$BOBOS_API_URL/v1/health"; then echo; exit 0; fi
+            sleep 2
+          done
+          echo "::error::the server did not become healthy in 240 s"
+          compose ps -a
+          exit 1
+      - name: API smoke test
+        run: sh e2e/api-smoke.sh
+      - name: Acceptance test
+        run: sh e2e/run.sh
+
+      - name: Collect logs
+        if: failure()
+        run: |
+          mkdir -p "$LOGS/sandboxes"
+          docker compose --project-directory deploy -f deploy/compose.yaml -f deploy/compose.sandboxes.yaml ps -a > "$LOGS/compose-ps.txt" 2>&1 || true
+          docker compose --project-directory deploy -f deploy/compose.yaml -f deploy/compose.sandboxes.yaml logs --no-color --timestamps > "$LOGS/compose.log" 2>&1 || true
+          docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}' > "$LOGS/containers.txt" 2>&1 || true
+          docker network ls > "$LOGS/networks.txt" 2>&1 || true
+          docker volume ls > "$LOGS/volumes.txt" 2>&1 || true
+          for c in $(docker ps -a --format '{{.Names}}' | grep "^$STACK-sbx-" || true); do
+            docker logs --timestamps "$c" > "$LOGS/sandboxes/$c.log" 2>&1 || true
+          done
+          uname -a > "$LOGS/host.txt"; docker version >> "$LOGS/host.txt" 2>&1 || true
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-logs-${{ steps.what.outputs.tag }}
+          path: ${{ env.LOGS }}
+          retention-days: 7
+      - name: Tear down
+        if: always()
+        run: |
+          docker compose --project-directory deploy -f deploy/compose.yaml -f deploy/compose.sandboxes.yaml down --volumes --remove-orphans || true
+          docker ps -aq --filter "name=^$STACK-sbx-" | xargs -r docker rm -f
+          docker volume ls -q --filter "name=^$STACK-sbx-" | xargs -r docker volume rm -f
+          docker network ls --format '{{.Name}}' | grep "^$STACK-sbx-" | xargs -r docker network rm || true
+          rm -f deploy/.env

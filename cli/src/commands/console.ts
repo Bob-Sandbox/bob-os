@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import type { Command } from "commander";
-import { resolveApiTarget } from "../lib/config.js";
-import { act, projectOf } from "../lib/context.js";
+import { act, targetOf } from "../lib/context.js";
 import { info, print, printJson } from "../lib/output.js";
 
 /**
@@ -28,9 +27,9 @@ function openBrowser(url: string): Promise<boolean> {
 }
 
 async function consoleCommand(cmd: Command, opts: { print?: boolean }) {
-  const target = resolveApiTarget(projectOf(cmd));
+  const target = targetOf(cmd);
   if (!target.token) {
-    throw new Error("No API token for this stack. Run `bobos up` first, or set BOBOS_API_TOKEN.");
+    throw new Error("No API token for this server. Run `bobos login <url>` or `bobos local up` first, or set BOBOS_API_TOKEN.");
   }
   const url = consoleUrl(target.url, target.token);
   if (opts.print) {
@@ -49,7 +48,7 @@ async function consoleCommand(cmd: Command, opts: { print?: boolean }) {
 export function registerConsole(program: Command): void {
   program
     .command("console")
-    .description("Open the Bob OS web console in your browser, signed in with this stack's API token")
+    .description("Open the Bob OS web console in your browser, signed in with the API token of the current server")
     .option("--print", "print the URL (with the token) instead of opening a browser")
     .action(act(async (opts, cmd: Command) => consoleCommand(cmd, opts)));
 }

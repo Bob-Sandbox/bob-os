@@ -20,7 +20,6 @@ from sqlalchemy import (
     Table,
     Text,
     create_engine,
-    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Engine
@@ -102,12 +101,11 @@ def iso(value: Any) -> str | None:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def make_engine(url: str) -> Engine:
-    engine = create_engine(url, pool_pre_ping=True, pool_size=10, max_overflow=20)
-    with engine.begin() as conn:
-        conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {SCHEMA}"))
-    metadata.create_all(engine)
-    return engine
+def make_engine(url: str, pool: bool = True) -> Engine:
+    """An engine only. The schema is made by `bobos-admin migrate` (bobos_server.migrations)."""
+    if not pool:
+        return create_engine(url, pool_pre_ping=True, pool_size=1, max_overflow=0)
+    return create_engine(url, pool_pre_ping=True, pool_size=10, max_overflow=20)
 
 
 T = TypeVar("T")

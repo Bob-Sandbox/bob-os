@@ -7,10 +7,14 @@ message format between the two (see PROTOCOL.md). Importing `bobos_sandbox.runne
 or `bobos_sandbox.protocol` does not import Agno.
 """
 
+from importlib.metadata import PackageNotFoundError as _NotFound, version as _version
 from typing import Any
 
 __all__ = ["NativeBobAgent", "SandboxManager", "SandboxTurnError", "shared_manager"]
-__version__ = "0.1.0"
+try:  # the version comes from VERSION at the repository root, through the package metadata
+    __version__ = _version("bobos-sandbox")
+except _NotFound:  # pragma: no cover - not installed
+    __version__ = "0.0.0"
 
 
 def __getattr__(name: str) -> Any:

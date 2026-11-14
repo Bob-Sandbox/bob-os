@@ -16,6 +16,7 @@ from typing import Any, Dict, List
 
 import pytest
 
+import bobos_sandbox
 from bobos_sandbox import protocol
 from bobos_sandbox.manager import Engine, SandboxManager, safe_name
 from bobos_sandbox.runner import merge_session_data
@@ -244,7 +245,7 @@ class LocalRunner:
 async def test_runner_turn_and_resume_from_the_volume(tmp_path: Path) -> None:
     runner = LocalRunner(tmp_path)
     ready = await runner.start()
-    assert ready == {"type": "ready", "protocol": 1, "runner": "0.1.0", "fake": True}
+    assert ready == {"type": "ready", "protocol": 1, "runner": bobos_sandbox.__version__, "fake": True}
     await runner.send(runner.request("hello"))
     result, seen = await runner.until(protocol.RESULT)
     assert result["status"] == "completed", result

@@ -35,6 +35,8 @@ export interface MockOptions {
   dropStreamAfter?: number;
   /** Delay between scripted events, in ms. */
   stepMs?: number;
+  /** Act as a server from before 0.2: no /v1/status, /v1/usage or /v1/sandboxes. */
+  old?: boolean;
 }
 
 export interface MockServer {
@@ -204,6 +206,48 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
     }
     const dry = url.searchParams.get("dry_run") === "true";
     let m: RegExpMatchArray | null;
+
+    // Platform (docs/DISTRIBUTION.md section 5)
+    if (!opts.old && method === "GET" && path === "/v1/status") {
+      const all = [...sessions.values()].map((x) => x.obj);
+      return send(res, 200, {
+        version: "test", sandbox_image: "bobos-sandbox:test", sandbox_backend: "native", stack: "bobos",
+        engine: "ok", database: "ok",
+        sessions: {
+          running: all.filter((x) => x.state === "running").length,
+          idle: all.filter((x) => x.state === "idle").length,
+          awaiting_approval: all.filter((x) => x.reason === "awaiting_approval").length,
+        },
+        sandboxes: { running: all.filter((x) => x.state === "running").length },
+      });
+    }
+    if (!opts.old && method === "GET" && path === "/v1/usage") {
+      const agent = url.searchParams.get("agent");
+      const byAgent = [{ agent: "hello", sessions: 2, turns: 3, cost: 0.5 }, { agent: "pr-reviewer", sessions: 1, turns: 4, cost: 1.25 }]
+        .filter((a) => !agent || a.agent === agent);
+      const sum = (k: "sessions" | "turns" | "cost") => byAgent.reduce((n, a) => n + a[k], 0);
+      return send(res, 200, {
+        totals: { sessions: sum("sessions"), turns: sum("turns"), cost: sum("cost") },
+        by_agent: byAgent,
+        by_day: [{ date: "2026-11-14", sessions: sum("sessions"), turns: sum("turns"), cost: sum("cost") }],
+        days: Number(url.searchParams.get("days") ?? 30),
+      });
+    }
+    if (!opts.old && method === "GET" && path === "/v1/sandboxes") {
+      return send(res, 200, {
+        sandboxes: [{ session_id: "sesn_sbx1", agent: "hello", state: "running", started_at: now(), containers: ["bobos-sbx-sesn_sbx1-1"] }],
+      });
+    }
+    if (!opts.old && method === "POST" && (m = path.match(/^\/v1\/sandboxes\/([^/]+)\/stop$/))) {
+      const id = decodeURIComponent(m[1]);
+      if (id !== "sesn_sbx1") return err(res, 404, "not_found", `No sandbox for session "${id}".`);
+      return send(res, 200, { session_id: id, state: "idle", reason: "interrupted" });
+    }
+    if (!opts.old && method === "POST" && (m = path.match(/^\/v1\/environments\/([^/]+)\/rebuild$/))) {
+      const e = envs.get(decodeURIComponent(m[1]));
+      if (!e) return err(res, 404, "not_found", `Environment "${m[1]}" not found.`);
+      return send(res, 200, { name: e.name, status: "building" });
+    }
 
     // Agents
     if (method === "POST" && path === "/v1/agents/apply") {
