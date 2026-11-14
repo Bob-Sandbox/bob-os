@@ -189,7 +189,7 @@ class EnvironmentStore:
                     "status": current["status"], "warnings": warnings}
         before = current["spec"] if current else {}
         changes = [k for k in KEYS if k != "name" and before.get(k) != spec.get(k)] if current else [
-            k for k in KEYS if k != "name" and spec.get(k)]
+            k for k in KEYS if k != "name" and spec.get(k) and spec.get(k) != {"mode": "open", "allow": []}]
         if current is not None and not changes:
             changes = ["archived"] if current["archived"] else ["image"]
         action = "update" if current is not None else "create"

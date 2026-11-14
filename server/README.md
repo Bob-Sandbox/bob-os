@@ -1,0 +1,106 @@
+# Bob OS server (`bobos-server`)
+
+The server is an AgentOS (Agno 3.2.0) application. It serves the Bob OS API under `/v1`, as defined in `docs/CONTRACTS.md` section 3. The standard AgentOS routes are mounted on the same server. Every route needs `Authorization: Bearer $BOBOS_API_TOKEN`, except `GET /v1/health`.
+
+Each session turn is a real `BobAgent` (from `runtime/`). It runs in its own sandbox container through Agno's sandbox coordinator, and its sessions and runs are stored in Postgres. When the turn ends, the server checkpoints the sandbox and removes the container. The next turn restores the checkpoint in a new container.
+
+## Start a stack
+
+You need Podman (or Docker), `curl` and `python3`.
+
+```bash
+BOBOS_PROJECT=bobos-dev BOBOS_PORT=7701 e2e/dev-up.sh --fake-bob   # leave out --fake-bob for real Bob
+BOBOS_PROJECT=bobos-dev BOBOS_PORT=7701 e2e/api-smoke.sh           # curl checks against the stack
+BOBOS_PROJECT=bobos-dev e2e/dev-down.sh --volumes                  # --volumes also deletes the data
+```
+
+`dev-up.sh` builds `bobos-sandbox:<version>` and `bobos-server:<version>` if they are missing. It writes the API token, the vault key and the database password to `~/.bobos-dev/<project>.env` (mode 0600), and then starts these resources:
+
+| Resource | Name |
+|---|---|
+| Network | `<project>` (server and Postgres) |
+| Volumes | `<project>-pgdata`, `<project>-checkpoints` |
+| Containers | `<project>-postgres`, `<project>-server` (published on `127.0.0.1:<port>`) |
+| Sandboxes | `<project>-sbx-<hash>`, one per turn, with volumes `<project>-sbx-<hash>-workspace` and `-runtime`, on network `<project>-sbx-net` |
+
+### How the server reaches the engine
+
+The server container mounts the engine socket and starts sandboxes through it.
+
+- **Podman:** `podman info --format '{{.Host.RemoteSocket.Path}}'` gives the socket. On macOS this is `/run/podman/podman.sock` inside the Podman machine, which is where containers run. The server mounts it at `/var/run/docker.sock` with `--security-opt label=disable` (the Podman machine uses SELinux). The server drives the engine with `podman-remote`, which reads `CONTAINER_HOST`. The entrypoint copies `DOCKER_HOST` to `CONTAINER_HOST` when only `DOCKER_HOST` is set.
+- **Docker:** the server mounts `/var/run/docker.sock` and uses the `docker` CLI. This path is not tested.
+
+The server talks to each sandbox with `exec`, through the same socket, so no sandbox port has to be reachable. Checkpoint archives stream through the engine API into the `<project>-checkpoints` volume.
+
+### Fallback: the server on the host
+
+The container setup above works on this machine, so the fallback is not needed. To run the server on the host instead, for example to debug it, run Postgres in a container and start the server with `uv run`:
+
+```bash
+cd server && uv sync && sh ../runtime/agno-patches/apply.sh .venv/lib/python3.12/site-packages
+export BOBOS_DATABASE_URL=postgresql+psycopg://bobos:bobos@127.0.0.1:25701/bobos BOBOS_API_TOKEN=... \
+       BOBOS_VAULT_KEY=... BOBOS_SANDBOX_IMAGE=localhost/bobos-sandbox:0.1.0 \
+       BOBOS_CHECKPOINT_DIR=$HOME/.bobos-dev/checkpoints BOBOS_PROJECT=bobos-dev BOBOS_ENGINE=podman
+uv run bobos-server          # or: uv run uvicorn bobos_server.app:create_app --factory --port 7701
+```
+
+## Configuration
+
+| Variable | Meaning |
+|---|---|
+| `BOBOS_DATABASE_URL` | Postgres URL (required). |
+| `BOBOS_API_TOKEN` | Bearer token for every route except health (required). |
+| `BOBOS_VAULT_KEY` | Fernet key that encrypts secrets (required). |
+| `BOBOS_SANDBOX_IMAGE` | Image of the `default` environment. Use the name the engine reports, for example `localhost/bobos-sandbox:0.1.0`. |
+| `BOBOS_CHECKPOINT_DIR` | Checkpoint folder (default `/var/lib/bobos/checkpoints`). |
+| `BOBOS_PROJECT` | Name prefix of everything the server creates (default `bobos`). Sandboxes are `<project>-sbx-*`. |
+| `BOBOS_ENGINE` | Engine CLI: `podman`, `podman-remote` or `docker` (the image default is `podman-remote`). |
+| `DOCKER_HOST` / `CONTAINER_HOST` | The engine socket inside the server container. |
+| `BOBOS_FAKE_BOB=1` | Every sandbox runs the runtime's scripted fake Bob. Costs no credits. |
+| `BOBOS_RUNNER=fake` | Use an in-process fake runner with no containers (API tests only). |
+| `BOBOS_PORT`, `BOBOS_HOST` | Listen address (default `0.0.0.0:7700`). |
+
+Agno's tables are in the Postgres schema `agno`, and the Bob OS tables are in the schema `bobos`.
+
+## Code
+
+| File | Contents |
+|---|---|
+| `app.py` | The AgentOS app, the bearer-token middleware, and start and stop |
+| `api.py` | The `/v1` routes |
+| `manifest.py` | Manifest validation and compilation to the section 2 definition, and change detection |
+| `agents.py` | Agents as versioned Agno component configs of a `BobAgent` (`sdk: bob-agent-sdk`) |
+| `environments.py` | Environments and image builds through the engine |
+| `vault.py` | The Fernet vault and the redactor |
+| `sessions.py` | The state machine, the event log, the background turns, the live stream, and restart recovery |
+| `eventmap.py` | The mapping from Agno run events to Bob OS events |
+| `runner.py` | `TurnRunner`: `SandboxRunner` (production) and `FakeRunner` (tests) |
+
+## Behaviour that the contract does not spell out
+
+- **Event log.** Each append takes the next `seq` while it holds a lock on the session row, so there are no gaps. Text chunks are streamed as `agent.message_delta`. They are stored as one `agent.message` when a tool call, a plan, an approval request or the end of the turn arrives.
+- **Approvals.** Bob's request pauses the turn, and the session becomes `idle`/`awaiting_approval`. The turn and its container stay alive, and Agno's native human-in-the-loop path waits for a decision. A decision is logged (`user.approval`, and then `session.state running`) and then delivered to the same run. While an approval is pending, a new message is a 409 `session_busy`.
+- **Interrupt** cancels the Agno run (`acancel_run`). The session becomes `idle`/`interrupted`, and the runtime rolls the workspace back to the last completed turn.
+- **Restart.** On shutdown, the server detaches from live turns, and the sandboxes keep working. On start, it reattaches to each turn with the same run id and skips the events it already logged. If the server was killed, Agno's lease on the turn stays alive for a while. The server retries for 90 seconds, then cancels the turn and moves the session to `idle`/`error` with a `session.error` event.
+- **Redaction.** Every vault value of 4 characters or more is replaced with `[secret:NAME]` in stored events, live deltas, the session title, the answer and the workspace patch.
+- **Archiving an agent** sets `archived: true` in the component metadata. It does not use Agno's soft delete, because Agno cannot read the versions of a soft-deleted component. Applying the agent again un-archives it. Sessions with an explicit `agent_version` can still use an archived agent.
+- **`network.mode: restricted`** is stored, and apply returns a warning, because the network rule is not enforced.
+
+## Tests
+
+| Level | Command (in `server/`) | Needs |
+|---|---|---|
+| Unit and API (fake runner) | `uv run pytest` | Postgres at `BOBOS_TEST_DATABASE_URL` (default `postgresql+psycopg://bobos:bobos@127.0.0.1:25701/bobos`) |
+| Integration (fake Bob, real sandboxes) | `uv run pytest -m integration` | Also the engine and `localhost/bobos-sandbox:0.1.0` (`BOBOS_TEST_IMAGE`) |
+| Paid (real Bob, one turn) | `uv run --env-file ../../bob-agent-sdk/.env pytest -m paid` | Also `BOB_API_KEY`. Costs credits |
+| API smoke against a stack | `e2e/api-smoke.sh` | A stack from `dev-up.sh --fake-bob` |
+| Acceptance (CONTRACTS section 4) | `e2e/run.sh` | The `bobos` CLI and a stack |
+
+Start the test Postgres with:
+
+```bash
+podman run -d --name bobos-dev-pgtest -e POSTGRES_USER=bobos -e POSTGRES_PASSWORD=bobos -e POSTGRES_DB=bobos \
+    -p 127.0.0.1:25701:5432 docker.io/library/postgres:17
+```
+
+Each test makes its own database and drops it afterwards. The integration tests name their sandboxes `bobos-dev-it-sbx-*` and check that none are left.
