@@ -60,8 +60,8 @@ class TurnRunner(Protocol):
     def stream(self, request: TurnRequest) -> AsyncIterator[Any]:
         """Agno run events of the turn, then its terminal `RunOutput`."""
 
-    async def decide(self, request: TurnRequest, approval_id: str, allow: bool) -> None:
-        """Deliver a person's decision to the live turn that is waiting for it."""
+    async def decide(self, request: TurnRequest, tool_call_id: str, allow: bool) -> None:
+        """Deliver a person's decision to the live turn that is waiting for it (by the model's tool call id)."""
 
     async def cancel(self, request: TurnRequest) -> None:
         """Cancel the live turn; its stream then ends with a cancelled RunOutput."""
@@ -277,6 +277,8 @@ class FakeRunner:
                 return
             if "APPROVAL" in text:
                 approval_id = "call_" + uuid4().hex[:8]
+                if "LONG_ID" in text:  # a tool call id like a real model's: long base64 with / + =
+                    approval_id = "call_12970940985302238883__thought__AY89a1/xP/7yp1H5S+" + "Qk9C/T1M+" * 40 + "=="
                 tool = ToolExecution(tool_call_id=approval_id, tool_name="execute_command",
                                      tool_args={"command": f"touch approved-{n}.txt"}, requires_confirmation=True)
                 future = asyncio.get_running_loop().create_future()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import Any
@@ -87,6 +88,8 @@ class Translator:
     tools: dict[str, str] = field(default_factory=dict)
     # Applied to tool output before it is cut to 16 KB, so a secret never straddles the cut.
     redact: Any = None
+    # The turn's run id: approval ids are derived from it.
+    run_id: str = ""
 
     def _flush(self) -> list[Out]:
         text = "".join(self.buffer)
@@ -135,11 +138,12 @@ class Translator:
                 return self._flush() + [Out("agent.plan", {"entries": plan})]
             return []
         if name == "RunPaused":
-            approval = approval_from_paused(event)
+            approval = approval_from_paused(event, self.run_id or str(_get(event, "run_id") or ""))
             if approval is None:
                 return self._flush()
             return self._flush() + [Out("approval.requested", {
-                "approval_id": approval["id"], "tool": approval["tool"], "input": approval["input"],
+                "approval_id": approval["id"], "tool_call_id": approval["tool_call_id"],
+                "tool": approval["tool"], "input": approval["input"],
             })]
         return []
 
@@ -161,8 +165,18 @@ class Translator:
                              result=result)
 
 
-def approval_from_paused(event: Any) -> dict[str, Any] | None:
-    """The approval request a RunPaused event carries: {id, tool, input}."""
+def approval_id(run_id: str, tool_call_id: str) -> str:
+    """A short id that the server makes for an approval request.
+
+    A model's tool call id can be hundreds of characters of base64 with '/', '+' and '=', so it
+    never goes into a URL. The id is derived from the run and the tool call, so it stays the same
+    when a turn is reattached after a restart.
+    """
+    return "apr_" + hashlib.sha256(f"{run_id}\x00{tool_call_id}".encode()).hexdigest()[:16]
+
+
+def approval_from_paused(event: Any, run_id: str = "") -> dict[str, Any] | None:
+    """The approval request a RunPaused event carries: {id, tool_call_id, tool, input}."""
     request = _get(event, "external_agent_request") or {}
     call_id = _get(request, "tool_call_id")
     tools = list(_get(event, "tools") or [])
@@ -179,8 +193,10 @@ def approval_from_paused(event: Any) -> dict[str, Any] | None:
             break
     if chosen is None and call_id is None:
         return None
+    tool_call_id = str(call_id or _get(chosen, "tool_call_id"))
     return {
-        "id": str(call_id or _get(chosen, "tool_call_id")),
+        "id": approval_id(run_id, tool_call_id),
+        "tool_call_id": tool_call_id,
         "tool": str(_get(chosen, "tool_name") or _get(request, "tool_name") or "tool"),
         "input": _plain(_get(chosen, "tool_args") if chosen is not None else _get(request, "tool_args")) or {},
     }

@@ -394,7 +394,8 @@ class SessionManager:
                     a["id"] == approval_id for a in current["pending_approvals"] or []):
                 raise ApiError(404, "not_found", f"Approval {approval_id!r} is not pending on this session")
             left = [a for a in current["pending_approvals"] or [] if a["id"] != approval_id]
-            items = [("user.approval", {"approval_id": approval_id, "decision": decision})]
+            items = [("user.approval", {"approval_id": approval_id, "decision": decision,
+                                        "tool_call_id": pending[0].get("tool_call_id")})]
             updates: dict[str, Any] = {"pending_approvals": left}
             if not left and current["state"] == "idle":
                 items.append(("session.state", {"state": "running", "reason": None}))
@@ -404,7 +405,8 @@ class SessionManager:
         # Logged before delivery, so the decision precedes everything the turn does after it.
         row = await self._append(session_id, [], fn=change)
         try:
-            await self.runner.decide(request, approval_id, decision == "allow")
+            # The runner answers the model's tool call; the API only ever sees the server's id.
+            await self.runner.decide(request, pending[0].get("tool_call_id") or approval_id, decision == "allow")
         except (LookupError, ValueError) as error:
             def undo(current: dict) -> tuple[list, dict]:
                 if current["run_id"] != request.run_id:
@@ -547,7 +549,7 @@ class SessionManager:
         redact = self._redactors.get(session_id) or await self._redactor()
         self._redactors[session_id] = redact
         request.redact = redact.text
-        translator = Translator(redact=redact)
+        translator = Translator(redact=redact, run_id=run_id)
         self._streams[session_id] = StreamRedactor(redact)
         seen = 0
         final: Any = None
@@ -619,7 +621,8 @@ class SessionManager:
             return
         # The message these deltas belong to is about to be stored: release the held-back tail first.
         self._flush_deltas(session_id)
-        approval = approval_from_paused(item) if getattr(item, "event", None) == "RunPaused" else None
+        approval = (approval_from_paused(item, request.run_id)
+                    if getattr(item, "event", None) == "RunPaused" else None)
 
         def change(row: dict) -> tuple[list, dict]:
             items = [(o.type, redact(o.data)) for o in stored]

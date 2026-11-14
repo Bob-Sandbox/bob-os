@@ -494,3 +494,21 @@ async def test_environment_build_that_raises_fails_and_a_lost_build_restarts(dat
         r = (await client.post("/v1/environments/apply", json=spec)).json()
         assert r["action"] != "unchanged" and r["status"] == "building"
         await client.app.state.bobos.environments.wait_builds()
+
+
+async def test_approval_with_a_long_base64_tool_call_id(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "APPROVAL LONG_ID"})).json()
+        s = await wait_idle(client, s["id"], reason="awaiting_approval")
+        approval = s["pending_approvals"][0]
+        assert approval["id"].startswith("apr_") and len(approval["id"]) == 20
+        assert "/" in approval["tool_call_id"] and approval["tool_call_id"].endswith("==")
+        r = await client.post(f"/v1/sessions/{s['id']}/approvals/{approval['id']}", json={"decision": "allow"})
+        assert r.status_code == 200, r.text
+        s = await wait_idle(client, s["id"], reason="end_turn")
+        evts = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
+        requested = [e["data"] for e in evts if e["type"] == "approval.requested"][0]
+        answered = [e["data"] for e in evts if e["type"] == "user.approval"][0]
+        assert requested["approval_id"] == answered["approval_id"] == approval["id"]
+        assert requested["tool_call_id"] == answered["tool_call_id"] == approval["tool_call_id"]

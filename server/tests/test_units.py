@@ -62,11 +62,18 @@ def test_paused_event_to_approval():
     tool = ToolExecution(tool_call_id="t9", tool_name="execute_command", tool_args={"command": "rm -rf x"},
                          requires_confirmation=True)
     event = RunPausedEvent(external_agent_request={"tool_call_id": "t9", "digest": "d"}, tools=[tool])
-    assert approval_from_paused(event) == {"id": "t9", "tool": "execute_command", "input": {"command": "rm -rf x"}}
-    outs = Translator().feed(event)
-    assert outs[-1].type == "approval.requested" and outs[-1].data["approval_id"] == "t9"
+    from bobos_server.eventmap import approval_id
+
+    expected = approval_id("run-1", "t9")
+    assert expected.startswith("apr_") and len(expected) == 20 and expected == approval_id("run-1", "t9")
+    assert approval_id("run-2", "t9") != expected
+    assert approval_from_paused(event, "run-1") == {"id": expected, "tool_call_id": "t9", "tool": "execute_command",
+                                                    "input": {"command": "rm -rf x"}}
+    outs = Translator(run_id="run-1").feed(event)
+    assert outs[-1].type == "approval.requested" and outs[-1].data["approval_id"] == expected
+    assert outs[-1].data["tool_call_id"] == "t9"
     # Through the wire as a dict (as the sandbox coordinator hands events on)
-    assert approval_from_paused(event.to_dict())["id"] == "t9"
+    assert approval_from_paused(event.to_dict(), "run-1")["id"] == expected
 
 
 def test_run_result_reads_native_metadata_first():
