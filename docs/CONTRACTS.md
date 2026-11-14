@@ -133,6 +133,10 @@ The runtime streams Agno run events as the proof does: content chunks, tool call
 
 Base URL `http://127.0.0.1:7700`. Every request carries `Authorization: Bearer <BOBOS_API_TOKEN>`. JSON in and out. Errors are `{"error": {"code": "...", "message": "..."}}` with a fitting HTTP status. The Bob OS API lives under `/v1`. Of the standard AgentOS routes, only read-only ones are served on the same server: health, info, config, the agent and component reads, and the API docs. All other AgentOS routes answer 404, because they would go around `/v1` and its redaction. WebSocket connections are refused. The CLI uses only `/v1`.
 
+### Console
+
+The server serves the web console (`console/`, built into the server image) at `/console/` as static files. `GET` and `HEAD` of `/console` and `/console/*` need no token; a path that is not a file gets `index.html`. The console calls only `/v1` and the read-only AgentOS routes, with the bearer token. `bobos console` opens `<api_url>/console/#token=<token>`: the token is in the URL fragment, never in a query string.
+
 ### Health
 
 `GET /v1/health` → `{"status": "ok", "version": "...", "sandbox_image": "...", "engine": "ok|error", "database": "ok|error"}`. No auth.

@@ -28,6 +28,12 @@ bobos apply examples/hello
 bobos sessions start hello --repo https://github.com/octocat/Hello-World --message "What does this repository contain?" --connect
 ```
 
+To use the web console instead of the terminal:
+
+```bash
+bobos console
+```
+
 `bobos up` builds three container images the first time. `cli/README.md` has the full command reference. `docs/MANUAL-TEST.md` is a guide to test every feature by hand.
 
 ## What is here
@@ -38,6 +44,7 @@ bobos sessions start hello --repo https://github.com/octocat/Hello-World --messa
 | `IMPLEMENTATION.md` | How the work is done. |
 | `docs/CONTRACTS.md` | The contracts between the parts: the topology, the compiled agent definition, the HTTP API. |
 | `cli/` | The `bobos` CLI (TypeScript). |
+| `console/` | The console: the web UI of Bob OS (React). The server serves it at `/console/`. |
 | `server/` | The server: an AgentOS application with the Bob OS API (Python). |
 | `sandbox/` | The sandbox: container manager, runner, firewall (Python). |
 | `runtime/` | The turn logic that runs Bob: agent files, workspace and git, fake Bob for tests (Python). |

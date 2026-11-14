@@ -112,7 +112,7 @@ export function EnvironmentDetail() {
           <pre className="code-block code-error file-text">{e.build_log || "(empty)"}</pre>
         </div>
       )}
-      <RawJson value={e} label="bobos environments get" />
+      <RawJson value={e} label={`bobos environments get ${e.name}`} />
       {archiving && (
         <Confirm title={`Archive ${e.name}`} confirmLabel="Archive" danger onClose={() => setArchiving(false)} onConfirm={async () => { await api.archiveEnvironment(e.name); env.reload(); }}>
           New sessions cannot use an archived environment. Applying it again restores it.
