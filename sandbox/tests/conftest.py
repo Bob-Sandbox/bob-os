@@ -12,7 +12,8 @@ from typing import Any, Iterator, List
 
 import pytest
 
-PREFIX = "bobos-nat"
+# BOBOS_TEST_PREFIX: another name prefix for every resource of these tests (default bobos-nat).
+PREFIX = os.environ.get("BOBOS_TEST_PREFIX", "bobos-nat")
 IMAGE = os.environ.get("BOBOS_NATIVE_IMAGE", "localhost/bobos-sandbox-native:0.1.0")
 
 

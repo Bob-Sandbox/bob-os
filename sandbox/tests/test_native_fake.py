@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pytest
 
 from bobos_agent import run_result
-from bobos_sandbox import NativeBobAgent, SandboxManager
+from bobos_sandbox import NativeBobAgent, SandboxManager, protocol
 from bobos_sandbox.manager import infra_name
 from conftest import free_port, names, run
 
@@ -357,6 +357,35 @@ async def test_sweep_removes_orphans(image: str, prefix: str) -> None:
     assert sorted(swept["containers"]) == [f"{prefix}-sesn_orphan-1", f"{prefix}-sesn_orphan-1-infra"]
     assert await handle.wait(30) is not None
     assert not names("container", prefix)
+
+
+STRESS_RUNS = int(os.environ.get("BOBOS_TEST_STRESS_RUNS", "5"))
+DEFINITION = {"name": "stress", "instructions": "x", "approval": "auto"}
+
+
+async def test_nothing_of_a_turn_is_left_after_sweep_or_finish(image: str, prefix: str) -> None:
+    """Regression (CI, Docker): after a server restart mid-turn, the infra container of a turn was
+    still listed after the sweep, because one `rm -f` raced with the engine's own removal. Each
+    round checks at once, without waiting: when sweep() or finish() returns, nothing is left."""
+    for n in range(1, STRESS_RUNS + 1):
+        session_id = f"sesn_stress{n}"
+        # A server that died mid-turn: its turn runs on, and the next server process sweeps.
+        lost = await SandboxManager(prefix).start_turn(session_id, 1, image, FAKE_ENV)
+        await lost.send(protocol.turn(session_id=session_id, run_id="r", input="SLOW", definition=DEFINITION,
+                                      heartbeat_timeout=0, egress=lost.egress_check))
+        swept = await SandboxManager(prefix).sweep()
+        assert "failed" not in swept, swept
+        assert names("container", prefix) == [], f"round {n}: left after the sweep"
+        await lost.wait(30)  # The engine CLI of the lost turn ends with its container.
+        # The same turn number again (the lost turn's count was never saved), ended normally.
+        manager = SandboxManager(prefix)
+        handle = await manager.start_turn(session_id, 1, image, FAKE_ENV)
+        await handle.send(protocol.turn(session_id=session_id, run_id="r2", input="hi", definition=DEFINITION,
+                                        heartbeat_timeout=0, egress=handle.egress_check))
+        while (message := await handle.receive()) is not None and message["type"] != protocol.RESULT:
+            pass
+        await handle.finish()
+        assert names("container", prefix) == [], f"round {n}: left after finish"
 
 
 # ----------------------------------------------------------------- isolation

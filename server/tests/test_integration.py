@@ -31,7 +31,7 @@ IMAGES = {
 }
 BACKENDS = [b for b in os.environ.get("BOBOS_TEST_BACKENDS", "native,agno").split(",") if b]
 ENGINE = os.environ.get("BOBOS_ENGINE") or shutil.which("podman") and "podman" or "docker"
-PROJECT = "bobos-dev-it"
+PROJECT = os.environ.get("BOBOS_TEST_PROJECT", "bobos-dev-it")  # the name prefix of every sandbox resource
 REPO = os.environ.get("BOBOS_TEST_REPO", "https://github.com/octocat/Hello-World")
 AGENT = {"manifest": {"name": "it-agent", "approval": "ask"}, "instructions": "You help."}
 

@@ -427,6 +427,8 @@ async def test_start_turn_order_puts_the_firewall_first(monkeypatch: pytest.Monk
     class FakeEngine(Engine):
         async def run(self, *args: str, timeout: float = 60, check: bool = True) -> tuple[int, str, str]:
             calls.append(list(args))
+            if args[:2] == ("container", "inspect"):
+                return 1, "", "no such container"
             out = '{"ok": true, "mode": "isolated"}' if "bobos_sandbox.egress" in args else ""
             return 0, out, ""
 
@@ -458,6 +460,57 @@ async def test_start_turn_order_puts_the_firewall_first(monkeypatch: pytest.Monk
     await handle.wait(10)
 
 
+class RemovalEngine(Engine):
+    """An engine where `rm -f` fails while a removal is in progress, as Docker does after `run --rm`."""
+
+    def __init__(self, containers: Dict[str, int]) -> None:
+        super().__init__(binary="docker", podman=False)
+        self.left = dict(containers)  # name -> how many `rm -f` calls fail before it is gone
+        self.calls: List[List[str]] = []
+
+    async def run(self, *args: str, timeout: float = 60, check: bool = True) -> tuple[int, str, str]:
+        self.calls.append(list(args))
+        if args[:2] == ("rm", "-f"):
+            name = args[2]
+            if self.left.get(name, 0) > 0:
+                self.left[name] -= 1
+                return 1, "", f"Error: removal of container {name} is already in progress"
+            self.left.pop(name, None)
+            return 0, "", ""
+        if args[:2] == ("container", "inspect"):
+            return (0 if args[-1] in self.left else 1), "", ""
+        if args[:2] == ("ps", "-a"):
+            return 0, "\n".join(self.left), ""
+        return 0, "", ""
+
+
+async def test_remove_container_retries_until_the_container_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: one `rm -f` during the engine's own removal left the infra container behind."""
+    import bobos_sandbox.manager as mod
+
+    monkeypatch.setattr(mod, "REMOVE_RETRY_SECONDS", 0.01)
+    engine = RemovalEngine({"bobos-sbx-s-1-infra": 3})
+    m = SandboxManager("bobos-sbx", _engine=engine)
+    assert await m.remove_container("bobos-sbx-s-1-infra") is True
+    assert [c for c in engine.calls if c[0] == "rm"] == [["rm", "-f", "bobos-sbx-s-1-infra"]] * 4
+    stuck = RemovalEngine({"bobos-sbx-s-2-infra": 10**6})
+    assert await SandboxManager("bobos-sbx", _engine=stuck).remove_container("bobos-sbx-s-2-infra", timeout=0.1) is False
+
+
+async def test_sweep_removes_every_leftover_and_reports_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    import bobos_sandbox.manager as mod
+
+    monkeypatch.setattr(mod, "REMOVE_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(mod, "REMOVE_TIMEOUT", 0.2)
+    engine = RemovalEngine({"bobos-sbx-s-1": 1, "bobos-sbx-s-1-infra": 2, "bobos-sbx-s-1-egress": 1, "bobos-sbx-t-1-infra": 10**6})
+    swept = await SandboxManager("bobos-sbx", _engine=engine).sweep()
+    assert set(swept["containers"]) == {"bobos-sbx-s-1", "bobos-sbx-s-1-infra", "bobos-sbx-s-1-egress"}
+    assert swept["failed"] == ["bobos-sbx-t-1-infra"]
+    # Turn containers before infra containers: an infra container holds the turn's namespaces.
+    removed = [c[2] for c in engine.calls if c[:2] == ["rm", "-f"]]
+    assert removed.index("bobos-sbx-s-1") < removed.index("bobos-sbx-s-1-infra")
+
+
 async def test_shared_network_is_created_again_when_it_was_removed() -> None:
     """Finding 2: a missing network makes the infra start fail once; the manager recreates it and retries."""
     calls: List[List[str]] = []
@@ -466,6 +519,8 @@ async def test_shared_network_is_created_again_when_it_was_removed() -> None:
     class FakeEngine(Engine):
         async def run(self, *args: str, timeout: float = 60, check: bool = True) -> tuple[int, str, str]:
             calls.append(list(args))
+            if args[:2] == ("container", "inspect"):
+                return 1, "", "no such container"
             if args[:2] == ("network", "inspect"):
                 return (0 if state["exists"] else 1), "", ""
             if args[:2] == ("network", "create"):
