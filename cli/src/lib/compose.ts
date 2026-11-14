@@ -1,7 +1,6 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parse as parseYaml } from "yaml";
 import { detectEngine, run, type EngineName } from "./engine.js";
 
 /** The compose tool: `podman compose` (with its provider) or `docker compose`. */
@@ -48,15 +47,13 @@ export function composeArgs(stack: string, files: string[], sub: string[]): stri
   return ["compose", "-p", stack, "--env-file", ".env", ...files.flatMap((f) => ["-f", f]), ...sub];
 }
 
-/** The files of a stack folder that compose reads, in order. */
-export function composeFiles(dir: string, opts: { sandboxes: boolean; override: boolean }): string[] {
-  const files = ["compose.yaml"];
-  if (opts.sandboxes && existsSync(join(dir, "compose.sandboxes.yaml"))) files.push("compose.sandboxes.yaml");
-  if (opts.override) files.push(OVERRIDE_FILE);
-  return files;
+/**
+ * The files of a stack folder that compose reads, in order. They are named on the command line:
+ * podman-compose ignores COMPOSE_FILE in `.env`.
+ */
+export function composeFiles(dir: string): string[] {
+  return existsSync(join(dir, "compose.sandboxes.yaml")) ? ["compose.yaml", "compose.sandboxes.yaml"] : ["compose.yaml"];
 }
-
-export const OVERRIDE_FILE = "compose.override.yaml";
 
 /**
  * The deployment bundle that this CLI carries. `BOBOS_DEPLOY_DIR` wins (tests, development).
@@ -87,29 +84,6 @@ export function bundleFiles(bundle: string, sub = ""): string[] {
     else if (!/^\.env/.test(f) && f !== "README.md") out.push(rel);
   }
   return out;
-}
-
-/**
- * The named volumes of the bundle's compose file that a pre-0.2 stack has data in, mapped to
- * the old volume names: `pgdata` → `<stack>-pgdata`, `checkpoints` → `<stack>-checkpoints`.
- */
-export function legacyVolumeMap(bundle: string, stack: string): Record<string, string> {
-  const doc = parseYaml(readFileSync(join(bundle, "compose.yaml"), "utf8")) as { volumes?: Record<string, unknown> } | null;
-  const declared = Object.keys(doc?.volumes ?? {});
-  const out: Record<string, string> = {};
-  for (const v of ["pgdata", "checkpoints"]) if (declared.includes(v)) out[v] = `${stack}-${v}`;
-  return out;
-}
-
-/** The override file that points compose at the old volumes, so their data stays in use. */
-export function overrideYaml(volumes: Record<string, string>): string {
-  const lines = [
-    "# Written by the bobos CLI. This stack was made by `bobos up` before 0.2;",
-    "# its data stays in the old volumes. Do not remove this file while they hold data.",
-    "volumes:",
-  ];
-  for (const [k, name] of Object.entries(volumes)) lines.push(`  ${k}:`, "    external: true", `    name: ${name}`);
-  return lines.join("\n") + "\n";
 }
 
 /** One service of `compose ps --format json`, from Docker Compose or podman-compose. */

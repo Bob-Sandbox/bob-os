@@ -1,32 +1,105 @@
-# A small stand-in for deploy/compose.yaml (docs/DISTRIBUTION.md section 3), for the CLI tests.
+# Bob OS deployment bundle (docs/DISTRIBUTION.md section 3). See README.md.
+#
+#   podman compose up -d        (or: docker compose up -d)
+#
+# Settings come from .env next to this file (copy .env.example). The compose project name is
+# the stack name: COMPOSE_PROJECT_NAME in .env, default bobos. Resource names follow it:
+# containers <stack>-postgres and <stack>-server, volumes <stack>-pgdata and <stack>-checkpoints,
+# network <stack>; the server names its sandboxes <stack>-sbx-*.
+
+# The image references come from .env, where .env.example derives them from BOBOS_VERSION. They
+# have no default here: podman-compose cannot expand a variable inside another one's default.
+x-server-image: &server-image ${BOBOS_SERVER_IMAGE:?set BOBOS_SERVER_IMAGE in .env (see .env.example)}
+
+# Settings that the migrate service and the server share.
+x-database: &database
+  BOBOS_DB_HOST: postgres
+  POSTGRES_USER: bobos
+  POSTGRES_DB: bobos
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+  BOBOS_PROJECT: ${COMPOSE_PROJECT_NAME:-bobos}
+
 services:
   postgres:
     image: docker.io/library/postgres:17
+    container_name: ${COMPOSE_PROJECT_NAME:-bobos}-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_USER: bobos
       POSTGRES_DB: bobos
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    networks: [stack]
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "bobos", "-d", "bobos"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  # Runs once, then exits. Also the way to run bobos-admin while the server is down:
+  #   podman compose run --rm -T migrate bobos-admin <command>
   migrate:
-    image: ${BOBOS_SERVER_IMAGE:-ghcr.io/bob-sandbox/bobos-server:${BOBOS_VERSION:?}}
+    image: *server-image
     command: ["bobos-admin", "migrate"]
+    restart: "no"
+    environment:
+      <<: *database
+      BOBOS_VAULT_KEY: ${BOBOS_VAULT_KEY:-}
+      BOBOS_VAULT_KEY_FILE: ${BOBOS_VAULT_KEY_FILE:-}
+    networks: [stack]
     depends_on:
       postgres:
         condition: service_healthy
+
   server:
-    image: ${BOBOS_SERVER_IMAGE:-ghcr.io/bob-sandbox/bobos-server:${BOBOS_VERSION:?}}
+    image: *server-image
+    container_name: ${COMPOSE_PROJECT_NAME:-bobos}-server
+    restart: unless-stopped
+    environment:
+      <<: *database
+      BOBOS_API_TOKEN: ${BOBOS_API_TOKEN:-}
+      BOBOS_API_TOKEN_FILE: ${BOBOS_API_TOKEN_FILE:-}
+      BOBOS_VAULT_KEY: ${BOBOS_VAULT_KEY:-}
+      BOBOS_VAULT_KEY_FILE: ${BOBOS_VAULT_KEY_FILE:-}
+      BOBOS_SANDBOX_IMAGE: ${BOBOS_SANDBOX_IMAGE:?set BOBOS_SANDBOX_IMAGE in .env (see .env.example)}
+      BOBOS_SANDBOX_BACKEND: ${BOBOS_SANDBOX_BACKEND:-native}
+      BOBOS_FAKE_BOB: ${BOBOS_FAKE_BOB:-0}
+      BOBOS_ALLOW_VERSION_MISMATCH: ${BOBOS_ALLOW_VERSION_MISMATCH:-0}
+      # Empty: the server uses podman-remote or docker, whichever answers on the socket.
+      BOBOS_ENGINE: ${BOBOS_ENGINE:-}
+      # Inside the container the server always listens on 0.0.0.0:7700; BOBOS_BIND and
+      # BOBOS_PORT of .env choose the address on the host (ports below).
+      BOBOS_BIND: 0.0.0.0
+      BOBOS_PORT: "7700"
     ports:
       - "${BOBOS_BIND:-127.0.0.1}:${BOBOS_PORT:-7700}:7700"
     volumes:
-      - ${BOBOS_ENGINE_SOCKET:?}:/var/run/docker.sock
+      - ${BOBOS_ENGINE_SOCKET:?set BOBOS_ENGINE_SOCKET in .env}:/var/run/docker.sock
       - checkpoints:/var/lib/bobos/checkpoints
+    # The socket is a host file: SELinux would refuse it to a container with a normal label.
+    security_opt:
+      - label=disable
+    networks: [stack]
+    # Only migrate: it starts after Postgres is healthy. Naming postgres here as well makes a
+    # diamond that Podman 5.2 cannot start ("depends on container ... not found in input list").
     depends_on:
       migrate:
         condition: service_completed_successfully
-    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7700/v1/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
 volumes:
   pgdata:
+    name: ${COMPOSE_PROJECT_NAME:-bobos}-pgdata
   checkpoints:
+    name: ${COMPOSE_PROJECT_NAME:-bobos}-checkpoints
+
+networks:
+  stack:
+    name: ${COMPOSE_PROJECT_NAME:-bobos}

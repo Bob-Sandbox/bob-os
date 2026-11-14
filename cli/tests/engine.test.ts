@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { buildPlan, redactEnv } from "../src/commands/local.js";
-import { bundleFiles, composeArgs, composeProvider, legacyVolumeMap, overrideYaml, parseComposePs } from "../src/lib/compose.js";
+import { bundleFiles, composeArgs, composeFiles, composeProvider, parseComposePs } from "../src/lib/compose.js";
 import { environmentImages, stackNames } from "../src/lib/engine.js";
 
 const BUNDLE = resolve(import.meta.dirname, "fixtures", "deploy");
@@ -37,9 +37,9 @@ describe("compose", () => {
     expect(bundleFiles(BUNDLE)).toEqual(["compose.sandboxes.yaml", "compose.yaml"]);
   });
 
-  it("maps the bundle's volumes to the old volume names", () => {
-    expect(legacyVolumeMap(BUNDLE, "dev")).toEqual({ pgdata: "dev-pgdata", checkpoints: "dev-checkpoints" });
-    expect(overrideYaml({ pgdata: "dev-pgdata" })).toContain("volumes:\n  pgdata:\n    external: true\n    name: dev-pgdata\n");
+  it("names both compose files on the command line (podman-compose ignores COMPOSE_FILE)", () => {
+    expect(composeFiles(BUNDLE)).toEqual(["compose.yaml", "compose.sandboxes.yaml"]);
+    expect(composeFiles("/nonexistent")).toEqual(["compose.yaml"]);
   });
 
   it("reads compose ps from Docker Compose (array or lines) and podman-compose", () => {
@@ -63,19 +63,18 @@ describe("compose", () => {
 });
 
 describe("buildPlan", () => {
-  it("builds the sandbox (native or agno target) and the server from the repository root", () => {
-    expect(buildPlan("podman", "/src", "0.2.0", "native")).toEqual([
-      {
-        image: "bobos-sandbox:0.2.0",
-        argv: ["podman", "build", "-f", "/src/images/sandbox/Containerfile", "--target", "native", "--build-arg", "BOBOS_VERSION=0.2.0", "-t", "bobos-sandbox:0.2.0", "/src"],
-      },
-      {
-        image: "bobos-server:0.2.0",
-        argv: ["podman", "build", "-f", "/src/images/server/Containerfile", "--build-arg", "BOBOS_VERSION=0.2.0", "-t", "bobos-server:0.2.0", "/src"],
-      },
+  it("builds the sandbox and the server with the scripts of images/", () => {
+    expect(buildPlan("/src", "0.2.0", "native")).toEqual([
+      { image: "bobos-sandbox:0.2.0", argv: ["sh", "/src/images/sandbox/build.sh", "bobos-sandbox:0.2.0"], env: { BOBOS_SANDBOX_TARGET: "native" } },
+      { image: "bobos-server:0.2.0", argv: ["sh", "/src/images/server/build.sh", "bobos-server:0.2.0"], env: { BOBOS_AGNO_PATCHES: "0" } },
     ]);
-    expect(buildPlan("docker", "/src", "v", "agno")[0]!.argv).toContain("agno");
-    expect(buildPlan("docker", "/src", "v", "agno")[0]!.image).toBe("bobos-sandbox:v-agno");
+  });
+
+  it("builds the agno sandbox target and the patched server for the agno backend", () => {
+    expect(buildPlan("/src", "v", "agno")).toEqual([
+      { image: "bobos-sandbox:v-agno", argv: ["sh", "/src/images/sandbox/build.sh", "bobos-sandbox:v-agno"], env: { BOBOS_SANDBOX_TARGET: "agno" } },
+      { image: "bobos-server:v-agno", argv: ["sh", "/src/images/server/build.sh", "bobos-server:v-agno"], env: { BOBOS_AGNO_PATCHES: "1" } },
+    ]);
   });
 });
 

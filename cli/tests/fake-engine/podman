@@ -15,14 +15,16 @@ if [ "$1" = "compose" ]; then
   exit 0
 fi
 echo "$*" >> "$FAKE_ENGINE_LOG"
-legacy() { [ "${FAKE_LEGACY:-}" = "1" ]; }
+legacy() { [ -n "${FAKE_LEGACY:-}" ]; }
+# FAKE_LEGACY=compose: the same names, but made by compose (with compose labels).
+if [ "${FAKE_LEGACY:-}" = "compose" ]; then labels='{"com.docker.compose.project":"x"}'; else labels='{"bobos.project":"x"}'; fi
 case "$1 $2" in
   "version --format") echo '{"Client":{"Version":"5.6.2"}}' ;;
   "info --format") echo "/run/podman/podman.sock" ;;
   "container inspect")
     case "$3" in
       *-sbx-*) echo '[{"State":{"Running":true},"Config":{"Labels":{}}}]' ;;
-      *-server|*-postgres) if legacy; then echo '[{"State":{"Running":true},"Config":{"Labels":{"bobos.project":"x"}}}]'; else exit 1; fi ;;
+      *-server|*-postgres) if legacy; then echo "[{\"State\":{\"Running\":true},\"Config\":{\"Labels\":$labels}}]"; else exit 1; fi ;;
       *) exit 1 ;;
     esac ;;
   "volume inspect")
@@ -34,7 +36,7 @@ case "$1 $2" in
   "network inspect")
     case "$3" in
       *-sbx-*) exit 0 ;;
-      *) if legacy; then exit 0; else exit 1; fi ;;
+      *) if legacy; then echo "[{\"labels\":$labels}]"; else exit 1; fi ;;
     esac ;;
   "image inspect")
     case "$*" in

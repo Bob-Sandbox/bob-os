@@ -138,15 +138,17 @@ Options of `local up`:
 | `--port <port>` | The port on 127.0.0.1 (default: the stack's port, else 7700). |
 | `--version <v>` | The image version (default: the stack's version, else the CLI's version). |
 | `--dry-run` | Prints the plan, the files it would write and the commands it would run, and changes nothing. Secret values show as `<generated>` or `<kept>`. |
-| `--build` | Developer flag: builds the images from a source checkout (`BOBOS_SOURCE`, default the repository of this CLI) and tags them locally. Nothing is pulled. |
+| `--build` | Developer flag: builds the images from a source checkout (`BOBOS_SOURCE`, default the repository of this CLI) with `images/sandbox/build.sh` and `images/server/build.sh`, and tags them locally. Nothing is pulled. |
 | `--fake-bob` | Developer flag: sessions run the runtime's fake Bob, which costs no credits. |
-| `--backend native\|agno` | Developer flag: the sandbox backend (default `native`). |
+| `--backend native\|agno` | Developer flag: the sandbox backend (default `native`). `agno` needs `--build`, because only the native sandbox image is published. |
+
+The `.env` names both images: `BOBOS_SERVER_IMAGE` and `BOBOS_SANDBOX_IMAGE`. By default they are the published images of `BOBOS_VERSION`. A mirror that you put there stays.
 
 `BOBOS_ENGINE=podman|docker` picks the engine. By default `podman compose` is used if it works, else `docker compose`.
 
 ### A stack from before 0.2
 
-The old `bobos up` ran plain containers (`<stack>-server`, `<stack>-postgres`) on the volumes `<stack>-pgdata` and `<stack>-checkpoints`. The next `bobos local up` takes such a stack over. It removes the two old containers and starts the compose stack on the same volumes, with the same token, vault key and database password. The agents, sessions and secrets stay. The old volume names are kept in `compose.override.yaml` in the stack folder.
+The old `bobos up` ran plain containers (`<stack>-server`, `<stack>-postgres`) on the volumes `<stack>-pgdata` and `<stack>-checkpoints`. The next `bobos local up` takes such a stack over. The bundle uses the same container, network and volume names. So `local up` removes the two old containers and the old network, and starts the compose stack on the same volumes, with the same token, vault key and database password. The agents, sessions and secrets stay.
 
 ## Output and errors
 

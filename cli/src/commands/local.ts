@@ -24,9 +24,6 @@ import {
   composeFiles,
   detectCompose,
   findBundle,
-  legacyVolumeMap,
-  OVERRIDE_FILE,
-  overrideYaml,
   parseComposePs,
   type ComposeTool,
 } from "../lib/compose.js";
@@ -123,10 +120,20 @@ export function redactEnv(values: Record<string, string>, generated: string[]): 
   return formatEnv(shown);
 }
 
-/** An image of a local build (no registry): it is removed from `.env` when the stack pulls again. */
+/** An image of a local build (no registry): it is replaced in `.env` when the stack pulls again. */
 function isLocalImage(ref: string | undefined): boolean {
   return Boolean(ref && (ref.startsWith("localhost/") || !ref.split(":")[0]!.includes("/")));
 }
+
+/**
+ * The published images, as `deploy/.env.example` writes them. Compose expands `${BOBOS_VERSION}`
+ * from the same `.env`. The bundle needs both variables: podman-compose cannot expand a
+ * variable inside the default of another one.
+ */
+export const PUBLISHED_IMAGES: Record<string, string> = {
+  BOBOS_SERVER_IMAGE: "ghcr.io/bob-sandbox/bobos-server:${BOBOS_VERSION}",
+  BOBOS_SANDBOX_IMAGE: "ghcr.io/bob-sandbox/bobos-sandbox:${BOBOS_VERSION}",
+};
 
 function readStackFile(dir: string): { engine?: string; legacy?: { engine?: string } } {
   const read = (f: string) => {
@@ -145,37 +152,47 @@ function composeOf(dir: string): ComposeTool {
   return detectCompose(s.engine ?? s.legacy?.engine ?? undefined);
 }
 
-function containerInfo(engine: string, name: string): { exists: boolean; compose: boolean } {
-  const r = run(engine, commands.containerInspect(name));
+/** Whether a container or network exists, and whether compose made it (by its labels). */
+function inspect(engine: string, args: string[]): { exists: boolean; compose: boolean } {
+  const r = run(engine, args);
   if (r.code !== 0) return { exists: false, compose: false };
   try {
-    const labels = JSON.parse(r.stdout)[0]?.Config?.Labels ?? {};
-    return { exists: true, compose: Boolean(labels["com.docker.compose.project"] || labels["io.podman.compose.project"]) };
+    const d = JSON.parse(r.stdout)[0] ?? {};
+    // Containers: Config.Labels. Docker networks: Labels. Podman networks: labels.
+    const labels = d.Config?.Labels ?? d.Labels ?? d.labels ?? {};
+    return { exists: true, compose: Object.keys(labels).some((k) => k.startsWith("com.docker.compose.") || k.startsWith("io.podman.compose.")) };
   } catch {
     return { exists: true, compose: false };
   }
 }
 
-/** What `local up` finds of a stack that `bobos up` made before 0.2. */
-export interface Takeover {
-  containers: string[];
-  volumes: Record<string, string>;
-  network?: string;
+function containerInfo(engine: string, name: string): { exists: boolean; compose: boolean } {
+  return inspect(engine, commands.containerInspect(name));
 }
 
-function findLegacy(engine: string, stack: string, bundle: string): Takeover | undefined {
+/**
+ * What `local up` finds of a stack that `bobos up` made before 0.2: plain containers and a
+ * network with the names that the bundle uses too. They must go before compose can start.
+ * The volumes (`<stack>-pgdata`, `<stack>-checkpoints`) also have the bundle's names, so
+ * compose uses them as they are.
+ */
+export interface Takeover {
+  containers: string[];
+  network?: string;
+  volumes: string[];
+}
+
+function findLegacy(engine: string, stack: string): Takeover | undefined {
   const n = stackNames(stack);
   const containers = [n.server, n.postgres].filter((c) => {
     const i = containerInfo(engine, c);
     return i.exists && !i.compose;
   });
-  const volumes: Record<string, string> = {};
-  for (const [k, name] of Object.entries(legacyVolumeMap(bundle, stack))) {
-    if (run(engine, commands.volumeExists(name)).code === 0) volumes[k] = name;
-  }
-  if (containers.length === 0 && Object.keys(volumes).length === 0) return undefined;
-  const network = run(engine, commands.networkExists(n.network)).code === 0 ? n.network : undefined;
-  return { containers, volumes, ...(network ? { network } : {}) };
+  const net = inspect(engine, commands.networkExists(n.network));
+  const network = net.exists && !net.compose ? n.network : undefined;
+  if (containers.length === 0 && !network) return undefined;
+  const volumes = [n.pgVolume, n.checkpointVolume].filter((v) => run(engine, commands.volumeExists(v)).code === 0);
+  return { containers, ...(network ? { network } : {}), volumes };
 }
 
 export async function waitForHealth(url: string, timeoutMs: number, progress = true): Promise<Health | undefined> {
@@ -198,24 +215,21 @@ export async function waitForHealth(url: string, timeoutMs: number, progress = t
   return undefined;
 }
 
-/** The images of a `--build` from source, as `images/` builds them: from the repository root. */
+/**
+ * The images of a `--build` from source, with the scripts of `images/` (see images/README.md).
+ * The agno backend needs the agno sandbox target and the server with the Agno patches.
+ */
 export function buildPlan(
-  engine: string,
   root: string,
   version: string,
   backend: "native" | "agno",
-): { argv: string[]; image: string }[] {
-  const sandbox = backend === "agno" ? `${sandboxImage(version)}-agno` : sandboxImage(version);
-  const arg = ["--build-arg", `BOBOS_VERSION=${version}`];
+): { argv: string[]; image: string; env: Record<string, string> }[] {
+  const agno = backend === "agno";
+  const sandbox = agno ? `${sandboxImage(version)}-agno` : sandboxImage(version);
+  const server = serverImage(version, backend);
   return [
-    {
-      image: sandbox,
-      argv: [engine, "build", "-f", join(root, "images", "sandbox", "Containerfile"), "--target", backend, ...arg, "-t", sandbox, root],
-    },
-    {
-      image: serverImage(version),
-      argv: [engine, "build", "-f", join(root, "images", "server", "Containerfile"), ...arg, "-t", serverImage(version), root],
-    },
+    { image: sandbox, argv: ["sh", join(root, "images", "sandbox", "build.sh"), sandbox], env: { BOBOS_SANDBOX_TARGET: agno ? "agno" : "native" } },
+    { image: server, argv: ["sh", join(root, "images", "server", "build.sh"), server], env: { BOBOS_AGNO_PATCHES: agno ? "1" : "0" } },
   ];
 }
 
@@ -257,12 +271,13 @@ async function up(cmd: Command, opts: UpOptions, mode: "up" | "upgrade" = "up") 
     printWarning(`Stack "${stack}" runs version ${existing.BOBOS_VERSION}; this CLI is ${cliVersion()}. \`bobos local upgrade\` moves it.`);
   }
 
-  // A stack of the old `bobos up`: its secrets must be here, or its data cannot be read.
-  const takeover = findLegacy(tool.bin, stack, bundle);
+  // Existing data needs the secrets it was made with; an old stack's are in its migrated .env.
+  const takeover = findLegacy(tool.bin, stack);
   const hadSecrets = Boolean(existing.POSTGRES_PASSWORD && existing.BOBOS_VAULT_KEY);
-  if (takeover && Object.keys(takeover.volumes).length > 0 && !hadSecrets) {
+  const pgdata = stackNames(stack).pgVolume;
+  if (!hadSecrets && run(tool.bin, commands.volumeExists(pgdata)).code === 0) {
     throw new Error(
-      `Found the data of an old Bob OS stack "${stack}" (${Object.values(takeover.volumes).join(", ")}), but not its database password and vault key. ` +
+      `Found the data of a Bob OS stack "${stack}" (${pgdata}), but not its database password and vault key. ` +
         `They were in the old ~/.bobos/config${stack === DEFAULT_STACK ? "" : `.${stack}`}.json. Restore that file and run this again.`,
     );
   }
@@ -290,33 +305,37 @@ async function up(cmd: Command, opts: UpOptions, mode: "up" | "upgrade" = "up") 
   set("BOBOS_FAKE_BOB", opts.fakeBob ? "1" : undefined);
 
   // 2. Images built from source, or pulled for the version.
-  let built: { argv: string[]; image: string }[] = [];
   if (opts.build) {
     const root = findSourceRoot();
-    built = buildPlan(tool.bin, root, version, backend);
+    const built = buildPlan(root, version, backend);
     // Podman names a local build `localhost/<name>`; the server must use that name.
     const ref = (image: string) => run(tool.bin, commands.imageRef(image)).stdout.trim() || image;
     set("BOBOS_SANDBOX_IMAGE", built[0]!.image);
     set("BOBOS_SERVER_IMAGE", built[1]!.image);
-    for (const b of built) await steps.visible(b.argv, `Building ${b.image}`, { cwd: root });
+    for (const b of built) {
+      await steps.visible(b.argv, `Building ${b.image}`, { cwd: root, env: { ...process.env, ...b.env, BOBOS_ENGINE: tool.engine } });
+    }
     if (!steps.dry) {
       set("BOBOS_SANDBOX_IMAGE", ref(built[0]!.image));
       set("BOBOS_SERVER_IMAGE", ref(built[1]!.image));
     }
   } else {
-    if (isLocalImage(values.BOBOS_SERVER_IMAGE)) set("BOBOS_SERVER_IMAGE", undefined);
-    if (isLocalImage(values.BOBOS_SANDBOX_IMAGE)) set("BOBOS_SANDBOX_IMAGE", undefined);
+    if (backend === "agno" && (!values.BOBOS_SANDBOX_IMAGE || isLocalImage(values.BOBOS_SANDBOX_IMAGE))) {
+      throw new Error("The agno backend has no published sandbox image. Use `--backend agno --build` from a source checkout.");
+    }
+    // A mirror that the operator set stays; a local build or nothing becomes the published image.
+    for (const [k, v] of Object.entries(PUBLISHED_IMAGES)) {
+      if (!values[k] || isLocalImage(values[k])) set(k, v);
+    }
   }
 
-  // 3. The stack folder: the bundle of this CLI, the .env, and the override for old volumes.
+  // 3. The stack folder: the bundle of this CLI and the .env.
   for (const f of bundleFiles(bundle)) steps.copy(join(bundle, f), join(dir, f));
   steps.write(envPath, formatEnv(values), { display: redactEnv(values, generated), mode: 0o600 });
-  const override = takeover && Object.keys(takeover.volumes).length > 0;
-  if (override) steps.write(join(dir, OVERRIDE_FILE), overrideYaml(takeover.volumes));
-  else if (existsSync(join(dir, OVERRIDE_FILE)) && !steps.dry) rmSync(join(dir, OVERRIDE_FILE));
   steps.write(join(dir, STACK_FILE), JSON.stringify({ engine: tool.engine }, null, 2) + "\n");
 
-  // 4. Take the old stack over: its two containers go; its volumes stay and are used.
+  // 4. Take the old stack over: its containers and network go, because compose uses the same
+  //    names. Its volumes stay, and compose uses them.
   if (takeover) {
     for (const c of takeover.containers) {
       if (!steps.dry) step(`Stopping the old container ${c}`);
@@ -324,11 +343,11 @@ async function up(cmd: Command, opts: UpOptions, mode: "up" | "upgrade" = "up") 
       steps.run([tool.bin, ...commands.remove(c)], `Removing ${c}`);
     }
     if (takeover.network) steps.run([tool.bin, ...commands.networkRemove(takeover.network)], "Removing the old network", { okToFail: true });
-    if (override && !steps.dry) step(`Using the old volumes ${Object.values(takeover.volumes).join(", ")}`);
+    if (takeover.volumes.length > 0 && !steps.dry) step(`Keeping the old volumes ${takeover.volumes.join(", ")}`);
   }
 
   // 5. Compose: pull, then up. The migrate service runs before the server starts.
-  const files = composeFiles(steps.dry ? bundle : dir, { sandboxes: !opts.build, override: Boolean(override) });
+  const files = composeFiles(steps.dry ? bundle : dir);
   const compose = (sub: string[]) => [tool.bin, ...composeArgs(stack, files, sub)];
   if (!opts.build) {
     if (!steps.dry) step(`Pulling the images of version ${version}`);
@@ -391,7 +410,7 @@ function printPlan(plan: { stack: string; dir: string; takeover: Takeover | null
   print(chalk.bold(`Plan for local stack "${plan.stack}" (nothing is changed):`));
   if (plan.takeover) {
     print("");
-    print(`Takes over the old stack: removes ${plan.takeover.containers.join(", ") || "no containers"}; keeps the volumes ${Object.values(plan.takeover.volumes).join(", ") || "(none)"}.`);
+    print(`Takes over the old stack: removes ${[...plan.takeover.containers, ...(plan.takeover.network ? [`network ${plan.takeover.network}`] : [])].join(", ")}; keeps the volumes ${plan.takeover.volumes.join(", ") || "(none)"}.`);
   }
   print("");
   print("Files:");
@@ -426,7 +445,7 @@ async function down(cmd: Command, opts: { volumes?: boolean; yes?: boolean }) {
 
   const hasCompose = existsSync(join(dir, "compose.yaml"));
   if (hasCompose) {
-    const files = composeFiles(dir, { sandboxes: true, override: existsSync(join(dir, OVERRIDE_FILE)) });
+    const files = composeFiles(dir);
     step(`Stopping the stack "${stack}"`);
     const r = run(engine, composeArgs(stack, files, ["down", ...(opts.volumes ? ["--volumes"] : [])]), { cwd: dir });
     if (r.code !== 0) throw new Error(`Stopping the stack failed: ${(r.stderr.trim() || r.stdout.trim()).slice(-2000)}`);
@@ -448,7 +467,7 @@ async function down(cmd: Command, opts: { volumes?: boolean; yes?: boolean }) {
     }
   }
   if (opts.volumes) {
-    // The old volumes of a taken-over stack are external: compose does not remove them.
+    // Compose may leave volumes that it did not create (those of a taken-over stack).
     for (const v of [names.pgVolume, names.checkpointVolume, ...ofStack(commands.listSandboxVolumes(names))]) {
       if (run(engine, commands.volumeExists(v)).code === 0) {
         step(`Removing volume ${v}`);
@@ -461,8 +480,6 @@ async function down(cmd: Command, opts: { volumes?: boolean; yes?: boolean }) {
       if (r.code === 0) step(`Removed environment image ${image}`);
       else printWarning(`Could not remove image ${image}: ${r.stderr.trim()}`);
     }
-    // The old volumes are gone, so compose must not look for them again.
-    rmSync(join(dir, OVERRIDE_FILE), { force: true });
     rmSync(join(dir, LEGACY_MARKER), { force: true });
   }
   reportMutation(
@@ -489,7 +506,7 @@ async function status(cmd: Command) {
   }
   let services: ReturnType<typeof parseComposePs> = [];
   if (tool && existsSync(join(dir, "compose.yaml"))) {
-    const files = composeFiles(dir, { sandboxes: true, override: existsSync(join(dir, OVERRIDE_FILE)) });
+    const files = composeFiles(dir);
     const r = run(tool.bin, composeArgs(stack, files, ["ps", "--all", "--format", "json"]), { cwd: dir });
     if (r.code === 0) services = parseComposePs(r.stdout);
   }
@@ -534,7 +551,7 @@ async function logs(cmd: Command, service: string | undefined, opts: { follow?: 
   const dir = stackDir(stack);
   if (!existsSync(join(dir, "compose.yaml"))) throw new Error(`There is no local stack "${stack}". Run \`bobos local up\` first.`);
   const tool = composeOf(dir);
-  const files = composeFiles(dir, { sandboxes: true, override: existsSync(join(dir, OVERRIDE_FILE)) });
+  const files = composeFiles(dir);
   const sub = ["logs", ...(opts.follow ? ["-f"] : []), ...(opts.tail ? ["--tail", opts.tail] : []), ...(service ? [service] : [])];
   const code = await new Promise<number>((res) => {
     const child = spawn(tool.bin, composeArgs(stack, files, sub), { cwd: dir, stdio: "inherit" });

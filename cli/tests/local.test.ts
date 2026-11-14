@@ -83,6 +83,8 @@ describe("bobos local up --dry-run", () => {
       BOBOS_BIND: "127.0.0.1",
       BOBOS_PORT: "7790",
       BOBOS_SANDBOX_BACKEND: "native",
+      BOBOS_SERVER_IMAGE: "ghcr.io/bob-sandbox/bobos-server:${BOBOS_VERSION}",
+      BOBOS_SANDBOX_IMAGE: "ghcr.io/bob-sandbox/bobos-sandbox:${BOBOS_VERSION}",
     });
     expect(plan.server).toEqual({ name: `local-${STACK}`, url: "http://127.0.0.1:7790", current: true });
     expect(existsSync(dir)).toBe(false);
@@ -98,19 +100,26 @@ describe("bobos local up --dry-run", () => {
     expect(r.stdout).toContain(`podman ${compose("up", "-d")}`);
   });
 
-  it("with --build builds from the repository root and does not pull", async () => {
+  it("with --build builds with the scripts of images/ and does not pull", async () => {
     const { cli } = setup();
     const r = await cli(["local", "up", "--stack", STACK, "--build", "--version", "t1", "--dry-run"]);
     expect(r.code).toBe(0);
     const plan = JSON.parse(r.stdout);
     const root = resolve(import.meta.dirname, "..", "..");
     expect(plan.commands.map((c: any) => c.argv.join(" "))).toEqual([
-      `podman build -f ${root}/images/sandbox/Containerfile --target native --build-arg BOBOS_VERSION=t1 -t bobos-sandbox:t1 ${root}`,
-      `podman build -f ${root}/images/server/Containerfile --build-arg BOBOS_VERSION=t1 -t bobos-server:t1 ${root}`,
-      `podman compose -p ${STACK} --env-file .env -f compose.yaml up -d`,
+      `sh ${root}/images/sandbox/build.sh bobos-sandbox:t1`,
+      `sh ${root}/images/server/build.sh bobos-server:t1`,
+      `podman ${compose("up", "-d")}`,
     ]);
     const e = parseEnv(plan.files.find((f: any) => f.path.endsWith(".env")).content);
     expect(e).toMatchObject({ BOBOS_SANDBOX_IMAGE: "bobos-sandbox:t1", BOBOS_SERVER_IMAGE: "bobos-server:t1" });
+  });
+
+  it("--backend agno needs --build: its sandbox image is not published", async () => {
+    const { cli } = setup();
+    const r = await cli(["local", "up", "--stack", STACK, "--backend", "agno", "--dry-run"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/--backend agno --build/);
   });
 
   it("uses docker compose and Docker's socket with BOBOS_ENGINE=docker", async () => {
@@ -191,23 +200,20 @@ describe("takeover of a stack from the old `bobos up`", () => {
     const plan = JSON.parse(r.stdout);
     expect(plan.takeover).toEqual({
       containers: [`${STACK}-server`, `${STACK}-postgres`],
-      volumes: { pgdata: `${STACK}-pgdata`, checkpoints: `${STACK}-checkpoints` },
       network: STACK,
+      volumes: [`${STACK}-pgdata`, `${STACK}-checkpoints`],
     });
-    const files = ["compose.yaml", "compose.sandboxes.yaml", "compose.override.yaml"];
-    const c = (sub: string) => ["podman", "compose", "-p", STACK, "--env-file", ".env", ...files.flatMap((f) => ["-f", f]), ...sub.split(" ")];
+    // The bundle uses the old names for the volumes, so compose uses them as they are.
     expect(plan.commands).toEqual([
       { argv: ["podman", "stop", "-t", "30", `${STACK}-server`] },
       { argv: ["podman", "rm", "-f", `${STACK}-server`] },
       { argv: ["podman", "stop", "-t", "30", `${STACK}-postgres`] },
       { argv: ["podman", "rm", "-f", `${STACK}-postgres`] },
       { argv: ["podman", "network", "rm", "-f", STACK] },
-      { argv: c("pull"), cwd: dir },
-      { argv: c("up -d"), cwd: dir },
+      { argv: ["podman", ...compose("pull").split(" ")], cwd: dir },
+      { argv: ["podman", ...compose("up", "-d").split(" ")], cwd: dir },
     ]);
-    const override = plan.files.find((f: any) => f.path.endsWith("compose.override.yaml")).content;
-    expect(override).toContain(`  pgdata:\n    external: true\n    name: ${STACK}-pgdata`);
-    expect(override).toContain(`  checkpoints:\n    external: true\n    name: ${STACK}-checkpoints`);
+    expect(plan.files.some((f: any) => f.path.endsWith("override.yaml"))).toBe(false);
     // The secrets come from the old config: kept, not generated.
     const e = parseEnv(plan.files.find((f: any) => f.path.endsWith(".env")).content);
     expect(e).toMatchObject({ BOBOS_API_TOKEN: "<kept>", BOBOS_VAULT_KEY: "<kept>", POSTGRES_PASSWORD: "<kept>", BOBOS_PORT: "7799" });
@@ -221,7 +227,6 @@ describe("takeover of a stack from the old `bobos up`", () => {
     expect(JSON.parse(r.stdout)).toMatchObject({ takeover: true, server: `local-${STACK}` });
     const e = parseEnv(readFileSync(join(dir, ".env"), "utf8"));
     expect(e).toMatchObject({ BOBOS_API_TOKEN: "bobos_oldtoken", BOBOS_VAULT_KEY: "b2xkLWtleS1vZi10aGUtb2xkLXN0YWNrLTAxMjM0NTY3OA==", POSTGRES_PASSWORD: "oldpw" });
-    expect(readFileSync(join(dir, "compose.override.yaml"), "utf8")).toContain(`name: ${STACK}-pgdata`);
     const c = calls();
     expect(c.indexOf(`rm -f ${STACK}-postgres`)).toBeLessThan(c.findIndex((x) => x.endsWith(" up -d")));
     expect(c.some((x) => x.startsWith("volume rm") || x.startsWith("volume create"))).toBe(false);
@@ -236,6 +241,17 @@ describe("takeover of a stack from the old `bobos up`", () => {
     expect(r.code).toBe(1);
     expect(r.stderr).toMatch(/database password and vault key/);
     expect(calls().some((x) => x.startsWith("rm") || x.endsWith(" up -d"))).toBe(false);
+  });
+
+  it("does not take over a stack that compose made, though it has the same names", async () => {
+    const { cli, port } = setup();
+    const first = await cli(["local", "up", "--stack", STACK, "--port", port]);
+    expect(first.code).toBe(0);
+    const again = await cli(["local", "up", "--stack", STACK, "--dry-run"], { FAKE_LEGACY: "compose" });
+    expect(again.code).toBe(0);
+    const plan = JSON.parse(again.stdout);
+    expect(plan.takeover).toBeNull();
+    expect(plan.commands.some((x: any) => x.argv.includes("rm") || x.argv.includes("stop"))).toBe(false);
   });
 });
 
@@ -261,13 +277,13 @@ describe("bobos local down, status, path, upgrade", () => {
     const r = await cli(["local", "down", "--stack", STACK, "--volumes", "--yes"]);
     expect(r.code).toBe(0);
     const c = calls();
-    expect(c).toContain(`compose -p ${STACK} --env-file .env -f compose.yaml -f compose.sandboxes.yaml -f compose.override.yaml down --volumes`);
+    expect(c).toContain(compose("down", "--volumes"));
     for (const v of [`${STACK}-pgdata`, `${STACK}-checkpoints`, `${STACK}-sbx-sesn_1-work`, `${STACK}-sbx-sesn_1-home`]) {
       expect(c).toContain(`volume rm ${v}`);
     }
     expect(c).toContain(`rmi localhost/${STACK}-env-python-dev:2735af45c43d`);
     expect(c.join("\n")).not.toMatch(/bobos-env-other|bobos-sandbox:0.1.0|bobos-sbx-sesn_2/);
-    expect(existsSync(join(dir, "compose.override.yaml"))).toBe(false);
+    expect(existsSync(join(dir, "legacy.json"))).toBe(false);
   });
 
   it("down --volumes refuses without --yes when it cannot ask", async () => {
