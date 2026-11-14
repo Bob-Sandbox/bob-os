@@ -28,7 +28,7 @@ bobos sessions result <session-id> --patch   # the answer, the usage, and the ch
 bobos down                                   # stop Bob OS; the data is kept
 ```
 
-`bobos up` builds the images `bobos-sandbox` and `bobos-server` from this repository the first time. Later runs reuse them. Use `--rebuild` to build them again, or `--no-build` to never build.
+`bobos up` builds three images from this repository the first time, in this order: `bobos-sandbox` (Bob Shell and the runtime), `bobos-sandbox-native` (the sandbox runner, on top of `bobos-sandbox`) and `bobos-server`. Later runs reuse them. Use `--rebuild` to build them again, or `--no-build` to never build.
 
 ## Commands
 
@@ -99,7 +99,13 @@ Without a terminal, `connect` prints plain lines. It sends each line of stdin as
 
 ## Developer flags
 
-`bobos up --fake-bob` starts the server with `BOBOS_FAKE_BOB=1`. Sessions then run the runtime's fake Bob, which costs no credits.
+| Flag of `bobos up` | Effect |
+|---|---|
+| `--fake-bob` | Starts the server with `BOBOS_FAKE_BOB=1`. Sessions run the runtime's fake Bob, which costs no credits. |
+| `--backend native\|agno` | The sandbox backend of the server (default `native`). `agno` uses Agno's sandbox and the `bobos-sandbox` image. |
+| `--tag <version>` | The version tag of all three images (default `BOBOS_IMAGE_TAG`, else the CLI version). Use a throwaway tag to test an image build without replacing the shared images. |
+
+The images are tagged with the CLI version. A test checks that `server/`, `runtime/` and `sandbox/` have the same version in their `pyproject.toml`.
 
 ## Develop
 
