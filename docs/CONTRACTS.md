@@ -113,6 +113,16 @@ When a turn ends, the runtime commits Bob's changes on the session branch (autho
 
 `stop_reason` is Bob's (`end_turn`, `cancelled`, `max_tokens`, `refusal`) or `max_turns` / `max_cost`.
 
+Notes from the implementation (accepted by the orchestrator):
+
+- Read the output with `bobos_agent.run_result(run)`. On the Agno-sandbox backend, Agno keeps the caller's metadata at the top level, so the output is not at `run.metadata["bobos"]`.
+- `changed_files` and `patch` are cumulative from the session's base commit, not for one turn.
+- The output may also carry `warnings`, and a push turn carries `pushed: true`.
+- The branch is `bobos/` plus the first 8 letters or digits of the session id after any `xxx_` prefix.
+- Repository URLs may use `https`, `http` or `git`. A URL that contains credentials is refused.
+- A stored `bob_plan` event carries its data in `metadata = {"name": "bob_plan", "entries": [...]}`. A live event has `.name` and `.entries`.
+- Fake Bob keywords in the input: `APPROVAL` asks for approval first, `SLOW` runs about 30 seconds, `FAIL` fails the turn.
+
 The runtime streams Agno run events as the proof does: content chunks, tool call started and completed. It also emits Bob's plan as an Agno `CustomEvent` named `bob_plan` with `entries: [{content, status}]`.
 
 ---
