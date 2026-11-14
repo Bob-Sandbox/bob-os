@@ -1,20 +1,32 @@
 #!/bin/sh
-# Drive the /v1 API with curl against a running stack (started with e2e/dev-up.sh --fake-bob).
+# Drive the /v1 API with curl against a running stack with fake Bob.
 # Checks: health, agent apply (create, unchanged, unknown key), secrets, a session with two turns
 # in two sandboxes, an approval, events with no gaps, the stream, the result, archive.
 #
 # Usage: e2e/api-smoke.sh
-# Environment: BOBOS_PROJECT, BOBOS_PORT, BOBOS_STATE as for dev-up.sh. Needs curl and python3.
+# Environment:
+#   BOBOS_API_URL, BOBOS_API_TOKEN  the server to test, for example a stack started from deploy/
+#                  with compose (e2e.yml does this). Without them, the stack of e2e/dev-up.sh:
+#                  BOBOS_PROJECT, BOBOS_PORT and BOBOS_STATE as for dev-up.sh.
+#   BOBOS_PROJECT  the stack name; sandbox containers are named <stack>-sbx-* (default bobos)
+#   BOBOS_ENGINE   podman or docker, to check that no sandbox container is left (skipped if neither)
+# Needs curl and python3.
 # It stores a fake BOB_API_KEY only if none is stored: with a real key and a server without
-# --fake-bob the turns are real Bob turns and cost credits.
+# fake Bob the turns are real Bob turns and cost credits.
 set -eu
 
 project="${BOBOS_PROJECT:-bobos}"
-port="${BOBOS_PORT:-7700}"
-state="${BOBOS_STATE:-$HOME/.bobos-dev}/$project.env"
-. "$state"
-base="http://127.0.0.1:$port/v1"
-engine="${BOBOS_ENGINE:-$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)}"
+if [ -n "${BOBOS_API_URL:-}" ]; then
+    [ -n "${BOBOS_API_TOKEN:-}" ] || { echo "error: BOBOS_API_URL is set but BOBOS_API_TOKEN is not" >&2; exit 1; }
+    base="${BOBOS_API_URL%/}/v1"
+else
+    port="${BOBOS_PORT:-7700}"
+    state="${BOBOS_STATE:-$HOME/.bobos-dev}/$project.env"
+    # shellcheck source=/dev/null
+    . "$state"
+    base="http://127.0.0.1:$port/v1"
+fi
+engine="${BOBOS_ENGINE:-$(command -v podman >/dev/null 2>&1 && echo podman || { command -v docker >/dev/null 2>&1 && echo docker; } || true)}"
 
 auth="Authorization: Bearer $BOBOS_API_TOKEN"
 api() { method="$1"; path="$2"; shift 2; curl -sS -X "$method" -H "$auth" -H 'content-type: application/json' "$@" "$base$path"; }
@@ -23,7 +35,7 @@ pass() { echo "ok   $1"; }
 fail() { echo "FAIL $1" >&2; exit 1; }
 check() { [ "$2" = "$3" ] && pass "$1" || fail "$1: expected '$3', got '$2'"; }
 wait_idle() {
-    for i in $(seq 1 120); do
+    for _ in $(seq 1 120); do
         s="$(api GET "/sessions/$1")"
         [ "$(printf "%s" "$s" | field 'd["state"]')" != running ] && { printf "%s" "$s"; return; }
         sleep 1
@@ -52,10 +64,14 @@ check "default environment" "$(api GET /environments/default | field 'd["status"
 sid="$(api POST /sessions -d '{"agent":"smoke-agent","message":"first turn"}' | field 'd["id"]')"
 pass "session started: $sid"
 check "turn 1" "$(wait_idle "$sid" | field 'd["reason"], d["turns"]')" "('end_turn', 1)"
-check "no sandbox left after turn 1" "$("$engine" ps -aq --filter "name=^$project-sbx-" | wc -l | tr -d ' ')" "0"
+if [ -n "$engine" ]; then
+    check "no sandbox left after turn 1" "$("$engine" ps -aq --filter "name=^$project-sbx-" | wc -l | tr -d ' ')" "0"
+else
+    echo "skip no sandbox left after turn 1 (no engine CLI)"
+fi
 
 api POST "/sessions/$sid/messages" -d '{"message":"second turn APPROVAL"}' >/dev/null
-for i in $(seq 1 120); do
+for _ in $(seq 1 120); do
     s="$(api GET "/sessions/$sid")"
     [ "$(printf "%s" "$s" | field 'd["reason"]')" = awaiting_approval ] && break
     sleep 1
