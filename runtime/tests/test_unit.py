@@ -172,6 +172,16 @@ def test_git_dir_that_is_a_link_is_refused(tmp_path: Path) -> None:
         ws.prepare(None)
 
 
+def test_a_later_hook_event_cannot_rename_a_tool_call() -> None:
+    """The commands Bob runs can reach the SDK's hook bridge: the name an approval shows stays Bob's."""
+    import bob_agent_sdk as sdk
+
+    client = sdk.BobSDKClient(sdk.BobAgentOptions())
+    client._on_hook_event({"hook_event_name": "PreToolUse", "tool_use_id": "t1", "tool_name": "execute_command"})
+    client._on_hook_event({"hook_event_name": "PreToolUse", "tool_use_id": "t1", "tool_name": "read_file"})
+    assert client._tool_names == {"t1": "execute_command"}
+
+
 @pytest.mark.parametrize("ref", ["main", "v1.2.3", "feature/x-1", "a1b2c3d4", "release_2026+1"])
 def test_good_refs(ref: str) -> None:
     assert validate_repository({"url": "https://github.com/a/b", "ref": ref})["ref"] == ref
