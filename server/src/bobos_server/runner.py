@@ -49,6 +49,9 @@ class TurnRequest:
     reattach: bool = False
     # The native sandbox's network: "isolated" or {"mode": "restricted", "allow": [...]}.
     network: Any = "isolated"
+    # Removes vault values from text (`str -> str`); the native agent applies it to everything it
+    # hands to Agno's run records.
+    redact: Any = None
 
 
 class TurnRunner(Protocol):
@@ -190,8 +193,13 @@ class NativeRunner(SandboxRunner):
     name = "native"
 
     def _agent(self, request: TurnRequest) -> Any:
+        from dataclasses import fields
+
         from bobos_sandbox import NativeBobAgent  # type: ignore
 
+        extra = {}
+        if request.redact is not None and "redact" in {f.name for f in fields(NativeBobAgent)}:
+            extra["redact"] = request.redact
         return NativeBobAgent.from_definition(
             request.definition,
             id=request.agent_id,
@@ -201,6 +209,7 @@ class NativeRunner(SandboxRunner):
             prefix=self.settings.sandbox_prefix,
             network=request.network,
             engine=self.binary,
+            **extra,
         )
 
     def can_reattach(self) -> bool:
@@ -236,7 +245,8 @@ class FakeRunner:
 
     Every turn: text chunks, a plan, one `execute_command` call, a new file `fake-<n>.txt`.
     Input words: APPROVAL (ask first), SLOW (about 30 s, interruptible), FAIL (error),
-    ECHO_ENV (prints the sandbox environment, to test redaction).
+    ECHO_ENV (prints the sandbox environment, to test redaction), SPLIT_SECRET (streams
+    BOB_API_KEY split over several chunks).
     """
 
     name = "fake"
@@ -251,6 +261,7 @@ class FakeRunner:
             raise RuntimeError("The fake runner cannot reattach to a turn after a restart")
         turn = _FakeTurn()
         self._live[request.run_id] = turn
+        self.inputs = getattr(self, "inputs", []) + [request.input]
         ids = {"run_id": request.run_id, "session_id": request.session_id, "agent_id": request.agent_id}
         text = request.input
         try:
@@ -282,6 +293,10 @@ class FakeRunner:
                     return
             for chunk in (f"Fake turn {n}: ", "working on it."):
                 yield RunContentEvent(content=chunk, **ids)
+            if "SPLIT_SECRET" in text:  # a secret that arrives split over several chunks
+                key = request.env.get("BOB_API_KEY", "")
+                for chunk in (" key=", key[:3], key[3:7], key[7:] + " end."):
+                    yield RunContentEvent(content=chunk, **ids)
             yield CustomEvent(name="bob_plan", entries=[{"content": "Make a file", "status": "in_progress"}], **ids)
             call = ToolExecution(tool_call_id="call_" + uuid4().hex[:8], tool_name="execute_command",
                                  tool_args={"command": f"echo turn {n} > fake-{n}.txt"})

@@ -12,6 +12,7 @@ from typing import Any
 
 from agno.db.base import ComponentType
 from agno.db.postgres import PostgresDb
+from sqlalchemy import text
 
 from bobos_server import db as tables
 from bobos_server import manifest
@@ -53,6 +54,19 @@ class AgentStore:
 
     def apply(self, body: dict[str, Any], dry_run: bool = False) -> dict[str, Any]:
         compiled = manifest.compile_manifest(body.get("manifest"), body.get("instructions"), body.get("files"))
+        if dry_run:
+            return self._apply(compiled, dry_run)
+        # One apply of an agent at a time, across threads and servers: two applies of the same new
+        # definition must not both see it as changed and each add a version.
+        with self.db.db_engine.connect() as lock:
+            lock.execute(text("SELECT pg_advisory_lock(hashtext(:key))"), {"key": "bobos-agent:" + compiled.definition["name"]})
+            try:
+                return self._apply(compiled, dry_run)
+            finally:
+                lock.execute(text("SELECT pg_advisory_unlock(hashtext(:key))"), {"key": "bobos-agent:" + compiled.definition["name"]})
+                lock.commit()
+
+    def _apply(self, compiled: manifest.Compiled, dry_run: bool) -> dict[str, Any]:
         definition = compiled.definition
         agent_id = definition["name"]
         component = self._component(agent_id)

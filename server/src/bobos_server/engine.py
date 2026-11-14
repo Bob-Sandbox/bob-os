@@ -32,6 +32,12 @@ async def run(binary: str, *args: str, stdin: bytes | None = None, timeout: floa
         process.kill()
         await process.wait()
         return 124, f"{binary} {' '.join(args[:2])}: timed out after {timeout:.0f}s"
+    except asyncio.CancelledError:
+        # A cancelled caller (a superseded build) must not leave the engine command running.
+        if process.returncode is None:
+            process.kill()
+            await asyncio.shield(process.wait())
+        raise
     return process.returncode or 0, out.decode(errors="replace")
 
 

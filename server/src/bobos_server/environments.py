@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import re
+import shlex
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -27,8 +28,12 @@ PACKAGE_KEYS = ("apt", "pip", "npm")
 NETWORK_KEYS = ("mode", "allow")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SECRET = re.compile(r"^[A-Z][A-Z0-9_]*$")
-# Package names and version specs only: no shell syntax reaches the build.
-PACKAGE = re.compile(r"^[A-Za-z0-9@][A-Za-z0-9@._+:/=<>~^!*-]*$")
+# Package names and version specs. Each one is also shell-quoted in the Containerfile, so
+# characters such as < > * reach apt, pip and npm as part of the argument.
+PACKAGE = re.compile(r"^[A-Za-z0-9@][A-Za-z0-9@._+:/=<>~^!*-]{0,199}$")
+# An image reference: [registry[:port]/]path[:tag][@digest], no whitespace or control characters.
+IMAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]+)?(/[A-Za-z0-9._-]+)*(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?"
+                   r"(@sha256:[0-9a-f]{64})?$")
 RESTRICTED_WARNING = (
     "network.mode 'restricted' is stored but not enforced by the agno sandbox backend: the sandbox can reach any host"
 )
@@ -78,8 +83,8 @@ def normalize(body: Any) -> dict[str, Any]:
     if not isinstance(description, str):
         raise _invalid("description must be a string")
     image = body.get("image")
-    if image is not None and (not isinstance(image, str) or not image or image.startswith("-") or " " in image):
-        raise _invalid("image must be an image reference")
+    if image is not None and (not isinstance(image, str) or len(image) > 255 or not IMAGE.match(image)):
+        raise _invalid("image must be an image reference such as registry/name:tag")
     if image is not None and name == DEFAULT:
         raise _invalid("The default environment always uses the server's sandbox image")
     packages = body.get("packages") or {}
@@ -125,16 +130,25 @@ def normalize(body: Any) -> dict[str, Any]:
 
 
 def containerfile(base: str, packages: dict[str, list[str]]) -> str:
+    if not IMAGE.match(base):
+        raise ValueError(f"not an image reference: {base!r}")
+
+    def args(items: list[str]) -> str:
+        for item in items:
+            if not PACKAGE.match(item):
+                raise ValueError(f"not a package name: {item!r}")
+        return " ".join(shlex.quote(item) for item in items)
+
     lines = [f"FROM {base}", "USER root"]
     if packages.get("apt"):
         lines.append(
             "RUN apt-get update && apt-get install -y --no-install-recommends "
-            + " ".join(packages["apt"]) + " && rm -rf /var/lib/apt/lists/*"
+            + args(packages["apt"]) + " && rm -rf /var/lib/apt/lists/*"
         )
     if packages.get("pip"):
-        lines.append("RUN pip install --no-cache-dir " + " ".join(packages["pip"]))
+        lines.append("RUN pip install --no-cache-dir " + args(packages["pip"]))
     if packages.get("npm"):
-        lines.append("RUN npm install -g " + " ".join(packages["npm"]) + " && npm cache clean --force")
+        lines.append("RUN npm install -g " + args(packages["npm"]) + " && npm cache clean --force")
     # Agno's sandbox runs every container as 1000:1000 anyway.
     lines.append("USER 1000:1000")
     return "\n".join(lines) + "\n"
@@ -221,7 +235,10 @@ class EnvironmentStore:
             else:
                 warnings = [RESTRICTED_WARNING]
         image = self._target_image(spec, spec_hash)
-        if current is not None and current["spec_hash"] == spec_hash and not current["archived"] and current["status"] != "failed":
+        build_lost = (current is not None and current["status"] == "building"
+                      and not self._build_live(spec["name"]))
+        if (current is not None and current["spec_hash"] == spec_hash and not current["archived"]
+                and current["status"] != "failed" and not build_lost):
             return {"name": spec["name"], "action": "unchanged", "changes": [], "image": current["image"],
                     "status": current["status"], "warnings": warnings}
         before = current["spec"] if current else {}
@@ -242,6 +259,10 @@ class EnvironmentStore:
         return {"name": spec["name"], "action": action, "changes": changes, "image": image,
                 "status": status, "warnings": warnings}
 
+    def _build_live(self, name: str) -> bool:
+        task = self._builds.get(name)
+        return task is not None and not task.done()
+
     def _start_build(self, spec, spec_hash, base, image) -> None:
         previous = self._builds.get(spec["name"])
         if previous is not None and not previous.done():
@@ -250,10 +271,16 @@ class EnvironmentStore:
 
     async def _build(self, spec, spec_hash, base, image) -> None:
         log.info("building environment %s as %s", spec["name"], image)
-        with tempfile.TemporaryDirectory(prefix="bobos-env-") as context:
-            Path(context, "Containerfile").write_text(containerfile(base, spec["packages"]))
-            code, output = await eng.run(self.binary, "build", "-t", image, "-f",
-                                         str(Path(context, "Containerfile")), context, timeout=1800)
+        try:
+            with tempfile.TemporaryDirectory(prefix="bobos-env-") as context:
+                Path(context, "Containerfile").write_text(containerfile(base, spec["packages"]))
+                code, output = await eng.run(self.binary, "build", "-t", image, "-f",
+                                             str(Path(context, "Containerfile")), context, timeout=1800)
+        except asyncio.CancelledError:
+            raise  # superseded by a newer apply, which owns the row now
+        except Exception as error:  # a build that cannot even run must not stay `building`
+            log.exception("environment %s build failed", spec["name"])
+            code, output = 1, f"The build could not run: {type(error).__name__}: {error}"
         tail = output[-64 * 1024:]
         status = "ready" if code == 0 else "failed"
         log.info("environment %s build %s", spec["name"], status)

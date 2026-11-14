@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import re
 import json
 from typing import Any
 
@@ -19,6 +20,12 @@ def _state(request: Request) -> Any:
 
 
 OPEN_PATHS = ("/v1/health",)
+# The standard AgentOS routes that stay reachable (with the token). Every other AgentOS route is
+# answered with 404: the session, run, approval, trace and memory routes would return Agno's own
+# run records, and the write routes would bypass the Bob OS API. The CLI uses only /v1.
+AGENTOS_READ_ONLY = re.compile(
+    r"^/(health|info|config|agents|agents/[^/]+|components|components/[^/]+|components/[^/]+/configs(/[^/]+)?"
+    r"|docs|docs/oauth2-redirect|redoc|openapi\.json)$")
 
 
 def token_ok(header: str, expected: str) -> bool:
@@ -26,19 +33,35 @@ def token_ok(header: str, expected: str) -> bool:
     return scheme.lower() == "bearer" and hmac.compare_digest(token.strip().encode(), expected.encode())
 
 
+def allowed(path: str, method: str) -> bool:
+    if path.startswith("/v1/"):
+        return True
+    return method in ("GET", "HEAD") and AGENTOS_READ_ONLY.match(path) is not None
+
+
 class BearerAuth:
-    """Every route, /v1 and the standard AgentOS routes, needs the bearer token; health does not."""
+    """Every HTTP route needs the bearer token, except health. Only /v1 and a few read-only AgentOS
+    routes are served. WebSocket connections are refused: Bob OS has none."""
 
     def __init__(self, app: Any, token: str) -> None:
         self.app, self.token = app, token
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http" and scope["path"] not in OPEN_PATHS and scope.get("method") != "OPTIONS":
-            headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
-            if not token_ok(headers.get("authorization", ""), self.token):
-                response = JSONResponse(error_body("unauthorized", "Missing or wrong bearer token"), status_code=401)
-                await response(scope, receive, send)
-                return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope["type"] == "http" and scope.get("method") != "OPTIONS":
+            path, method = scope["path"], scope.get("method", "GET")
+            if path not in OPEN_PATHS:
+                headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
+                if not token_ok(headers.get("authorization", ""), self.token):
+                    response = JSONResponse(error_body("unauthorized", "Missing or wrong bearer token"), status_code=401)
+                    await response(scope, receive, send)
+                    return
+                if not allowed(path, method):
+                    response = JSONResponse(error_body("not_found", "Not found"), status_code=404)
+                    await response(scope, receive, send)
+                    return
         await self.app(scope, receive, send)
 
 
@@ -60,7 +83,8 @@ async def health(request: Request) -> dict:
         await db.off_loop(lambda: s.engine.connect().close())
     except Exception:
         database = "error"
-    return {"status": "ok" if database == "ok" else "degraded", "version": __version__,
+    # The contract's shape: status is always ok when the server answers; faults are in engine and database.
+    return {"status": "ok", "version": __version__,
             "sandbox_image": s.settings.sandbox_image, "engine": await s.runner.health(),
             "database": database, "runner": s.runner.name, "backend": s.settings.sandbox_backend, "project": s.settings.project}
 

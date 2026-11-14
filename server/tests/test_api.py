@@ -47,7 +47,12 @@ async def test_health_and_auth(database_url):
         r = await anon.get("/v1/agents")
         assert r.status_code == 401 and r.json()["error"]["code"] == "unauthorized"
         assert (await anon.get("/sessions")).status_code == 401  # AgentOS routes too
-        assert (await client.get("/sessions")).status_code == 200
+        assert (await client.get("/agents")).status_code == 200  # read-only AgentOS routes stay
+        # AgentOS routes that return Agno's run records, or write around /v1, are not served.
+        for path in ("/sessions", "/sessions/x/runs", "/agents/a/runs/r", "/approvals", "/traces", "/memories"):
+            assert (await client.get(path)).status_code == 404, path
+        assert (await client.post("/agents/a/runs")).status_code == 404
+        assert (await client.post("/components", json={})).status_code == 404
 
 
 async def test_agents_apply_versions_archive(database_url):
@@ -320,3 +325,172 @@ async def test_restricted_warning_on_agno_backend(database_url):
         r = (await client.post("/v1/environments/apply", json={
             "name": "py", "network": {"mode": "restricted", "allow": ["github.com"]}})).json()
         assert any("not enforced" in w for w in r["warnings"])
+
+
+async def test_websocket_connections_are_refused():
+    from bobos_server.api import BearerAuth
+
+    sent = []
+
+    async def app(scope, receive, send):  # pragma: no cover - must not be reached
+        raise AssertionError("the app was reached")
+
+    async def send(message):
+        sent.append(message)
+
+    await BearerAuth(app, "t")({"type": "websocket", "path": "/workflows/ws", "headers": []}, None, send)
+    assert sent == [{"type": "websocket.close", "code": 1008}]
+
+
+async def test_health_status_is_ok_with_database_error(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        state = client.app.state.bobos
+
+        class Broken:
+            def connect(self):
+                raise RuntimeError("down")
+
+        real, state.engine = state.engine, Broken()
+        try:
+            health = (await client.get("/v1/health")).json()
+        finally:
+            state.engine = real
+        assert health["status"] == "ok" and health["database"] == "error"
+
+
+async def test_git_token_reaches_sessions_with_a_repository(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        await setup_agent(client)
+        await client.put("/v1/secrets/GIT_TOKEN", json={"value": "ghp_gittokenvalue1"})
+        with_repo = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "ECHO_ENV",
+                                                             "repository": {"url": "https://github.com/acme/x"}})).json()
+        without = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "ECHO_ENV"})).json()
+        for s in (with_repo, without):
+            await wait_idle(client, s["id"])
+        out = lambda sid: [e["data"]["output"] for e in client_events[sid] if e["type"] == "agent.tool_result"][0]
+        client_events = {sid: (await client.get(f"/v1/sessions/{sid}/events")).json()["events"]
+                         for sid in (with_repo["id"], without["id"])}
+        assert "GIT_TOKEN=[secret:GIT_TOKEN]" in out(with_repo["id"])
+        assert "GIT_TOKEN" not in out(without["id"])
+        assert "ghp_gittokenvalue1" not in json.dumps(client_events)
+
+
+async def test_split_secret_never_reaches_the_stream_and_input_is_redacted(database_url):
+    runner = FakeRunner()
+    async with running_app(make_settings(database_url), runner=runner) as client:
+        await setup_agent(client)  # BOB_API_KEY = bob-key-123456
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "first"})).json()
+        await wait_idle(client, s["id"])
+        deltas = []
+
+        async def read():
+            async with client.stream("GET", f"/v1/sessions/{s['id']}/events/stream?after=0") as response:
+                async for line in response.aiter_lines():
+                    if line.startswith("data: "):
+                        event = json.loads(line[6:])
+                        if event["type"] == "agent.message_delta":
+                            deltas.append(event["data"]["text"])
+                        if event["type"] == "session.state" and event["data"]["state"] == "ended":
+                            return
+
+        reader = asyncio.create_task(read())
+        await asyncio.sleep(0.3)
+        await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "SPLIT_SECRET and bob-key-123456"})
+        await wait_idle(client, s["id"])
+        await client.post(f"/v1/sessions/{s['id']}/archive")
+        await asyncio.wait_for(reader, 10)
+        streamed = "".join(deltas)
+        assert "key=[secret:BOB_API_KEY] end." in streamed
+        assert "bob-key" not in streamed and "123456" not in streamed
+        assert runner.inputs[-1] == "SPLIT_SECRET and [secret:BOB_API_KEY]"  # what Agno stores as run input
+
+
+async def test_push_and_interrupt_keep_the_session_cost(database_url):
+    async with running_app(make_settings(database_url), runner=FakeRunner(slow_seconds=20)) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one",
+                                                     "repository": {"url": "https://github.com/acme/x"}})).json()
+        s = await wait_idle(client, s["id"])
+        assert s["usage"]["total_cost"] == 0.01
+        await client.post(f"/v1/sessions/{s['id']}/push")
+        s = await wait_idle(client, s["id"])
+        assert s["usage"]["total_cost"] == 0.01
+        await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "SLOW"})
+        await asyncio.sleep(0.3)
+        await client.post(f"/v1/sessions/{s['id']}/interrupt")
+        s = await wait_idle(client, s["id"])
+        assert s["reason"] == "interrupted" and s["usage"]["total_cost"] >= 0.01
+
+
+async def test_archive_during_a_turn_ends_the_log(database_url):
+    async with running_app(make_settings(database_url), runner=FakeRunner(slow_seconds=20)) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "SLOW"})).json()
+        await asyncio.sleep(0.3)
+        r = (await client.post(f"/v1/sessions/{s['id']}/archive")).json()
+        assert r["state"] == "ended"
+        await asyncio.sleep(0.5)
+        evts = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
+        assert evts[-1]["type"] == "session.state" and evts[-1]["data"] == {"state": "ended", "reason": "archived"}
+        assert "turn.completed" in types(evts)
+        assert (await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "x"})).status_code == 409
+
+
+async def test_concurrent_applies_make_one_version(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        await client.post("/v1/agents/apply", json=AGENT)
+        changed = json.loads(json.dumps(AGENT))
+        changed["instructions"] = "Changed."
+        results = await asyncio.gather(*[client.post("/v1/agents/apply", json=changed) for _ in range(4)])
+        versions = sorted(r.json()["version"] for r in results)
+        assert versions == [2, 2, 2, 2]
+        assert sorted(r.json()["action"] for r in results) == ["unchanged"] * 3 + ["update"]
+        assert len((await client.get("/v1/agents/pr-reviewer/versions")).json()["versions"]) == 2
+
+
+async def test_interrupt_after_the_turn_ended_logs_nothing(database_url):
+    from bobos_server.runner import TurnRequest
+
+    runner = FakeRunner()
+    async with running_app(make_settings(database_url), runner=runner) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one"})).json()
+        s = await wait_idle(client, s["id"])
+        manager = client.app.state.bobos.sessions
+        assert manager._redactors == {} and manager._streams == {}  # released after the turn
+        # A stale request, as if the interrupt raced the end of the turn.
+        stale = TurnRequest(session_id=s["id"], run_id="old-run", agent_id="pr-reviewer", agent_version=1,
+                            definition={}, image="x", env={}, input="", metadata={})
+        manager._requests[s["id"]] = stale
+        with_db = client.app.state.bobos.sessions.store
+        await manager._append(s["id"], [], {"run_id": "other-run"})  # the turn moved on
+        await client.post(f"/v1/sessions/{s['id']}/interrupt")
+        assert "user.interrupt" not in types((await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"])
+        del with_db
+
+
+async def test_environment_build_that_raises_fails_and_a_lost_build_restarts(database_url, monkeypatch):
+    from bobos_server import environments as envmod
+
+    async def boom(*args, **kwargs):
+        raise OSError("engine socket gone")
+
+    async def missing(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(envmod.eng, "run", boom)
+    monkeypatch.setattr(envmod.eng, "image_exists", missing)
+    async with running_app(make_settings(database_url)) as client:
+        spec = {"name": "pkg", "packages": {"apt": ["jq"]}}
+        assert (await client.post("/v1/environments/apply", json=spec)).json()["status"] == "building"
+        await client.app.state.bobos.environments.wait_builds()
+        got = (await client.get("/v1/environments/pkg")).json()
+        assert got["status"] == "failed" and "engine socket gone" in got["build_log"]
+        # A row left `building` with no live build (for example after a crash) is built again.
+        from sqlalchemy import update
+        from bobos_server import db as tables
+        with client.app.state.bobos.engine.begin() as conn:
+            conn.execute(update(tables.environments).where(tables.environments.c.name == "pkg").values(status="building"))
+        r = (await client.post("/v1/environments/apply", json=spec)).json()
+        assert r["action"] != "unchanged" and r["status"] == "building"
+        await client.app.state.bobos.environments.wait_builds()

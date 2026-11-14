@@ -48,7 +48,7 @@ def _text(value: Any) -> str:
     if isinstance(value, str):
         return value
     try:
-        return json.dumps(value, default=str)
+        return json.dumps(value, default=str, ensure_ascii=False)
     except (TypeError, ValueError):
         return str(value)
 
@@ -85,6 +85,8 @@ class Translator:
     buffer: list[str] = field(default_factory=list)
     messages: list[str] = field(default_factory=list)
     tools: dict[str, str] = field(default_factory=dict)
+    # Applied to tool output before it is cut to 16 KB, so a secret never straddles the cut.
+    redact: Any = None
 
     def _flush(self) -> list[Out]:
         text = "".join(self.buffer)
@@ -119,7 +121,7 @@ class Translator:
             return self._flush() + [Out("agent.tool_result", {
                 "tool_call_id": call_id,
                 "tool": str(_get(tool, "tool_name") or self.tools.get(call_id) or "tool"),
-                "output": _cut(_text(result)),
+                "output": _cut(_text(self.redact(result) if self.redact else result)),
                 "is_error": bool(_get(tool, "tool_call_error")),
             })]
         if name == "CustomEvent":

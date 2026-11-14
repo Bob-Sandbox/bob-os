@@ -104,3 +104,63 @@ def test_sandbox_network_adds_repository_and_bob_hosts():
     assert net["mode"] == "restricted"
     assert net["allow"][0] == "pypi.org" and "github.com" in net["allow"] and "gw.example.com" in net["allow"]
     assert set(BOB_HOSTS) <= set(net["allow"]) and len(net["allow"]) == len(set(net["allow"]))
+
+
+def test_stream_redactor_holds_back_only_a_possible_secret_start():
+    from bobos_server.vault import StreamRedactor
+
+    stream = StreamRedactor(Redactor({"K": "sk-secret-99"}))
+    out = [stream.feed(c) for c in ("hello sk", "-sec", "ret-99 and sk-", "other")]
+    out.append(stream.flush())
+    assert "".join(out) == "hello [secret:K] and sk-other"
+    assert out[0] == "hello " and out[1] == ""  # "sk" and "sk-sec" could start the secret
+    plain = StreamRedactor(Redactor({}))
+    assert plain.feed("anything") == "anything"
+
+
+def test_tool_output_is_redacted_before_the_cut():
+    secret = "s3cr3t-value-xyz"
+    t = Translator(redact=Redactor({"S": secret}))
+    tool = ToolExecution(tool_call_id="c", tool_name="x", tool_args={})
+    t.feed(ToolCallStartedEvent(tool=tool))
+    tool.result = "a" * (16 * 1024 - 5) + secret
+    out = t.feed(ToolCallCompletedEvent(tool=tool))[0].data["output"]
+    assert "s3cr" not in out
+    tool.result = {"text": "é " + secret}
+    assert "[secret:S]" in t.feed(ToolCallCompletedEvent(tool=tool))[0].data["output"]
+
+
+def test_containerfile_quotes_packages_and_image_is_strict():
+    text = containerfile("bobos-sandbox-native:0.1.0", {"pip": ["requests>=2"], "apt": ["jq"]})
+    assert "pip install --no-cache-dir 'requests>=2'" in text
+    for bad in ("x\nRUN rm -rf /", "x y", "-x", "x:tag\tRUN"):
+        with pytest.raises(ApiError):
+            normalize({"name": "e", "image": bad})
+    with pytest.raises(ValueError):
+        containerfile("x\nRUN id", {})
+
+
+async def test_cancelled_engine_command_is_killed(tmp_path):
+    import asyncio
+    import os
+    import time
+
+    from bobos_server import engine as eng
+
+    pidfile = tmp_path / "pid"
+    task = asyncio.create_task(eng.run("sh", "-c", f"echo $$ > {pidfile}; exec sleep 30", timeout=60))
+    await asyncio.sleep(0.5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    pid = int(pidfile.read_text())
+    time.sleep(0.2)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_usage_never_goes_down():
+    u = _usage({"total_cost": 1.5}, {"cost": 0.0, "total_cost": 0.0, "num_turns": 0})
+    assert u["total_cost"] == 1.5 and u["last_turn_cost"] == 0.0
+    u = _usage({"total_cost": 1.5}, {"cost": 0.25, "total_cost": 0.0})
+    assert u["total_cost"] == 1.75

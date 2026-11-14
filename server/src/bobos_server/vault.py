@@ -102,3 +102,32 @@ class Redactor:
         if isinstance(value, (list, tuple)):
             return [self(v) for v in value]
         return value
+
+
+class StreamRedactor:
+    """Redacts a text stream that arrives in chunks, so a secret split across chunks never leaves.
+
+    Each chunk is joined to the held-back text and redacted; the longest tail that could still be
+    the start of a secret is held back, everything before it is released at once. `flush` releases
+    the rest (at a message boundary or the end of the turn).
+    """
+
+    def __init__(self, redactor: Redactor) -> None:
+        self.redactor = redactor
+        self._secrets = [secret for secret, _ in redactor._pairs]
+        self._held = ""
+
+    def feed(self, chunk: str) -> str:
+        text = self.redactor.text(self._held + chunk)
+        keep = 0
+        for secret in self._secrets:
+            for k in range(min(len(secret) - 1, len(text)), keep, -1):
+                if text.endswith(secret[:k]):
+                    keep = k
+                    break
+        self._held = text[len(text) - keep:] if keep else ""
+        return text[: len(text) - keep]
+
+    def flush(self) -> str:
+        held, self._held = self._held, ""
+        return self.redactor.text(held)

@@ -31,7 +31,7 @@ from bobos_server.environments import DEFAULT, EnvironmentStore, sandbox_network
 from bobos_server.errors import ApiError, not_found
 from bobos_server.eventmap import Out, Outcome, Translator, approval_from_paused
 from bobos_server.runner import TurnRequest, TurnRunner, is_run_output
-from bobos_server.vault import Redactor, Vault
+from bobos_server.vault import Redactor, StreamRedactor, Vault
 
 log = logging.getLogger("bobos.sessions")
 
@@ -39,6 +39,9 @@ PUSH = "/bobos:push"
 LIMIT_REASONS = ("max_turns", "max_cost")
 REPO_URL = re.compile(r"^https://[^\s/@]+(/[^\s]*)?$")
 REATTACH_SECONDS = 90.0
+GIT_TOKEN = "GIT_TOKEN"
+# How long archive waits for a live turn to stop before it ends the session anyway.
+ARCHIVE_WAIT_SECONDS = 60.0
 
 
 def _event(row: Any) -> dict[str, Any]:
@@ -164,19 +167,23 @@ class Bus:
 
 
 def _usage(old: dict[str, Any], turn: dict[str, Any] | None) -> dict[str, Any]:
+    """The session's usage after a turn. The session total never goes down: a turn that ended
+    without a Bob result (interrupted, failed early) reports total_cost 0, and then only its own
+    cost is added."""
     usage = dict(old or {})
     if not turn:
         return usage
     for key in ("num_turns", "duration_ms", "num_tool_calls"):
         if isinstance(turn.get(key), (int, float)):
             usage[key] = usage.get(key, 0) + turn[key]
-    cost = turn.get("cost")
-    if isinstance(turn.get("total_cost"), (int, float)):
-        usage["total_cost"] = turn["total_cost"]
-    elif isinstance(cost, (int, float)):
-        usage["total_cost"] = round(usage.get("total_cost", 0) + cost, 6)
-    if isinstance(cost, (int, float)):
-        usage["last_turn_cost"] = cost
+    cost = turn.get("cost") if isinstance(turn.get("cost"), (int, float)) else 0
+    before = usage.get("total_cost", 0)
+    total = turn.get("total_cost")
+    if isinstance(total, (int, float)) and total >= before:
+        usage["total_cost"] = total
+    else:
+        usage["total_cost"] = round(before + cost, 6)
+    usage["last_turn_cost"] = cost
     return usage
 
 
@@ -189,6 +196,8 @@ class SessionManager:
         self._tasks: dict[str, asyncio.Task] = {}
         self._requests: dict[str, TurnRequest] = {}
         self._redactors: dict[str, Redactor] = {}
+        self._streams: dict[str, StreamRedactor] = {}
+        self._archiving: set[str] = set()
         self._closing = False
 
     # -- helpers ------------------------------------------------------------
@@ -216,7 +225,10 @@ class SessionManager:
         _, definition = await db.off_loop(self.agents.resolve, row["agent"], row["agent_version"])
         environment = await db.off_loop(self.environments.record, row["environment"])
         names = ["BOB_API_KEY", *(definition.get("secrets") or []), *(environment["spec"].get("secrets") or [])]
-        values = await db.off_loop(self.vault.values, names)
+        # A session with a repository also gets GIT_TOKEN when the vault holds one: the runtime
+        # uses it for clone and push (CONTRACTS section 2). It is optional.
+        wanted = names + ([GIT_TOKEN] if row["repository"] else [])
+        values = await db.off_loop(self.vault.values, wanted)
         missing = [n for n in dict.fromkeys(names) if n not in values]
         if "BOB_API_KEY" in missing:
             raise ApiError(409, "missing_bob_api_key",
@@ -299,14 +311,29 @@ class SessionManager:
                            "run_input": request.input, "run_kind": kind, "run_events_seen": 0,
                            "pending_approvals": []}
 
-        self._redactors[session_id] = await self._redactor()
-        redact = self._redactors[session_id]
+        redact = await self._redactor()
+        # Agno stores the run input as given; Bob never needs a secret value in a message.
+        request.input = redact.text(request.input)
+        request.redact = redact.text
+        if session_id in self._archiving:
+            raise ApiError(409, "session_ended", "The session is being archived")
 
         def redacted(row: dict) -> tuple[list, dict]:
             items, updates = change(row)
             return [(k, redact(d)) for k, d in items], updates
 
-        row = await self._append(session_id, [], fn=redacted)
+        # Known before the commit, so an interrupt that follows at once finds the turn.
+        previous = self._requests.get(session_id)
+        self._requests[session_id] = request
+        self._redactors[session_id] = redact
+        try:
+            row = await self._append(session_id, [], fn=redacted)
+        except BaseException:
+            if previous is None:
+                self._requests.pop(session_id, None)
+            else:
+                self._requests[session_id] = previous
+            raise
         self._launch(request, skip=0)
         return public(row)
 
@@ -333,9 +360,8 @@ class SessionManager:
         request = await self._request(row, PUSH, str(uuid4()))
         return await self._start_turn(session_id, request, kind="push", user_text=None)
 
-    @staticmethod
-    def _check_free(row: dict) -> None:
-        if row["state"] == "ended":
+    def _check_free(self, row: dict) -> None:
+        if row["state"] == "ended" or row["id"] in self._archiving:
             raise ApiError(409, "session_ended", "The session is archived")
         if row["run_id"] is not None:
             raise ApiError(409, "session_busy", "The session is working on a turn"
@@ -346,8 +372,10 @@ class SessionManager:
         request = self._requests.get(session_id)
         if row["run_id"] is None or request is None or request.run_id != row["run_id"]:
             return public(row)
-        row = await self._append(session_id, [("user.interrupt", {})])
-        await self.runner.cancel(request)
+        # Logged only while the turn is still live; a turn that has just ended is not cancelled.
+        row = await self._append(session_id, [("user.interrupt", {})], expect_run=request.run_id)
+        if row["run_id"] == request.run_id:
+            await self.runner.cancel(request)
         return public(row)
 
     async def decide(self, session_id: str, approval_id: str, decision: Any) -> dict[str, Any]:
@@ -392,29 +420,40 @@ class SessionManager:
         return public(row)
 
     async def archive(self, session_id: str) -> dict[str, Any]:
+        """End the session. A live turn is stopped first, so `session.state ended` is the last event."""
         row = await self._row(session_id)
         if row["state"] == "ended":
             return public(row)
-        request = self._requests.get(session_id)
-        if row["run_id"] is not None and request is not None:
-            try:
-                await self.runner.cancel(request)
-            except Exception as error:  # the session ends either way
-                log.warning("cancel on archive failed for %s: %s", session_id, error)
-        row = await self._append(session_id, [("session.state", {"state": "ended", "reason": "archived"})],
-                                 {"state": "ended", "reason": "archived", "pending_approvals": []})
-        task = self._tasks.get(session_id)
-        if task is not None and not task.done():
-            try:
-                await asyncio.wait_for(asyncio.shield(task), 30)
-            except (asyncio.TimeoutError, Exception):
-                pass
-            row = await self._row(session_id)
+        self._archiving.add(session_id)  # no new turn starts from here on
         try:
-            await self.runner.archive_session(await self._bare_request(row))
-        except Exception as error:  # the session is archived either way; the sandbox sweep is the backstop
-            log.warning("removing the sandbox resources of %s failed: %s", session_id, error)
-        return public(row)
+            request = self._requests.get(session_id)
+            task = self._tasks.get(session_id)
+            if row["run_id"] is not None and request is not None:
+                try:
+                    await self.runner.cancel(request)
+                except Exception as error:  # the session ends either way
+                    log.warning("cancel on archive failed for %s: %s", session_id, error)
+                if task is not None and not task.done():
+                    try:
+                        await asyncio.wait_for(asyncio.shield(task), ARCHIVE_WAIT_SECONDS)
+                    except (asyncio.TimeoutError, Exception):
+                        pass
+
+            def end(current: dict) -> tuple[list, dict]:
+                # Clearing run_id fences a turn that did not stop in time: its later appends are dropped.
+                return ([("session.state", {"state": "ended", "reason": "archived"})],
+                        {"state": "ended", "reason": "archived", "pending_approvals": [], "run_id": None,
+                         "run_input": None, "run_kind": None, "run_events_seen": 0})
+
+            row = await self._append(session_id, [], fn=end)
+            try:
+                await self.runner.archive_session(await self._bare_request(row))
+            except Exception as error:  # the session is archived either way; the sandbox sweep is the backstop
+                log.warning("removing the sandbox resources of %s failed: %s", session_id, error)
+            self._redactors.pop(session_id, None)
+            return public(row)
+        finally:
+            self._archiving.discard(session_id)
 
     async def _bare_request(self, row: dict, run_id: str | None = None) -> TurnRequest:
         """A request with the session's agent and no secrets: enough to address its sandbox."""
@@ -503,9 +542,11 @@ class SessionManager:
 
     async def _turn(self, request: TurnRequest, skip: int) -> None:
         session_id, run_id = request.session_id, request.run_id
-        translator = Translator()
         redact = self._redactors.get(session_id) or await self._redactor()
         self._redactors[session_id] = redact
+        request.redact = redact.text
+        translator = Translator(redact=redact)
+        self._streams[session_id] = StreamRedactor(redact)
         seen = 0
         final: Any = None
         failure: str | None = None
@@ -536,6 +577,9 @@ class SessionManager:
             if self._tasks.get(session_id) is asyncio.current_task():
                 self._tasks.pop(session_id, None)
                 self._requests.pop(session_id, None)
+                # The redactor holds every secret value in plain text: keep it only while a turn runs.
+                self._redactors.pop(session_id, None)
+                self._streams.pop(session_id, None)
 
     async def _stream(self, request: TurnRequest) -> AsyncIterator[Any]:
         """The runner's stream; a reattach waits while another owner's lease is still alive."""
@@ -566,12 +610,13 @@ class SessionManager:
         session_id = request.session_id
         redact = self._redactors[session_id]
         for out in outs:
-            if not out.stored:
-                self.bus.publish(session_id, {"type": out.type, "session_id": session_id,
-                                              "created_at": db.iso(db.now()), "data": redact(out.data)})
+            if not out.stored and out.type == "agent.message_delta":
+                self._delta(session_id, self._streams[session_id].feed(out.data.get("text", "")))
         stored = [o for o in outs if o.stored]
         if not stored:
             return
+        # The message these deltas belong to is about to be stored: release the held-back tail first.
+        self._flush_deltas(session_id)
         approval = approval_from_paused(item) if getattr(item, "event", None) == "RunPaused" else None
 
         def change(row: dict) -> tuple[list, dict]:
@@ -588,10 +633,21 @@ class SessionManager:
 
         await self._append(session_id, [], expect_run=request.run_id, fn=change)
 
+    def _delta(self, session_id: str, text: str) -> None:
+        if text:
+            self.bus.publish(session_id, {"type": "agent.message_delta", "session_id": session_id,
+                                          "created_at": db.iso(db.now()), "data": {"text": text}})
+
+    def _flush_deltas(self, session_id: str) -> None:
+        stream = self._streams.get(session_id)
+        if stream is not None:
+            self._delta(session_id, stream.flush())
+
     async def _finish(self, request: TurnRequest, translator: Translator, final: Any,
                       failure: str | None, seconds: float) -> None:
         session_id = request.session_id
         redact = self._redactors.get(session_id) or Redactor({})
+        self._flush_deltas(session_id)
         if final is not None and failure is None:
             outs, outcome = translator.finish(final)
         else:
@@ -622,7 +678,9 @@ class SessionManager:
                 }))
             updates: dict[str, Any] = {
                 "run_id": None, "run_input": None, "run_kind": None, "run_events_seen": 0,
-                "pending_approvals": [], "usage": _usage(row["usage"], turn_usage),
+                "pending_approvals": [],
+                # A push turn runs no Bob and does not change the usage.
+                "usage": row["usage"] if is_push else _usage(row["usage"], turn_usage),
             }
             if not is_push:
                 updates["turns"] = row["turns"] + 1
