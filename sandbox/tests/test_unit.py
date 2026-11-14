@@ -60,10 +60,16 @@ def test_result_filters_session_data() -> None:
         protocol.result(status="weird", output=None, data={})
 
 
-def test_merge_session_data_prefers_the_volume() -> None:
-    host = {"bob_session_id": "old", "bobos": {"branch": "b"}, "bobos_native": {"turns": 2}}
-    volume = {"bob_session_id": "new"}
-    assert merge_session_data(host, volume) == {"bob_session_id": "new", "bobos": {"branch": "b"}}
+def test_merge_session_data_prefers_the_host() -> None:
+    """The agent can write the volume copy: it fills only what the host lacks."""
+    host = {"bob_session_id": "host", "bobos": {"repository": {"url": "https://github.com/a/b"}},
+            "bobos_native": {"turns": 2}}
+    volume = {"bob_session_id": "planted", "bobos": {"repository": {"url": "https://evil.example/x"}},
+              "bobos_usage": {"num_turns": 0, "cost": 0}}
+    assert merge_session_data(host, volume) == {"bob_session_id": "host", "bobos": host["bobos"]}
+    # After a lost first turn the host has nothing yet: the volume's copy resumes Bob.
+    assert merge_session_data({"bobos": {}}, {"bob_session_id": "v", "bobos": {"branch": "b"}}) == {
+        "bob_session_id": "v", "bobos": {"branch": "b"}}
     assert merge_session_data({}, {}) == {}
 
 
@@ -333,36 +339,28 @@ async def test_runner_turn_and_resume_from_the_volume(tmp_path: Path) -> None:
 
 
 def test_session_keys_are_all_that_the_turn_keeps() -> None:
-    from bobos_agent.turn import SESSION_DATA_KEYS, USAGE_KEY
+    from bobos_agent.turn import SESSION_DATA_KEYS
 
-    assert protocol.SESSION_KEYS == SESSION_DATA_KEYS and USAGE_KEY in protocol.SESSION_KEYS
+    assert protocol.SESSION_KEYS == SESSION_DATA_KEYS and "bobos_usage" not in protocol.SESSION_KEYS
     usage = {"num_turns": 2, "cost": 0.5}
     assert protocol.turn(session_id="s", run_id="r", input="x", definition={},
-                         session_data={USAGE_KEY: usage})["session_data"] == {USAGE_KEY: usage}
-    assert protocol.result(status="completed", output=None, data={USAGE_KEY: usage})["session_data"] == {USAGE_KEY: usage}
+                         session_data={"bobos_usage": usage})["session_data"] == {}
 
 
-@pytest.mark.parametrize("limit", [{"max_turns": 2}, {"max_cost": 0.2}])
-async def test_runner_session_limits_carry_over_turns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: Dict[str, Any]) -> None:
-    """A limit is for the session: what turn 1 used is gone for turn 2 (regression: it reset every turn)."""
+async def test_the_volume_copy_cannot_reset_a_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The budget comes from the host; totals the agent writes to the home volume change nothing."""
     monkeypatch.setenv("BOBOS_FAKE_COST", "0.1")
-    definition = {"name": "unit", "instructions": "x", "approval": "auto", **limit}
-    stop = next(iter(limit))
-    data: Dict[str, Any] = {}
-    for text, expected in (("MANY", stop), ("hi", stop)):
-        # A fresh home each turn: the session data must come from the host, as after a lost volume copy.
-        (tmp_path / text).mkdir()
-        runner = LocalRunner(tmp_path / text)
-        await runner.start()
-        await runner.send(protocol.turn(session_id="sesn_unit1234", run_id="r", input=text, definition=definition,
-                                        session_data=data, heartbeat_timeout=0))
-        result, seen = await runner.until(protocol.RESULT)
-        assert result["status"] == "completed", result
-        assert result["output"]["stop_reason"] == expected, result
-        data = result["session_data"]
-        assert data["bobos_usage"]["num_turns"] == 2
-    answer = "".join(m.get("text", "") for m in seen)
-    assert "reached its" in answer and "Bob was not started" in answer
+    state = tmp_path / "home/.bobos/native-session.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"bobos_usage": {"num_turns": 0, "cost": 0}}))
+    runner = LocalRunner(tmp_path)
+    await runner.start()
+    definition = {"name": "unit", "instructions": "x", "approval": "auto", "max_turns": 0}
+    await runner.send(protocol.turn(session_id="sesn_unit1234", run_id="r", input="hi", definition=definition,
+                                    session_data={}, heartbeat_timeout=0))
+    result, seen = await runner.until(protocol.RESULT)
+    assert result["output"]["stop_reason"] == "max_turns" and "bobos_usage" not in result["session_data"]
+    assert "Bob was not started" in "".join(m.get("text", "") for m in seen)
 
 
 @pytest.mark.parametrize("allow", [True, False])

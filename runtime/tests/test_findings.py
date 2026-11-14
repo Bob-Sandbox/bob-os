@@ -17,7 +17,7 @@ import pytest
 
 from bobos_agent import BobAgent, run_result
 from bobos_agent.materialize import command_hook
-from bobos_agent.turn import USAGE_KEY, Definition, Turn
+from bobos_agent.turn import Definition, Turn
 from bobos_agent.workspace import Workspace, WorkspaceError, encode_patch
 
 
@@ -45,47 +45,61 @@ def sqlite_agent(tmp_path: Path, **values: Any) -> BobAgent:
                     cwd=str(tmp_path / "ws"), **values)
 
 
-# 1. Limits are for the session ----------------------------------------------------------
+# 1. Limits: the definition carries this turn's budget (the server keeps the session's totals) --
 
 
-async def test_max_turns_is_a_session_limit(tmp_path: Path, home: Path) -> None:
-    agent = sqlite_agent(tmp_path, max_turns=4)
-    sid = "sesn_limits01"
-    first = await collect(agent, "MANY", sid)  # 3 model requests
-    assert run_result(first)["stop_reason"] == "end_turn" and run_result(first)["usage"]["num_turns"] == 3
-    second = await collect(agent, "MANY", sid)  # only 1 request is left
-    out = run_result(second)
+async def test_max_turns_is_the_turns_budget(tmp_path: Path, home: Path) -> None:
+    agent = sqlite_agent(tmp_path, max_turns=1)
+    first = await collect(agent, "MANY", "sesn_limits01")  # wants 3 model requests, 1 is allowed
+    out = run_result(first)
     assert out["stop_reason"] == "max_turns" and out["usage"]["num_turns"] == 1
-    third = await collect(agent, "hello", sid)  # nothing left: Bob does not start
-    out = run_result(third)
-    assert third.status.value == "COMPLETED" and out["stop_reason"] == "max_turns"
-    assert "limit of 4 model requests" in third.content and out["usage"]["num_turns"] == 0
-    fake_state = json.loads((home / ".bobos/fake-bob.json").read_text())
-    assert [s["turns"] for s in fake_state["sessions"].values()] == [2], "Bob ran only twice"
-    session = await agent.aget_session(sid)
-    assert session.session_data[USAGE_KEY]["num_turns"] == 4
+    session = await agent.aget_session("sesn_limits01")
+    assert "bobos_usage" not in session.session_data, "the sandbox keeps no totals"
 
 
-async def test_max_cost_is_a_session_limit(tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_max_cost_is_the_turns_budget(tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BOBOS_FAKE_COST", "0.5")
-    agent = sqlite_agent(tmp_path, max_cost=1.0)
-    sid = "sesn_limits02"
-    first = await collect(agent, "hello", sid)  # 1 request, 0.5
-    assert run_result(first)["stop_reason"] == "end_turn"
-    second = await collect(agent, "MANY", sid)  # 0.5 left: stops after one request
-    assert run_result(second)["stop_reason"] == "max_cost" and run_result(second)["usage"]["cost"] == 0.5
-    third = await collect(agent, "hello", sid)
-    assert run_result(third)["stop_reason"] == "max_cost" and "cost limit of 1.0" in third.content
-    assert run_result(third)["usage"]["cost"] == 0.0
+    agent = sqlite_agent(tmp_path, max_cost=0.5)
+    out = run_result(await collect(agent, "MANY", "sesn_limits02"))
+    assert out["stop_reason"] == "max_cost" and out["usage"]["cost"] == 0.5
 
 
-def test_each_turn_gets_only_what_is_left(tmp_path: Path) -> None:
-    data = {USAGE_KEY: {"num_turns": 7, "cost": 1.25}}
-    turn = Turn(Definition(max_turns=10, max_cost=2.0), "x", session_id="s", session_data=data,
-                cwd=tmp_path, home=tmp_path)
-    assert turn.remaining() == (3, 0.75) and turn.exhausted() is None
-    data[USAGE_KEY]["cost"] = 2.5
-    assert turn.exhausted() == "max_cost"
+async def test_no_budget_left_does_not_start_bob(tmp_path: Path, home: Path) -> None:
+    agent = sqlite_agent(tmp_path, max_turns=0)
+    run = await collect(agent, "hello", "sesn_limits03")
+    out = run_result(run)
+    assert run.status.value == "COMPLETED" and out["stop_reason"] == "max_turns"
+    assert "Bob was not started" in run.content and out["usage"]["num_turns"] == 0
+    assert not (home / ".bobos/fake-bob.json").exists(), "Bob never ran"
+
+
+def test_session_data_cannot_change_the_budget(tmp_path: Path) -> None:
+    data = {"bobos_usage": {"num_turns": 0, "cost": 0.0}}
+    assert Turn(Definition(max_turns=0), "x", session_id="s", session_data=data,
+                cwd=tmp_path, home=tmp_path).exhausted() == "max_turns"
+    assert Turn(Definition(max_turns=3, max_cost=0.0), "x", session_id="s", session_data={},
+                cwd=tmp_path, home=tmp_path).exhausted() == "max_cost"
+
+
+async def test_a_cancelled_turn_reports_bobs_usage(tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancel while Bob works: the turn still reads Bob's usage (regression: it reported cost 0)."""
+    import asyncio
+
+    monkeypatch.setenv("BOBOS_FAKE_COST", "0.25")
+    turn = Turn(Definition(name="t", instructions="T", approval="auto"), "SLOW", session_id="sesn_cancel01",
+                session_data={}, cwd=tmp_path / "ws", home=home)
+
+    async def run() -> None:
+        async for _ in turn.events():
+            pass
+
+    task = asyncio.create_task(run())
+    await asyncio.sleep(2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert turn.output["usage"]["cost"] == 0.25 and turn.output["usage"]["num_turns"] == 1
+    assert turn.output["stop_reason"] == "cancelled"
 
 
 # 2. Hook timeouts --------------------------------------------------------------------

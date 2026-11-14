@@ -106,6 +106,43 @@ async def query(*, prompt: str, options: sdk.BobAgentOptions) -> AsyncIterator[A
             bridge.cleanup()
 
 
+class Client:
+    """The fake's `bob_agent_sdk.BobSDKClient`: the calls the runtime makes.
+
+    After `interrupt()`, `receive_response()` gives a `ResultMessage` with stop reason
+    `cancelled` and the cost of one model request, as Bob reports the usage of a turn it stopped.
+    """
+
+    def __init__(self, options: sdk.BobAgentOptions) -> None:
+        self.options = options
+        self._messages: Any = None
+        self._interrupted = False
+
+    async def __aenter__(self) -> "Client":
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        if self._messages is not None:
+            await self._messages.aclose()
+
+    async def query(self, prompt: str) -> None:
+        self._messages = query(prompt=prompt, options=self.options)
+
+    async def interrupt(self) -> None:
+        self._interrupted = True
+        if self._messages is not None:
+            await self._messages.aclose()
+
+    async def receive_response(self) -> AsyncIterator[Any]:
+        if self._interrupted:
+            price = float(os.environ.get(COST_ENV) or 0)
+            yield sdk.ResultMessage(session_id="fake", stop_reason="cancelled", duration_ms=0, num_tool_calls=0,
+                                    result="", num_turns=1, cost=price, total_cost=price)
+            return
+        async for message in self._messages:
+            yield message
+
+
 async def _turn(
     prompt: str, options: sdk.BobAgentOptions, session_id: str, cwd: Path, n: int, started: float
 ) -> AsyncIterator[Any]:
