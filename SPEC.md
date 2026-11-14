@@ -73,6 +73,7 @@ A user gets from nothing to a running agent with one file and one command. Each 
 Features build on the platform. They are not part of its core, and the MVP does not depend on them.
 
 - **Bob IDE and Bob Desktop integration.** A user builds managed agents, starts sessions, and gets results from inside Bob IDE and Bob Desktop. This keeps Bob OS inside the Bob ecosystem.
+- **Projects and teams.** One Bob OS installation serves several teams. Each team works in a project with its own agents, sessions, secrets and members. See "Projects and teams".
 
 ## The MVP
 
@@ -411,6 +412,80 @@ The console is the web UI of Bob OS. It follows two models: the Omnara dashboard
 - The console follows the IBM Bob visual theme: dark navy background, blue-to-purple accents, IBM Plex type.
 
 The console is not part of the MVP path. The CLI comes first.
+
+## Projects and teams
+
+Proposed on 2026-11-14. Not yet agreed, and not built. Today Bob OS has one user and one API token.
+
+### The idea
+
+A **project** is a separate Bob OS workspace for one team. It has its own agents, environments, secrets, sessions and usage, and its own members. A person in one project cannot see or change anything in another project.
+
+One Bob OS installation holds many projects. A team does not need its own installation to be separate from other teams.
+
+### Terms
+
+| Term | Meaning |
+|---|---|
+| **Installation** | One running Bob OS: one server and one database, started with `bobos up`. |
+| **Project** | A workspace inside an installation. Everything a user creates belongs to exactly one project. |
+| **User** | A person who signs in. A user has an identity of their own and can be a member of several projects. |
+| **Member** | A user in a project, with one role there. |
+| **Role** | What a member may do in a project. |
+| **API key** | A credential for scripts and automation. It belongs to one project and has one role. |
+
+### What belongs to a project
+
+| Thing | Rule |
+|---|---|
+| Agents and their versions | Belong to the project. The same agent name can exist in two projects. |
+| Environments | Belong to the project. A built-in `default` environment exists in every project. |
+| Secrets | Belong to the project. A sandbox gets only the secrets of its own project. Each project has its own Bob API key, so cost goes to the right team. |
+| Sessions, events and results | Belong to the project. A session also records the user who started it. |
+| Usage and cost | Counted for each project, each agent and each user. |
+| Sandboxes | A sandbox never serves two projects. |
+
+### Roles
+
+| Role | Can do |
+|---|---|
+| **Viewer** | See agents, environments, sessions and usage. |
+| **Member** | All of Viewer. Start sessions, send messages, answer approvals for sessions they started, get results. |
+| **Maintainer** | All of Member. Create and change agents and environments. Answer approvals and stop sessions of other members. Push results. |
+| **Admin** | All of Maintainer. Manage secrets, members, API keys and limits of the project. Archive the project. |
+
+An **installation admin** creates projects, adds the first admin of each project, and sees the health of the installation. An installation admin does not see the secrets or the sessions of a project unless they are a member of it.
+
+Rules:
+
+- A role is the only source of permissions. There are no permissions for single users or single agents in the first version.
+- A secret value is never readable, by any role.
+- Every change to members, roles, secrets and API keys is recorded with the user and the time.
+
+### Limits
+
+A project admin can set limits for the project: the cost for each month, the number of sessions that run at the same time, and the environments and network modes that agents may use. A session that would pass a limit does not start, and the user sees why.
+
+### On each surface
+
+- **CLI:** a user signs in once (`bobos login`). `bobos projects list` and `bobos projects use <name>` select the project. Every other command works in the selected project.
+- **Console:** a project switcher at the top. All pages show the selected project. A "Members" page and a "Project settings" page appear for admins.
+- **API:** every call is made in one project. A call without access to that project is refused, and it does not reveal whether the thing exists.
+
+### What does not change
+
+- An agent is still a file, and `bobos apply` still creates it.
+- A single person on one machine still starts with one command and no sign-in step. A new installation has one project and one admin, and it behaves as Bob OS does today.
+- The customer can still host all of it. Sign-in works without an outside service, and can use the customer's own identity provider.
+
+### Open points
+
+1. **One installation with many projects, or one installation for each project.** This section proposes the first. The second is what `bobos up --project <name>` does today: a separate server and database for each name. It needs no permission model inside Bob OS, but each team then runs and updates its own stack, and nobody sees across teams.
+2. **The word "project".** The CLI option `--project` already means the installation on this machine. If projects become workspaces, that option gets a new name, for example `--stack`.
+3. **Sign-in.** A local user list with passwords, the customer's identity provider (OIDC), or both. AgentOS has roles and signed tokens that Bob OS can build on.
+4. **Shared things.** Whether an installation can offer agents or environments to all projects, for example a company-wide base environment.
+5. **Approvals.** Whether an agent can require that a role other than the session's starter approves an action.
+6. **Sandbox isolation between projects.** Whether separate projects need more than separate containers, volumes and networks, for example separate hosts.
 
 ## Technology decisions
 
