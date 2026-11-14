@@ -227,3 +227,22 @@ bobos down
 ```
 
 `e2e/run.sh` runs this path against a small public repository and checks each step.
+
+---
+
+## 5. Native sandbox (parallel track)
+
+Goal: run the same turns with **no patches to Agno**. Bob OS owns the sandbox code; Agno's `agno.sandbox` package is not used. This track runs beside the Agno-sandbox track and does not block it. The server selects the backend with `BOBOS_SANDBOX_BACKEND=agno|native`. The default stays `agno` until the native backend passes the same integration tests; then the orchestrator switches the default.
+
+| Part | Folder | Writer |
+|---|---|---|
+| Native sandbox | `sandbox/`, `images/sandbox-native/` | `sandbox-dev` |
+
+Design:
+
+- **Reuse, not copy.** The package `bobos-sandbox` (import `bobos_sandbox`) imports the turn logic of `bobos_agent` (file materialization, workspace and repository handling, the Bob run, the fake Bob mode, the run output of section 2). It does not import `agno.sandbox`.
+- **Storage.** Each session has two named volumes: `<prefix>-<session>-work` mounted at `/workspace`, and `<prefix>-<session>-home` mounted as the home folder, which holds Bob's own state. There are no checkpoint archives. Archiving a session removes its volumes.
+- **Compute.** One container for each turn, named `<prefix>-<session>-<n>`, removed when the turn ends. The volumes carry the session to the next turn.
+- **Runner.** The container runs `python -m bobos_sandbox.runner`. It reads one turn request (the compiled definition, the input, the session data) and control messages (approval decisions, interrupt) as JSON lines on stdin, and writes events and the final result as JSON lines on stdout.
+- **Host side.** `NativeBobAgent(BaseExternalAgent)` takes the section 2 definition, drives the container, relays events as Agno run events, routes approval requests through Agno's human-in-the-loop path, and returns the same run metadata under the key `bobos`. Agno still stores the session and the runs.
+- **Image.** `images/sandbox-native/build.sh` builds `bobos-sandbox-native:<version>` on top of `bobos-sandbox:<version>`.
