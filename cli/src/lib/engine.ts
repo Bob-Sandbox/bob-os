@@ -44,6 +44,29 @@ export function runVisible(
 }
 
 /**
+ * Run a command with its output shown on stderr, and keep the end of that output, so that a
+ * failure can be explained.
+ */
+export function runTee(
+  bin: string,
+  args: string[],
+  opts: { env?: NodeJS.ProcessEnv; cwd?: string } = {},
+): Promise<{ code: number; output: string }> {
+  return new Promise((resolvePromise) => {
+    let output = "";
+    const keep = (d: Buffer) => {
+      process.stderr.write(d);
+      output = (output + d.toString("utf8")).slice(-16_000);
+    };
+    const child = spawn(bin, args, { env: opts.env ?? process.env, cwd: opts.cwd, stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.on("data", keep);
+    child.stderr.on("data", keep);
+    child.on("error", (err) => resolvePromise({ code: 127, output: err.message }));
+    child.on("close", (code) => resolvePromise({ code: code ?? 1, output }));
+  });
+}
+
+/**
  * Pick the container engine. `BOBOS_ENGINE` or a stored choice wins. Otherwise
  * Podman first, then Docker. A `docker` that is a shim for Podman counts as Podman.
  */

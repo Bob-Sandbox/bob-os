@@ -142,7 +142,13 @@ Options of `local up`:
 | `--fake-bob` | Developer flag: sessions run the runtime's fake Bob, which costs no credits. |
 | `--backend native\|agno` | Developer flag: the sandbox backend (default `native`). `agno` needs `--build`, because only the native sandbox image is published. |
 
-The `.env` names both images: `BOBOS_SERVER_IMAGE` and `BOBOS_SANDBOX_IMAGE`. By default they are the published images of `BOBOS_VERSION`. A mirror that you put there stays.
+| `--pull` | Pulls all images again, also those on this machine. A stack built from source goes back to the published images. |
+
+The `.env` names both images: `BOBOS_SERVER_IMAGE` and `BOBOS_SANDBOX_IMAGE`. By default they are the published images of `BOBOS_VERSION`. A mirror that you put there stays. A stack keeps the images it has: after `--build`, later `local up` calls use the local images. Only `local upgrade`, `--pull` or an explicit `--version` change them back to the published images.
+
+`local up` pulls only an image that is not on this machine. `local upgrade` and `--pull` pull every image. The published images are private for now: if the registry refuses them, log in with `podman login ghcr.io` (or `docker login ghcr.io`) and a token that has `read:packages`, or build from source with `--build`.
+
+If `local up` fails, the stack's `.env` stays as it was before the attempt.
 
 `BOBOS_ENGINE=podman|docker` picks the engine. By default `podman compose` is used if it works, else `docker compose`.
 
