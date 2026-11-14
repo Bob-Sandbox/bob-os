@@ -578,6 +578,9 @@ class SandboxManager:
             if firewalled:
                 handle.egress_report = report
                 handle.egress_check = {"mode": policy["mode"]}
+                if report and report.get("warnings"):
+                    # The runner adds them to the turn's output, so the user sees them.
+                    handle.egress_check["warnings"] = list(report["warnings"])
         except BaseException:
             if handle is not None:
                 await handle.finish(5)

@@ -18,7 +18,11 @@ the rules, and without `NET_RAW` it cannot send raw packets past them.
 
 The rules (table `inet bobos`, so the engine's own rules, such as Docker's DNS, stay):
 - Loopback is allowed.
-- DNS (port 53) is allowed only to the name servers in `/etc/resolv.conf`.
+- DNS (port 53) is allowed only to the name servers in `/etc/resolv.conf`, and to the upstream
+  servers of Docker's embedded resolver (the `# ExtServers:` line that Docker writes there).
+  Docker's resolver listens on 127.0.0.11 inside the namespace, and it sends a query for an
+  outside name from this namespace too, to its upstream server (unless that is on the host's
+  loopback). Without this rule `restricted` drops those queries and every name fails to resolve.
 - Outgoing to private, shared, link-local, loopback, multicast and reserved IPv4 ranges is
   dropped: other sandboxes, the server and Postgres, the engine's gateway, and the host
   (`host.containers.internal` is 192.168.127.254 on a Podman machine).
@@ -38,9 +42,11 @@ from __future__ import annotations
 import errno
 import ipaddress
 import json
+import re
 import socket
 import subprocess
 import sys
+import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 MODES = ("isolated", "restricted")
@@ -97,8 +103,35 @@ def nameservers(resolv: str) -> List[str]:
     return servers
 
 
-def resolve_allow(allow: Iterable[str], resolver: Any = socket.getaddrinfo) -> Tuple[List[str], List[str]]:
-    """The public IPv4 addresses and networks the allow list names, and warnings for what was left out."""
+_EXT_SERVERS = re.compile(r"^#\s*ExtServers:\s*\[(.*)\]", re.M)
+
+
+def upstream_servers(resolv: str) -> List[str]:
+    """The IPv4 upstream servers of Docker's embedded resolver, from its `# ExtServers: [...]` line.
+
+    Docker writes for example `# ExtServers: [168.63.129.16]`. A `host(127.0.0.53)` entry is
+    queried from the host's namespace, not from the sandbox's, and needs no rule.
+    """
+    servers: List[str] = []
+    for match in _EXT_SERVERS.finditer(resolv):
+        for item in match.group(1).split():
+            if item.startswith("host("):
+                continue
+            try:
+                if ipaddress.ip_address(item).version == 4 and item not in servers:
+                    servers.append(item)
+            except ValueError:
+                continue
+    return servers
+
+
+def resolve_allow(
+    allow: Iterable[str], resolver: Any = socket.getaddrinfo, resolved: Optional[Dict[str, List[str]]] = None,
+) -> Tuple[List[str], List[str]]:
+    """The public IPv4 addresses and networks the allow list names, and warnings for what was left out.
+
+    `resolved`, when given, receives every host name's answer (all its A records), for the report.
+    """
     allowed: List[str] = []
     warnings: List[str] = []
     for entry in allow:
@@ -116,7 +149,11 @@ def resolve_allow(allow: Iterable[str], resolver: Any = socket.getaddrinfo) -> T
             infos = resolver(entry, None, socket.AF_INET, socket.SOCK_STREAM)
         except OSError as error:
             warnings.append(f"{entry} did not resolve ({error}); it stays blocked")
+            if resolved is not None:
+                resolved[entry] = []
             continue
+        if resolved is not None:
+            resolved[entry] = sorted({info[4][0] for info in infos})
         for info in infos:
             address = info[4][0]
             if is_blocked(address):
@@ -162,13 +199,34 @@ def ruleset(mode: str, dns: List[str], allowed: List[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def apply(policy: Dict[str, Any], resolv_path: str = "/etc/resolv.conf") -> Dict[str, Any]:
-    """Install the rules in this namespace and read them back. Run as root with NET_ADMIN."""
+def dns_check(names: List[str], resolver: Any = socket.getaddrinfo) -> Optional[str]:
+    """None when the first host name still resolves behind the rules, else the error."""
+    for name in names:
+        try:
+            resolver(name, None, socket.AF_INET, socket.SOCK_STREAM)
+            return None
+        except OSError as error:
+            return f"{type(error).__name__}: {error}"
+    return None
+
+
+def apply(policy: Dict[str, Any], resolv_path: str = "/etc/resolv.conf", resolver: Any = socket.getaddrinfo) -> Dict[str, Any]:
+    """Install the rules in this namespace and read them back. Run as root with NET_ADMIN.
+
+    The report says what was resolved, when and through which name servers, so that a turn whose
+    allowed host is blocked can be explained from it.
+    """
     policy = check_policy(policy)
     with open(resolv_path) as handle:
-        dns = nameservers(handle.read())
-    allowed, warnings = resolve_allow(policy["allow"]) if policy["mode"] == "restricted" else ([], [])
-    script = ruleset(policy["mode"], dns, allowed)
+        resolv = handle.read()
+    dns, upstream = nameservers(resolv), upstream_servers(resolv)
+    resolved: Dict[str, List[str]] = {}
+    resolved_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if policy["mode"] == "restricted":
+        allowed, warnings = resolve_allow(policy["allow"], resolver, resolved)
+    else:
+        allowed, warnings = [], []
+    script = ruleset(policy["mode"], dns + [s for s in upstream if s not in dns], allowed)
     # Replace only our own table; a missing table is fine.
     subprocess.run(["nft", "delete", "table", "inet", TABLE], capture_output=True)
     result = subprocess.run(["nft", "-f", "-"], input=script, capture_output=True, text=True)
@@ -177,7 +235,20 @@ def apply(policy: Dict[str, Any], resolv_path: str = "/etc/resolv.conf") -> Dict
     listed = subprocess.run(["nft", "list", "table", "inet", TABLE], capture_output=True, text=True)
     if listed.returncode != 0 or "policy drop" not in listed.stdout:
         raise EgressError("The firewall table is missing after it was installed")
-    return {"mode": policy["mode"], "dns": dns, "allowed": allowed, "warnings": warnings}
+    report: Dict[str, Any] = {
+        "mode": policy["mode"], "dns": dns, "dns_upstream": upstream, "resolved": resolved,
+        "resolved_at": resolved_at, "allowed": allowed, "warnings": warnings,
+    }
+    if resolved:
+        # The same lookup again, now behind the rules: does the sandbox's DNS still work?
+        problem = dns_check([name for name, addresses in resolved.items() if addresses], resolver)
+        report["dns_after_rules"] = problem or "ok"
+        if problem:
+            warnings.append(
+                f"Host names do not resolve behind the sandbox firewall ({problem}); name servers {dns}, "
+                f"upstream {upstream or 'none listed'}. Allowed hosts cannot be reached by name in this turn."
+            )
+    return report
 
 
 # ------------------------------------------------------------- verification

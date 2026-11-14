@@ -396,7 +396,8 @@ for url in sys.argv[1:]:
     try:
         urllib.request.urlopen(url, timeout=4).read(1); print("REACH", url)
     except Exception as e:
-        print("BLOCK", url)
+        # BLOCK plus why: a reset (blocked), or gaierror (the name did not resolve).
+        print("BLOCK", url, type(getattr(e, "reason", e)).__name__)
 """
 
 
@@ -456,7 +457,10 @@ async def test_restricted_network(image: str, prefix: str, targets: Dict[str, st
         assert handle.egress_report["allowed"], handle.egress_report
         out = probe_from(handle.name, image, "https://pypi.org/simple/", "https://example.com/", targets["host"])
         print("\n" + out)
-        assert "REACH https://pypi.org/simple/" in out
+        # The report says what was resolved, when, through which name servers, and whether names
+        # still resolve behind the rules: the next failure explains itself.
+        assert handle.egress_report.get("dns_after_rules") == "ok", handle.egress_report
+        assert "REACH https://pypi.org/simple/" in out, (out, handle.egress_report)
         assert "BLOCK https://example.com/" in out
         assert f"BLOCK {targets['host']}" in out
     finally:

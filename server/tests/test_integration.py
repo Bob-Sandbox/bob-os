@@ -251,7 +251,9 @@ async def test_restricted_environment_allows_only_listed_hosts(settings, backend
                              capture_output=True, text=True, timeout=60)
         assert out.returncode == 0, out.stderr
         allowed, other = out.stdout.split()
-        assert allowed == "open" and other.startswith("blocked"), out.stdout
+        # On failure, show the sandbox's name servers: gaierror means DNS failed, not the allow list.
+        resolv = subprocess.run([ENGINE, "exec", name, "cat", "/etc/resolv.conf"], capture_output=True, text=True).stdout
+        assert allowed == "open" and other.startswith("blocked"), (out.stdout, resolv)
         await client.post(f"/v1/sessions/{s['id']}/interrupt")
         await wait_idle(client, s["id"], timeout=60)
         await client.post(f"/v1/sessions/{s['id']}/archive")

@@ -76,7 +76,7 @@ The rules:
 | Traffic | `isolated` (default, also `open`) | `restricted` |
 |---|---|---|
 | Loopback | allowed | allowed |
-| DNS (port 53) to the name servers in `/etc/resolv.conf` | allowed | allowed |
+| DNS (port 53) to the name servers in `/etc/resolv.conf`, and on Docker to the upstream servers of its embedded resolver (`# ExtServers:` in that file), which forwards a query from the sandbox's own namespace | allowed | allowed |
 | Private, shared, link-local, loopback, multicast and reserved IPv4 ranges: other sandboxes, the server and Postgres, the engine gateway, the host | dropped (TCP gets a reset, so it fails at once) | dropped |
 | IPv6 | dropped (the sandbox networks are IPv4 only) | dropped |
 | Other public addresses | allowed | only the addresses that the `allow` hosts resolve to when the turn starts, and allowed public CIDRs |
@@ -90,7 +90,7 @@ Ports that the host publishes on 127.0.0.1 are no longer reachable from a sandbo
 
 ### `restricted`: what it does and does not do
 
-The allow list is enforced by IP address. The helper resolves each host name once, when the turn starts, with the sandbox's own DNS. It allows those IPv4 addresses on all ports, plus any public CIDRs in the list. Private addresses are never allowed, even when an allowed name resolves to one; the helper's report (`handle.egress_report["warnings"]`) says so.
+The allow list is enforced by IP address. The helper resolves each host name once, when the turn starts, with the sandbox's own DNS. It allows those IPv4 addresses on all ports, plus any public CIDRs in the list. Private addresses are never allowed, even when an allowed name resolves to one; the helper's report (`handle.egress_report["warnings"]`) says so. The report also says what each name resolved to (`resolved`), when (`resolved_at`), through which name servers (`dns`, `dns_upstream`), and whether a name still resolves behind the rules (`dns_after_rules`). Its warnings reach the turn's output (`warnings`).
 
 Limits:
 

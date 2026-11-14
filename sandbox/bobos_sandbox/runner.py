@@ -291,6 +291,8 @@ class Runner:
                 message = "The sandbox network isolation could not be verified: " + "; ".join(problems)
                 self.send(protocol.result(status="error", output=None, data=request["session_data"], error=message))
                 return 2
+            # What the firewall helper found, for example an allowed host that did not resolve.
+            self.warnings += [str(w) for w in request["egress"].get("warnings") or []]
 
         data = merge_session_data(request["session_data"], load_volume_state())
         try:
