@@ -35,6 +35,11 @@ from bobos_server.versioncheck import image_version
 
 # The schemas whose content Bob OS owns: its own tables and Agno's (agents, sessions, runs).
 BACKUP_SCHEMAS = ("bobos", "agno")
+ROOTFUL_WARNING = (
+    "the engine runs as root (rootful). The server container holds its socket, so a process that takes "
+    "over the server container controls the engine, and every container on this host, as root. "
+    "Use rootless Podman for production (docs/operate/deploy.md)"
+)
 
 
 class Failure(Exception):
@@ -190,9 +195,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
         if settings.runner != "fake" and _check(results, "engine", engine_check):
             _check(results, "sandbox image", image_check)
+            rootless = asyncio.run(eng.rootless(binary))
+            if rootless is False:
+                results.append((None, "engine mode", ROOTFUL_WARNING))
     for ok, name, detail in results:
-        print(f"{'ok  ' if ok else 'FAIL'}  {name}: {detail}")
-    return 0 if results and all(ok for ok, _, _ in results) else 1
+        print(f"{'ok  ' if ok else 'WARN' if ok is None else 'FAIL'}  {name}: {detail}")
+    return 0 if results and all(ok is not False for ok, _, _ in results) else 1
 
 
 def _pg_env(settings: Settings) -> dict[str, str]:

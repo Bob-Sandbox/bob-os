@@ -36,6 +36,8 @@ network namespace with nftables rules (`bobos_sandbox.egress`), in this order:
 1. The infra container starts on the shared network. It has no volumes and no secrets, runs
    as nobody, and only waits; it owns the namespace.
 2. The egress helper (`NET_ADMIN`, no volumes, no secrets) joins that namespace and sets the rules.
+   Both helpers run from the server's own sandbox image (`helper_image`), never from an
+   environment's image, so no environment build step runs with `NET_ADMIN`.
 3. Only then the turn container starts, joining the infra container's network and process
    namespaces. It is born behind the firewall: nothing that reads the session volumes, and
    no secret, exists before the rules do. The runner starts as `python -I` from `/`, so
@@ -83,7 +85,7 @@ RUNNER_COMMAND = (PYTHON, "-I", "-m", "bobos_sandbox.runner")
 _ENGINE_ENV = re.compile(
     r"^(PATH|HOME|TMPDIR|USER|SHELL|LD_.*|DYLD_.*|XDG_.*|DOCKER_.*|CONTAINER_.*|CONTAINERS_.*|PODMAN_.*|"
     r"BUILDAH_.*|REGISTRY_AUTH_FILE|SSL_CERT_.*|GO.*|[Hh][Tt][Tt][Pp][Ss]?_[Pp][Rr][Oo][Xx][Yy]|[Nn][Oo]_[Pp][Rr][Oo][Xx][Yy]|"
-    r"[Aa][Ll][Ll]_[Pp][Rr][Oo][Xx][Yy]|BOBOS_ENGINE)$"
+    r"[Aa][Ll][Ll]_[Pp][Rr][Oo][Xx][Yy]|BOBOS_ENGINE)\Z"
 )
 # The infra container: waits until the turn container's processes have come and gone (it
 # shares its process namespace), reaps orphans as process 1, and exits on SIGTERM.
@@ -105,8 +107,11 @@ while time.monotonic() - start < limit:
         break
     time.sleep(0.5)
 """
-_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
-_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+_SIZE = re.compile(r"^[0-9]+[kmg]?\Z")
+# Limits of the helper containers (infra and egress): they run Python and nft, nothing else.
+HELPER_LIMITS = ("--memory", "64m", "--memory-swap", "64m", "--cpus", "0.5")
 # Set by the manager for every container; callers cannot override them.
 _RESERVED_ENV = ("HOME", "BOBOS_WORKSPACE")
 
@@ -230,12 +235,17 @@ class TurnSpec:
     # `container:<infra>` for a firewalled turn: the turn shares the infra network and process namespaces.
     pid: Optional[str] = None
     env_file: Optional[str] = None
+    tmp_size: str = "1g"
 
     def run_args(self) -> List[str]:
         """`run` arguments. Variable values are never here: they come from `env_file`, or for
-        multi-line values, `-e NAME` reads them from the CLI's own environment."""
+        multi-line values, `-e NAME` reads them from the CLI's own environment.
+
+        `--log-driver none`: the engine keeps no copy of the turn's output (unredacted tool
+        output and messages); the manager reads it from the attached stdout and stderr."""
         args = ["run", "-i", "--rm", "--name", self.name, "--user", self.user, "--workdir", "/", "--stop-timeout", "5"]
-        args += ["--read-only", "--tmpfs", "/tmp:rw,mode=1777", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+        args += ["--log-driver", "none", "--read-only", "--tmpfs", f"/tmp:rw,mode=1777,size={self.tmp_size}"]
+        args += ["--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
         args += ["-v", f"{self.work_volume}:{WORKSPACE}", "-v", f"{self.home_volume}:{self.home}"]
         args += ["--network", self.network or "none"]
         if self.pid:
@@ -243,7 +253,8 @@ class TurnSpec:
         if self.cpus:
             args += ["--cpus", str(self.cpus)]
         if self.memory_mb:
-            args += ["--memory", f"{int(self.memory_mb)}m"]
+            # No swap beyond the memory limit.
+            args += ["--memory", f"{int(self.memory_mb)}m", "--memory-swap", f"{int(self.memory_mb)}m"]
         if self.pids_limit:
             args += ["--pids-limit", str(int(self.pids_limit))]
         for key, value in sorted(self.labels.items()):
@@ -372,6 +383,12 @@ class SandboxManager:
         home: The home folder inside the container, where the home volume is mounted.
         cpus, memory_mb, pids_limit: Container limits.
         host_id: Label value naming this server process, for diagnostics.
+        helper_image: The image of the infra and egress helpers: the server's own sandbox
+            image, never an environment's image (the egress helper runs as root with
+            NET_ADMIN). None: the turn's image (for callers without an environment image).
+        tmp_size: Size of the turn container's `/tmp` tmpfs, for example `1g`.
+        egress_block: IPv4 addresses or CIDRs that no firewalled sandbox may reach, in
+            every mode (the operator's `BOBOS_EGRESS_BLOCK`).
     """
 
     def __init__(
@@ -386,10 +403,23 @@ class SandboxManager:
         memory_mb: Optional[int] = 2048,
         pids_limit: Optional[int] = 512,
         host_id: Optional[str] = None,
+        helper_image: Optional[str] = None,
+        tmp_size: str = "1g",
+        egress_block: Sequence[str] = (),
         _engine: Optional[Engine] = None,
     ) -> None:
+        from bobos_sandbox.egress import EgressError, check_block
+
         if not _NAME.match(prefix) or len(prefix) > 30:
             raise ValueError("prefix must be letters, digits, '-', '_' or '.', start with a letter or digit, at most 30 long")
+        if not _SIZE.match(tmp_size):
+            raise ValueError("tmp_size must be a size such as 512m or 1g")
+        try:
+            self.egress_block = check_block(list(egress_block))
+        except EgressError as error:
+            raise ValueError(str(error)) from None
+        self.helper_image = helper_image
+        self.tmp_size = tmp_size
         self.network = parse_network(network)
         if user.split(":")[0] in ("0", "root", ""):
             raise ValueError("The sandbox user must not be root")
@@ -458,21 +488,26 @@ class SandboxManager:
         """The helper container that sets the firewall in the turn container's network namespace."""
         import json
 
-        rules = json.dumps({"mode": policy["mode"], "allow": policy["allow"]}, separators=(",", ":"))
+        rules: Dict[str, Any] = {"mode": policy["mode"], "allow": policy["allow"]}
+        if self.egress_block:
+            rules["block"] = self.egress_block
         return [
             "run", "--rm", "--name", f"{spec.name}-egress", "--network", f"container:{infra_name(spec.name)}",
-            "--user", "0", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--read-only",
-            "--security-opt", "no-new-privileges", "--label", f"{LABEL_SANDBOX}={self.prefix}",
-            "--label", f"{LABEL_SESSION}={spec.session}", spec.image, PYTHON, "-I", "-m", "bobos_sandbox.egress", rules,
+            "--user", "0", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--read-only", "--log-driver", "none",
+            "--security-opt", "no-new-privileges", *HELPER_LIMITS, "--pids-limit", "32",
+            "--label", f"{LABEL_SANDBOX}={self.prefix}", "--label", f"{LABEL_SESSION}={spec.session}",
+            self.helper_image or spec.image, PYTHON, "-I", "-m", "bobos_sandbox.egress",
+            json.dumps(rules, separators=(",", ":")),
         ]
 
     def infra_args(self, spec: "TurnSpec", network: str, max_seconds: float) -> List[str]:
         """The namespace owner: no volumes, no secrets, nobody, read-only, few processes."""
         return [
             "run", "-d", "--rm", "--name", infra_name(spec.name), "--network", network, "--user", "65534:65534",
-            "--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges", "--pids-limit", "16",
+            "--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges", "--log-driver", "none",
+            *HELPER_LIMITS, "--pids-limit", "16",
             "--stop-timeout", "1", "--workdir", "/", *self._label_args({**spec.labels, LABEL_ROLE: "infra"}),
-            spec.image, PYTHON, "-I", "-c", INFRA_SCRIPT, str(READY_TIMEOUT + 60), str(max_seconds),
+            self.helper_image or spec.image, PYTHON, "-I", "-c", INFRA_SCRIPT, str(READY_TIMEOUT + 60), str(max_seconds),
         ]
 
     def turn_spec(
@@ -497,6 +532,7 @@ class SandboxManager:
             labels=self.labels(session_id, turn), network=self.network_name(session_id, turn, network),
             pid=None,
             user=self.user, home=self.home, cpus=self.cpus, memory_mb=self.memory_mb, pids_limit=self.pids_limit,
+            tmp_size=self.tmp_size,
         )
 
     # ------------------------------------------------------------ volumes
@@ -578,6 +614,11 @@ class SandboxManager:
             if firewalled:
                 handle.egress_report = report
                 handle.egress_check = {"mode": policy["mode"]}
+                if self.egress_block:
+                    from bobos_sandbox.egress import PROBES, probe_addresses
+
+                    # The runner checks that the operator's blocked addresses are dropped too.
+                    handle.egress_check["probes"] = [*PROBES, *probe_addresses(self.egress_block)]
                 if report and report.get("warnings"):
                     # The runner adds them to the turn's output, so the user sees them.
                     handle.egress_check["warnings"] = list(report["warnings"])

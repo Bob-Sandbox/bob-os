@@ -158,6 +158,31 @@ One Bob OS installation has one API token and one vault, shared by the whole tea
 
 Read [Security](../security.md) first. It says what the sandbox isolates and what it does not.
 
+### Rootless or rootful engine
+
+The server holds the engine socket. A process that takes over the server container controls the engine with the rights that the engine has. Check which case you have:
+
+```bash
+podman info --format '{{.Host.Security.Rootless}}'
+```
+
+| Output | What holds |
+|---|---|
+| `true` (rootless Podman, as in this guide) | The engine has the rights of the Bob OS user, no more. |
+| `false` (rootful Podman, Docker, and some `podman machine` setups) | The engine runs as root: a process that takes over the server container controls the host as root. |
+
+`bobos-admin doctor` prints a `WARN  engine mode` line when the engine is rootful; the check still passes. On a server, use rootless Podman as Part 1 does.
+
+### Block the server's own addresses
+
+A sandbox never reaches private addresses, but in `open` mode it reaches every public one, also a public or VPN address of the server itself, where another service may listen. Put those addresses, and internal networks that are not in a private range, in `.env`:
+
+```bash
+BOBOS_EGRESS_BLOCK=203.0.113.10,9.0.0.0/8
+```
+
+The list holds IPv4 addresses or CIDRs, comma separated. It applies to every sandbox in both network modes, and the sandbox checks before each turn that these addresses are dropped. Restart the server after a change. `bobos local up` fills this setting on a workstation by itself.
+
 ### TLS with a reverse proxy
 
 TLS is not part of the bundle. Keep `BOBOS_BIND=127.0.0.1` in `.env`, and put a proxy on the same host in front. `bobos.example.com` below is the name users give to `bobos login`; replace it with yours. The server needs no setting for its public name. The event stream (`/v1/sessions/{id}/events/stream`) uses server-sent events, so the proxy must not buffer it and must allow long reads.
@@ -247,7 +272,7 @@ Do not set `BOBOS_BIND=0.0.0.0` on an untrusted network: the API token would cro
 
 ### SELinux
 
-`compose.yaml` runs the server container with `security_opt: label=disable`, because a container with a normal SELinux label cannot open the host's Podman socket. Only the server gets this. If you mount more host files into the server, for example a file for `BOBOS_API_TOKEN_FILE` in place of the token in `.env`, add `:z` to those volume entries. Never relabel the socket itself with `:z` or `:Z`: that breaks Podman.
+`compose.yaml` runs every container with `no-new-privileges` and without capabilities (Postgres keeps CHOWN, SETUID, SETGID, FOWNER and DAC_OVERRIDE for its entrypoint), with memory and process limits (`BOBOS_SERVER_MEMORY`, `BOBOS_POSTGRES_MEMORY` and the `_PIDS` settings in `.env.example`), and the server with a read-only root file system. It runs the server container with `security_opt: label=disable`, because a container with a normal SELinux label cannot open the host's Podman socket. Only the server gets this. If you mount more host files into the server, for example a file for `BOBOS_API_TOKEN_FILE` in place of the token in `.env`, add `:z` to those volume entries. Never relabel the socket itself with `:z` or `:Z`: that breaks Podman.
 
 ## Docker
 
@@ -258,7 +283,7 @@ docker run --rm ghcr.io/bob-sandbox/bobos-server:0.2.0 bobos-admin token create
 docker compose -f compose.yaml -f compose.sandboxes.yaml up -d
 ```
 
-The server finds out by itself whether the socket is Podman's or Docker's. Docker starts the containers at boot when the Docker service is enabled.
+The server finds out by itself whether the socket is Podman's or Docker's. Docker runs as root unless you set up rootless Docker; see [Rootless or rootful engine](#rootless-or-rootful-engine). Docker starts the containers at boot when the Docker service is enabled.
 
 ## Remove Bob OS
 

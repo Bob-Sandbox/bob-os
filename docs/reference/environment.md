@@ -10,16 +10,16 @@ Any other key is refused: `unknown environment key: '<key>'` (HTTP 422, code `un
 |---|---|---|---|
 | `name` | string | required | Lowercase letters, digits and dashes, 1 to 63 characters. `default` is the built-in environment. |
 | `description` | string | `""` | Any text. |
-| `image` | string | the server's sandbox image | The base image, as `registry/name:tag` or with `@sha256:<digest>`, at most 255 characters. Not allowed for `default`. |
+| `image` | string | the server's sandbox image | The base image, as `registry/name:tag` or with `@sha256:<digest>`, at most 255 characters. Not allowed for `default`. When the server sets `BOBOS_ENV_REGISTRIES`, the registry must be one of those hosts (an image without a registry host is from `docker.io`). |
 | `packages.apt` | list of strings | `[]` | Debian packages, installed with `apt-get install --no-install-recommends`. |
 | `packages.pip` | list of strings | `[]` | Python packages, installed with `pip install`. |
 | `packages.npm` | list of strings | `[]` | Node packages, installed with `npm install -g`. |
-| `env` | mapping | `{}` | Variable name to a string value. Names match `[A-Za-z_][A-Za-z0-9_]*`. Values must be strings: quote numbers, for example `CI: "1"`. |
+| `env` | mapping | `{}` | Variable name to a string value. Names match `[A-Za-z_][A-Za-z0-9_]*`, and must not start with `BOBOS_` or `LD_` or be `BOB_API_KEY`. Values must be strings: quote numbers, for example `CI: "1"`. |
 | `secrets` | list of strings | `[]` | Vault secret names that the sandbox gets as environment variables. Names match `[A-Z][A-Z0-9_]*`. |
 | `network.mode` | string | `open` | `open` or `restricted`. |
-| `network.allow` | list of strings | `[]` | Host names or public IPv4 CIDRs. Used only with `restricted`. |
+| `network.allow` | list of strings | `[]` | Host names or public IPv4 CIDRs, each open on TCP ports 80 and 443; `host:port` or `cidr:port` opens that one TCP port instead. Used only with `restricted`. |
 
-A package name is 1 to 200 characters of letters, digits and `@ . _ + : / = < > ~ ^ ! * -`, and starts with a letter, a digit or `@`. A version spec such as `pytest==8.3.0` is allowed.
+A package name is 1 to 200 characters of letters, digits and `@ . _ + : / = < > ~ ^ ! * -`, and starts with a letter, a digit or `@`. A version spec such as `pytest==8.3.0` is allowed. Packages come from the package index only: a URL (`https://...`), a repository (`git+...`, `github:user/repo`, `user/repo` for npm) or a path (`file:...`, a `/` in a pip entry) is refused, unless the server sets `BOBOS_ENV_ALLOW_URL_PACKAGES=1`. A scoped npm package such as `@scope/name` is allowed.
 
 ## Limits
 
@@ -27,6 +27,8 @@ A package name is 1 to 200 characters of letters, digits and `@ . _ + : / = < > 
 |---|---|
 | Size of the environment, as JSON | 700 KB |
 | Image build time | 30 minutes |
+| Image build memory and CPU | 2 GB and 2 CPUs for each build step (on Docker with BuildKit, the engine does not apply them) |
+| `/tmp` in the sandbox | 1 GB (`BOBOS_SANDBOX_TMP_SIZE`), counted in the sandbox's memory |
 | Build log kept for a failed build | The last 64 KB |
 
 ## The `default` environment
@@ -45,7 +47,7 @@ A package name is 1 to 200 characters of letters, digits and `@ . _ + : / = < > 
 | No `packages` | `image`, or the server's sandbox image, unchanged. |
 | `packages` | An image that the server builds on the base image, named `<stack>-env-<name>:<12-character hash>`. A changed environment gets a new hash. |
 
-The build runs `apt-get`, `pip` and `npm` as root, then the image runs as uid 1000.
+The build runs `apt-get`, `pip` and `npm` as root, removes the setuid and setgid bits of every file, then the image runs as uid 1000. The sandbox's firewall helpers always run from the server's sandbox image, not from the environment's image.
 
 ## Statuses
 
@@ -63,14 +65,16 @@ The build runs `apt-get`, `pip` and `npm` as root, then the image runs as uid 10
 | Mode | The sandbox can reach |
 |---|---|
 | `open` | Every public IPv4 address. |
-| `restricted` | Only the addresses that the `allow` hosts resolve to when each turn starts, the public CIDRs in `allow`, the session's repository host, and Bob's service hosts: `api.us-east.bob.ibm.com`, `bob.ibm.com`, `iam.platform.saas.ibm.com`, `iam.cloud.ibm.com` (and the hosts of `BOB_GATEWAY_URL` and `BOB_WEB_LOGIN_URL` when the environment sets them). |
+| `restricted` | Only TCP, to the addresses that the `allow` hosts resolve to when each turn starts and to the public CIDRs in `allow`, on ports 80 and 443 (or the one port of a `host:port` entry); the session's repository host on port 443 (or its URL's port); and Bob's service hosts on port 443: `api.us-east.bob.ibm.com`, `bob.ibm.com`, `iam.platform.saas.ibm.com`, `iam.cloud.ibm.com` (and the hosts of `BOB_GATEWAY_URL` and `BOB_WEB_LOGIN_URL` when the environment sets them). |
+
+The allow list works by address, not by name: every other site on an allowed address is reachable on the same ports. Bob's model API is on shared Cloudflare addresses, so other sites on those addresses are reachable on port 443 in every restricted sandbox.
 
 In both modes:
 
 | Rule | Detail |
 |---|---|
-| Never reachable | Private, shared, link-local, loopback, multicast and reserved IPv4 ranges: other sandboxes, the server, the database and the host. IPv6 except loopback. A private address in `allow` is not allowed either. |
-| DNS | Open to the name servers of the sandbox, in both modes. On Docker this includes the upstream servers of Docker's own resolver, which sends its queries from the sandbox. Port 53 only. |
+| Never reachable | Private, shared, link-local, loopback, multicast and reserved IPv4 ranges: other sandboxes, the server, the database and the host. The addresses in the server's `BOBOS_EGRESS_BLOCK` (the host's public and VPN addresses, internal networks). IPv6 except loopback. A private address in `allow` is not allowed either. |
+| DNS | Open to the name servers of the sandbox, in both modes, for any name. On Docker this includes the upstream servers of Docker's own resolver, which sends its queries from the sandbox. Port 53 only. |
 | Incoming connections | Dropped. |
 | Check before Bob starts | The sandbox checks that the rules are in place. If the check fails, the turn ends and Bob does not run. |
 
@@ -94,6 +98,9 @@ An image built `FROM` the Bob OS sandbox image keeps its labels. A custom base i
 | `image must be an image reference such as registry/name:tag` | An invalid `image`. |
 | `packages.<kind> must be a list of package names` | A package name with spaces or other characters that are not allowed. |
 | `env must be an object of NAME -> string` | A value that is not a string, or a bad variable name. |
+| `env may not set <NAME>: ...` | A name that starts with `BOBOS_` or `LD_`, or `BOB_API_KEY`. |
+| `packages.<kind>: '<entry>' installs from a URL, a repository or a path; ...` (code `url_package_not_allowed`) | A URL, repository or path package without `BOBOS_ENV_ALLOW_URL_PACKAGES=1`. |
+| `image: the registry <host> is not allowed here ...` (code `registry_not_allowed`) | An `image` from a registry that is not in `BOBOS_ENV_REGISTRIES`. |
 | `secrets must be a list of names matching [A-Z][A-Z0-9_]*` | A bad secret name. |
 | `network.mode must be 'open' or 'restricted'` | Another mode. |
-| `network: Invalid allow entry '<entry>'` and other `network: ...` messages | An allow entry with spaces, quotes or `; { } \`. |
+| `network: Invalid allow entry '<entry>'` and other `network: ...` messages | An allow entry that is not a host name or CIDR with an optional `:port` (1 to 65535). |

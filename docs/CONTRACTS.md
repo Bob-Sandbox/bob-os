@@ -188,7 +188,7 @@ Manifest header keys: `name` (required), `description`, `groups`, `mode`, `skill
 | `POST /v1/environments/{name}/rebuild` | | the environment, `status: building`. Builds its image again without the build cache, so packages are fetched anew. 409 `nothing_to_build` for an environment without `packages`, 409 `environment_archived` |
 | `POST /v1/environments/{name}/archive` | | |
 
-An environment named `default` always exists and uses `BOBOS_SANDBOX_IMAGE`. With `packages`, the server builds an image on top of the base image and the environment is `ready` when the build ends. `network.mode: restricted` is accepted and stored; if the MVP cannot enforce it, the response carries a warning that says so.
+An environment named `default` always exists and uses `BOBOS_SANDBOX_IMAGE`. With `packages`, the server builds an image on top of the base image and the environment is `ready` when the build ends. `network.mode: restricted` is enforced by the native backend's firewall: TCP only, to the `allow` hosts and CIDRs on ports 80 and 443 (or the port of a `host:port` entry) and to Bob's hosts on 443 (docs/reference/environment.md). The agno backend stores it but does not enforce it, and the response carries a warning that says so.
 
 ### Secrets
 

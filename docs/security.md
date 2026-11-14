@@ -8,8 +8,10 @@ This page says what Bob OS protects, what it does not, and how to lock an instal
 |---|---|
 | Your machine's files | Bob works in a container with its own workspace volume. It cannot see the host's files. |
 | Other sessions | Each session has its own container and volumes. Sandboxes cannot reach each other. |
-| The Bob OS server, the database and the host | The sandbox firewall drops every private, loopback and link-local address, in every network mode. |
-| The firewall rules | Bob runs as uid 1000 without `NET_ADMIN` or `NET_RAW`, so it cannot change the rules. The sandbox checks the rules before Bob starts. |
+| The Bob OS server, the database and the host | With the native sandbox backend (the default), the sandbox firewall drops every private, loopback and link-local address, and the addresses in `BOBOS_EGRESS_BLOCK`, in both network modes. The `agno` backend sets no firewall. |
+| The firewall rules | Bob runs as uid 1000 without `NET_ADMIN` or `NET_RAW`, so it cannot change the rules. The rules are set by a helper container from the server's own sandbox image, never from an environment's image. The sandbox checks the rules before Bob starts. |
+| The machine's resources | Each turn container has memory (no extra swap), CPU and process limits, and a `/tmp` of limited size (`BOBOS_SANDBOX_TMP_SIZE`). Environment image builds have memory and CPU limits. |
+| Root inside the sandbox | The sandbox image has no setuid or setgid files, and containers run with `no-new-privileges` and no capabilities. |
 | Incoming connections | Dropped. |
 
 ## What the sandbox does not isolate
@@ -17,9 +19,10 @@ This page says what Bob OS protects, what it does not, and how to lock an instal
 | Not protected | What it means |
 |---|---|
 | Secrets inside the sandbox | Bob and every program it runs can read `BOB_API_KEY`, `GIT_TOKEN` and every secret the agent and the environment name. |
-| The internet in `open` mode | The sandbox can reach every public address, so a secret can leave. |
-| DNS | DNS stays open in every mode. Data can leave through DNS queries. |
-| Names in a `restricted` allow list | Rules apply to addresses resolved when the turn starts. Another site on an allowed address is reachable. |
+| Secrets on the engine | While a turn runs, anyone who can run `podman inspect` or `docker inspect` on the engine sees the secret values in the container's environment. |
+| The internet in `open` mode | The sandbox can reach every public address, so a secret can leave. That includes a public or VPN address of the host itself unless it is in `BOBOS_EGRESS_BLOCK`. |
+| DNS | DNS stays open in every mode, and it resolves any name, also in `restricted` mode. Data can leave through DNS queries. |
+| Names in a `restricted` allow list | The allow list works by IP address: rules apply to the addresses that a name resolves to when the turn starts. Every other site on such an address is reachable too. Shared CDN addresses make this wide: Bob's model API is on Cloudflare, so every site that Cloudflare serves from the same addresses is reachable on port 443 in every restricted sandbox. |
 | The repository | With `GIT_TOKEN`, Bob can push to every repository the token can reach. |
 | Bob's own judgment | With `approval: auto`, Bob decides alone which actions to take. |
 
@@ -50,7 +53,16 @@ See [Secrets](guides/secrets.md).
 
 ## The server's access to the container engine
 
-The server starts sandbox containers through the Podman or Docker socket of the host. Access to that socket is access to the host user's containers. On rootless Podman, only root inside the server container can open the user's socket, so the server runs as root in its container. That root has no more rights than the host user who runs Podman. The sandboxes do not run as root.
+The server starts sandbox containers through the Podman or Docker socket of the host. Access to that socket is access to the engine. The server runs as root in its container, because only root there can open the socket. The sandboxes do not run as root. What a process that takes over the server container can do depends on the engine:
+
+| Engine | `podman info` shows | Control over the host |
+|---|---|---|
+| Rootless Podman | `rootless: true` | The host user who runs Podman: that user's containers and files, no more. |
+| Rootful Podman, Docker | `rootless: false` | Root: the engine runs as root, and it can start a container that mounts any host folder. |
+
+A default `podman machine` on macOS can be rootful. `bobos local up` and `bobos-admin doctor` print a warning when the engine is rootful. Use rootless Podman on a server; see [Deploy](operate/deploy.md#rootless-or-rootful-engine).
+
+The server and Postgres containers run with `no-new-privileges`, without capabilities (Postgres keeps the five that its entrypoint needs), and with memory and process limits. The server's root file system is read-only.
 
 A later version moves the sandboxes behind a separate runner, so that the server needs no socket.
 
@@ -59,7 +71,7 @@ A later version moves the sandboxes behind a separate runner, so that the server
 | Mode | Use it for |
 |---|---|
 | `open` | Agents that need any public site, with secrets you accept could leave. |
-| `restricted` | Agents with valuable secrets: allow only the hosts the work needs. |
+| `restricted` | Agents with valuable secrets: allow only the hosts the work needs, on TCP ports 80 and 443 or one named port. |
 
 See [Environment reference](reference/environment.md#network) for the exact rules.
 
@@ -71,6 +83,8 @@ See [Environment reference](reference/environment.md#network) for the exact rule
 - [ ] Keep `.env` at mode 0600, and keep a copy of `BOBOS_VAULT_KEY` apart from the server and the backups.
 - [ ] Give the API token only to people who may see every session and secret name.
 - [ ] Use a fine-grained `GIT_TOKEN` that reaches only the repositories you give to agents.
+- [ ] Set `BOBOS_EGRESS_BLOCK` to the server's public and VPN addresses and to the internal networks that are not in a private range.
+- [ ] Set `BOBOS_ENV_REGISTRIES` to the registries you trust, and leave `BOBOS_ENV_ALLOW_URL_PACKAGES` off.
 - [ ] Use `network.mode: restricted` for environments whose agents hold valuable secrets.
 - [ ] Keep `approval: ask` for agents that run commands on code you care about, and add hooks that refuse dangerous commands.
 - [ ] Set `limits` on every agent.

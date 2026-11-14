@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { networkInterfaces } from "node:os";
 
 export type EngineName = "podman" | "docker";
 
@@ -102,6 +103,69 @@ export function engineSocket(engine: EngineName): string {
     return "/run/podman/podman.sock";
   }
   return "/var/run/docker.sock";
+}
+
+/** Whether the engine runs rootless; undefined when it cannot be told. */
+export function engineRootless(engine: EngineName): boolean | undefined {
+  if (engine === "podman") {
+    const r = run("podman", ["info", "--format", "{{.Host.Security.Rootless}}"]);
+    const v = r.stdout.trim();
+    return r.code === 0 && (v === "true" || v === "false") ? v === "true" : undefined;
+  }
+  const r = run("docker", ["info", "--format", "{{json .SecurityOptions}}"]);
+  return r.code === 0 ? r.stdout.includes("rootless") : undefined;
+}
+
+export const ROOTFUL_WARNING =
+  "The container engine runs as root (rootful). The Bob OS server holds the engine socket, so a process " +
+  "that takes over the server container controls the engine, and every container on this machine, as root. " +
+  "Use rootless Podman where that matters (see docs/operate/deploy.md).";
+
+/**
+ * IPv4 ranges that every sandbox firewall drops already (bobos_sandbox.egress BLOCKED_V4): an
+ * address in them needs no entry in BOBOS_EGRESS_BLOCK.
+ */
+const BLOCKED_V4 = [
+  "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+  "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24",
+  "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+];
+
+function ipv4Number(address: string): number | undefined {
+  const parts = address.split(".");
+  if (parts.length !== 4 || !parts.every((p) => /^[0-9]{1,3}$/.test(p) && Number(p) < 256)) return undefined;
+  return parts.reduce((n, p) => n * 256 + Number(p), 0);
+}
+
+function inCidr(address: string, cidr: string): boolean {
+  const [base, bits] = cidr.split("/");
+  const a = ipv4Number(address);
+  const b = ipv4Number(base!);
+  if (a === undefined || b === undefined) return false;
+  const size = 2 ** (32 - Number(bits));
+  return Math.floor(a / size) === Math.floor(b / size);
+}
+
+/**
+ * The value of BOBOS_EGRESS_BLOCK: the operator's entries, plus this machine's IPv4 addresses
+ * that are not loopback and not in a range that the firewall drops anyway (a VPN or public
+ * address, which a sandbox could otherwise reach in open mode).
+ */
+export function egressBlock(current: string | undefined, addresses: string[]): string {
+  const entries = (current ?? "").split(",").map((e) => e.trim()).filter(Boolean);
+  for (const a of addresses) {
+    if (ipv4Number(a) === undefined || BLOCKED_V4.some((c) => inCidr(a, c))) continue;
+    if (!entries.includes(a) && !entries.includes(`${a}/32`)) entries.push(a);
+  }
+  return entries.join(",");
+}
+
+/** The IPv4 addresses of this machine's network interfaces, loopback excluded. */
+export function hostAddresses(): string[] {
+  return Object.values(networkInterfaces())
+    .flat()
+    .filter((i) => i && i.family === "IPv4" && !i.internal)
+    .map((i) => i!.address);
 }
 
 /** Names of the resources of one stack that the CLI handles itself (not through compose). */

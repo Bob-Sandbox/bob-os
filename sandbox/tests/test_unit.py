@@ -153,17 +153,102 @@ def test_egress_helper_args() -> None:
     assert "NET_ADMIN" not in spec.run_args()
 
 
+def test_helpers_run_from_the_servers_image_with_limits_and_no_log() -> None:
+    """Audit: the root NET_ADMIN egress helper and the infra helper ran the environment's image."""
+    m = manager(helper_image="ghcr.io/bob-sandbox/bobos-sandbox:0.2.1", egress_block=["9.0.0.0/8"])
+    spec = m.turn_spec("sesn_abc", 2, "localhost/bobos-env-x:abc", {})
+    egress_args = m.egress_args(spec, {"mode": "isolated", "allow": []})
+    infra = m.infra_args(spec, "bobos-sbx-net", 100)
+    for args in (egress_args, infra):
+        pairs = list(zip(args, args[1:]))
+        assert "ghcr.io/bob-sandbox/bobos-sandbox:0.2.1" in args and "localhost/bobos-env-x:abc" not in args
+        assert ("--log-driver", "none") in pairs and ("--memory", "64m") in pairs and ("--memory-swap", "64m") in pairs
+        assert ("--cpus", "0.5") in pairs and "--pids-limit" in args
+    assert egress_args[-1] == '{"mode":"isolated","allow":[],"block":["9.0.0.0/8"]}'
+    # Without a helper image (a library caller), the turn's image is used.
+    assert "img:1" in manager().egress_args(manager().turn_spec("s", 1, "img:1", {}), {"mode": "isolated", "allow": []})
+
+
+def test_turn_container_limits_and_no_engine_log() -> None:
+    args = manager(tmp_size="512m", memory_mb=1024).turn_spec("s", 1, "img:1", {}).run_args()
+    pairs = list(zip(args, args[1:]))
+    assert ("--log-driver", "none") in pairs
+    assert ("--tmpfs", "/tmp:rw,mode=1777,size=512m") in pairs
+    assert ("--memory", "1024m") in pairs and ("--memory-swap", "1024m") in pairs
+    default = manager().turn_spec("s", 1, "i", {}).run_args()
+    assert ("--tmpfs", "/tmp:rw,mode=1777,size=1g") in list(zip(default, default[1:]))
+    for bad in ({"tmp_size": "1 g"}, {"tmp_size": "1g\n"}, {"egress_block": ["::1"]}, {"egress_block": ["x"]}):
+        with pytest.raises(ValueError):
+            manager(**bad)
+
+
+def test_names_with_a_trailing_newline_are_refused() -> None:
+    """`$` matches before a trailing newline; the patterns end with \\Z."""
+    from bobos_sandbox.manager import parse_network
+
+    with pytest.raises(ValueError):
+        parse_network("my-net\n")
+    with pytest.raises(ValueError):
+        manager().turn_spec("s", 1, "img", {"NAME\n": "x"})
+    with pytest.raises(ValueError):
+        SandboxManager("bobos-sbx\n")
+    assert safe_name("abc\n") != "abc\n"
+
+
 def test_egress_ruleset() -> None:
     from bobos_sandbox import egress
 
-    rules = egress.ruleset("isolated", ["10.89.0.1"], [])
+    rules = egress.ruleset("isolated", ["10.89.0.1"], {})
     assert "policy drop" in rules and 'oifname "lo" accept' in rules
     assert "ip daddr { 10.89.0.1 } udp dport 53 accept" in rules
     assert "192.168.0.0/16" in rules and "10.0.0.0/8" in rules and "meta nfproto ipv6 drop" in rules
     assert rules.index("udp dport 53") < rules.index("10.0.0.0/8, ") < rules.rindex("    accept")
-    restricted = egress.ruleset("restricted", [], ["151.101.0.223"])
-    assert "ip daddr { 151.101.0.223 } accept" in restricted
+    restricted = egress.ruleset("restricted", [], {"151.101.0.223": [80, 443]})
+    assert "ip daddr { 151.101.0.223/32 } tcp dport { 80, 443 } accept" in restricted
     assert "\n    accept\n" not in restricted
+
+
+def test_restricted_allows_tcp_80_and_443_or_the_named_port() -> None:
+    """Audit: an allowed address was open on every port and protocol."""
+    from bobos_sandbox import egress
+
+    def resolver(host: str, *args: Any) -> List[Any]:
+        table = {"example.com": ["93.184.215.14"], "api.us-east.bob.ibm.com": ["104.18.1.1", "104.18.2.1"]}
+        return [(None, None, None, None, (a, 0)) for a in table[host]]
+
+    allowed, warnings = egress.resolve_allow(
+        ["example.com", "example.com:8443", "api.us-east.bob.ibm.com:443", "1.2.3.0/24:22"], resolver=resolver)
+    assert warnings == []
+    assert allowed == {"93.184.215.14": [80, 443, 8443], "104.18.1.1": [443], "104.18.2.1": [443], "1.2.3.0/24": [22]}
+    rules = egress.ruleset("restricted", [], allowed)
+    assert "ip daddr { 104.18.1.1/32, 104.18.2.1/32 } tcp dport { 443 } accept" in rules
+    assert "ip daddr { 1.2.3.0/24 } tcp dport { 22 } accept" in rules
+    assert "tcp dport { 80, 443, 8443 } accept" in rules
+    # Nothing is accepted without a TCP port: no UDP, no other protocol.
+    accepts = [line for line in rules.splitlines() if line.endswith(" accept") and "daddr" in line and "dport 53" not in line]
+    assert accepts and all("tcp dport {" in line for line in accepts)
+    for bad in ("example.com:0", "example.com:70000", "example.com:http", ":443", "a:b:c"):
+        with pytest.raises(egress.EgressError):
+            egress.check_policy({"mode": "restricted", "allow": [bad]})
+    assert egress.check_policy({"mode": "restricted", "allow": ["example.com:8443"]})["allow"] == ["example.com:8443"]
+
+
+def test_operator_block_list_is_dropped_in_every_mode() -> None:
+    """Audit: an open sandbox reached the host's VPN address (9.x), which is not a private range."""
+    from bobos_sandbox import egress
+
+    policy = egress.check_policy({"mode": "isolated", "block": ["9.1.2.3", "9.0.0.0/8", "10.1.2.3", "203.0.113.9/32"]})
+    assert policy["block"] == ["9.1.2.3/32", "9.0.0.0/8", "10.1.2.3/32", "203.0.113.9/32"]
+    for mode, allowed in (("isolated", {}), ("restricted", {"9.1.2.3": [443]})):
+        rules = egress.ruleset(mode, [], allowed, policy["block"])
+        drop = next(line for line in rules.splitlines() if line.endswith(" drop") and "daddr" in line)
+        # Overlaps are merged (nft refuses overlapping intervals in one set): 9.1.2.3 is in 9.0.0.0/8.
+        assert "9.0.0.0/8" in drop and "9.1.2.3" not in drop and "10.1.2.3" not in drop
+        assert rules.index(drop) < rules.index("accept\n", rules.index(drop))
+    assert egress.probe_addresses(["9.1.2.3/32", "9.0.0.0/8"]) == ["9.1.2.3", "9.0.0.1"]
+    for bad in (["::1"], ["nine"], "9.0.0.0/8"):
+        with pytest.raises(egress.EgressError):
+            egress.check_policy({"mode": "isolated", "block": bad})
     assert egress.nameservers("nameserver 10.89.0.1\nnameserver ::1\nsearch x\n") == ["10.89.0.1"]
 
 
@@ -187,7 +272,7 @@ def test_egress_lets_dockers_resolver_reach_its_upstream_servers() -> None:
     assert egress.upstream_servers(DOCKER_RESOLV) == ["168.63.129.16", "10.1.2.3"]
     assert egress.upstream_servers("nameserver 10.89.0.1\n") == []  # Podman: aardvark-dns on the gateway
     assert egress.upstream_servers("# ExtServers: [host(127.0.0.53)]\n") == []
-    rules = egress.ruleset("restricted", ["127.0.0.11", "168.63.129.16"], ["151.101.0.223"])
+    rules = egress.ruleset("restricted", ["127.0.0.11", "168.63.129.16"], {"151.101.0.223": [80, 443]})
     assert "ip daddr { 127.0.0.11, 168.63.129.16 } udp dport 53 accept" in rules
     assert "ip daddr { 127.0.0.11, 168.63.129.16 } tcp dport 53 accept" in rules
     # Only port 53: other traffic to the upstream server is still dropped.
@@ -247,7 +332,7 @@ def test_egress_allow_list_never_allows_private() -> None:
 
     allowed, warnings = egress.resolve_allow(
         ["pypi.org", "bobos-server", "both", "nowhere", "1.2.3.0/24", "10.0.0.0/8"], resolver=fake_resolver)
-    assert allowed == ["151.101.0.223", "8.8.8.8", "1.2.3.0/24"]
+    assert list(allowed) == ["151.101.0.223", "8.8.8.8", "1.2.3.0/24"]
     assert len(warnings) == 4
     assert egress.default_gateway("Iface\tDestination\tGateway\neth0\t00000000\t0159590A\n") == "10.89.89.1"
 
@@ -525,6 +610,14 @@ async def test_start_turn_order_puts_the_firewall_first(monkeypatch: pytest.Monk
     assert ("--network", "container:bobos-sbx-sesn_x-1-infra") in pairs and ("--pid", "container:bobos-sbx-sesn_x-1-infra") in pairs
     assert ["env-file", "BOB_API_KEY=sk-1\n"] in calls
     assert handle.egress_check == {"mode": "isolated"} and handle.ready["type"] == "ready"
+    handle.close_stdin()
+    await handle.wait(10)
+    await handle.finish(5)
+
+    # With an operator block list, the runner's check probes those addresses too.
+    m = SandboxManager("bobos-sbx", egress_block=["9.1.2.3"], _engine=FakeEngine(binary="podman", podman=True))
+    handle = await m.start_turn("sesn_y", 1, "img:1", {"BOB_API_KEY": "sk-1"})
+    assert handle.egress_check["probes"][-1] == "9.1.2.3" and "10.0.0.1" in handle.egress_check["probes"]
     handle.close_stdin()
     await handle.wait(10)
 
