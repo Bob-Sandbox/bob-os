@@ -3,7 +3,7 @@ import type { Command } from "commander";
 import { enc, type ApiClient } from "../lib/api.js";
 import { act, clientOf, Exit } from "../lib/context.js";
 import { loadDefinitions, type Definition } from "../lib/manifest.js";
-import { info, print, printJson, wantsJson } from "../lib/output.js";
+import { info, print, printJson, wantsJson, writeSuccess } from "../lib/output.js";
 import { sleep } from "../lib/events.js";
 import { countChanges, renderPlan, type PlanItem } from "../lib/plan.js";
 import { confirm } from "../lib/prompt.js";
@@ -130,7 +130,7 @@ async function apply(cmd: Command, path: string, opts: { dryRun?: boolean; yes?:
     if (!json) {
       const v = done.kind === "agent" && done.version !== undefined ? ` version ${done.version}` : "";
       const st = done.status && done.status !== "ready" ? ` (${done.status})` : "";
-      print(chalk.green(`${done.action === "create" ? "Created" : done.action === "update" ? "Updated" : "Applied"} ${done.kind} ${done.name}${v}${st}`));
+      writeSuccess(`${done.action === "create" ? "Created" : done.action === "update" ? "Updated" : "Applied"} ${done.kind} ${done.name}${v}${st}`);
     }
   }
   await afterApply(client, defs, plan, opts.wait, json);

@@ -138,7 +138,7 @@ def test_the_sdk_timeout_cannot_cancel_a_hook_first(tmp_path: Path, home: Path) 
     assert options.hooks["PreToolUse"][0].timeout is None
 
 
-# 3. The SDK's rewrite of a tracked .bob/settings.json is never committed -------------------
+# 3. A tracked .bob/settings.json is never changed (the SDK's hooks are in Bob's global settings)
 
 SETTINGS = '{\n    "ibm-bob-shell": {"note": "café"},\n    "hooks": {}\n}'
 
@@ -152,35 +152,6 @@ async def test_tracked_bob_settings_is_not_committed(tmp_path: Path, home: Path)
     assert run.status.value == "COMPLETED", run.content
     assert run_result(run)["workspace"]["changed_files"] == [{"path": "fake-1.txt", "status": "A"}]
     assert (ws / "settings.json").read_text() == SETTINGS
-
-
-async def test_without_the_restore_the_fake_shows_the_sdk_rewrite(
-    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Proves the fake runs the SDK's real bridge path (the finding's scenario).
-    monkeypatch.setattr(Workspace, "restore_sdk_settings", lambda self, before: None)
-    ws = tmp_path / "ws" / ".bob"
-    ws.mkdir(parents=True)
-    (ws / "settings.json").write_text(SETTINGS)
-    run = await collect(sqlite_agent(tmp_path), "hello", "sesn_settings2")
-    assert {"path": ".bob/settings.json", "status": "M"} in run_result(run)["workspace"]["changed_files"]
-
-
-def test_restore_keeps_bobs_edit_and_drops_a_leftover_bridge(tmp_path: Path) -> None:
-    from bob_agent_sdk._hooks import bridge_group
-
-    ws = Workspace(tmp_path, "s", {"path": str(tmp_path)})
-    path = tmp_path / ".bob" / "settings.json"
-    path.parent.mkdir()
-    before = SETTINGS.encode()
-    # A cut-off turn left the bridge in place, and Bob changed nothing: original bytes come back.
-    path.write_text(json.dumps({"ibm-bob-shell": {"note": "café"}, "hooks": {"PreToolUse": [bridge_group()]}}))
-    ws.restore_sdk_settings(before)
-    assert path.read_bytes() == before
-    # Bob added a setting: it stays, the bridge goes.
-    path.write_text(json.dumps({"ibm-bob-shell": {"note": "x"}, "hooks": {"Stop": [bridge_group()]}}))
-    ws.restore_sdk_settings(before)
-    assert json.loads(path.read_text()) == {"ibm-bob-shell": {"note": "x"}}
 
 
 # 4. An incomplete first clone does not block the session ---------------------------------

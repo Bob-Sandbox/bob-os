@@ -24,21 +24,24 @@ export function findSourceRoot(env: NodeJS.ProcessEnv = process.env): string {
     dir = parent;
   }
   throw new Error(
-    "Cannot find the Bob OS repository to build the images from. Set BOBOS_SOURCE to its folder, or use --no-build with images that exist.",
+    "Cannot find the Bob OS repository to build the images from. Set BOBOS_SOURCE to its folder, or use `bobos local up` without --build to pull the published images.",
   );
 }
 
-/** The CLI's own version from its package.json. */
+declare const __BOBOS_VERSION__: string | undefined;
+
+/**
+ * The CLI's version. A build reads the repository's `VERSION` file into the code. From
+ * source, the `VERSION` file of the repository is read at run time.
+ */
 export function cliVersion(): string {
+  if (typeof __BOBOS_VERSION__ === "string") return __BOBOS_VERSION__;
   let dir = dirname(fileURLToPath(import.meta.url));
   for (;;) {
-    const p = join(dir, "package.json");
-    if (existsSync(p)) {
-      const pkg = JSON.parse(readFileSync(p, "utf8")) as { name?: string; version?: string };
-      if (pkg.name === "bobos" && pkg.version) return pkg.version;
-    }
+    const p = join(dir, "VERSION");
+    if (existsSync(p) && existsSync(join(dir, "cli"))) return readFileSync(p, "utf8").trim();
     const parent = dirname(dir);
-    if (parent === dir) return "0.0.0";
+    if (parent === dir) return "0.0.0-dev";
     dir = parent;
   }
 }

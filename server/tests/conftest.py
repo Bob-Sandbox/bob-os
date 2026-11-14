@@ -42,6 +42,17 @@ def database_url():
     admin.dispose()
 
 
+def migrate(url: str) -> None:
+    """What `bobos-admin migrate` does; the server only checks the schema."""
+    from bobos_server import migrations
+
+    engine = create_engine(url)
+    try:
+        migrations.migrate(engine)
+    finally:
+        engine.dispose()
+
+
 def make_settings(database_url: str, **overrides):
     from bobos_server.config import Settings
 
@@ -56,6 +67,7 @@ def make_settings(database_url: str, **overrides):
 async def running_app(settings, runner=None):
     from bobos_server.app import create_app
 
+    migrate(settings.database_url)
     app = create_app(settings, runner=runner)
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)

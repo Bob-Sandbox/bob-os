@@ -21,7 +21,7 @@ BOBOS_PROJECT=bobos-dev BOBOS_PORT=7701 e2e/api-smoke.sh           # curl checks
 BOBOS_PROJECT=bobos-dev e2e/dev-down.sh --volumes                  # --volumes also deletes the data
 ```
 
-`dev-up.sh` builds the images it needs if they are missing. For `native`, that is `bobos-sandbox:<version>`, then `bobos-sandbox-native:<version>` on top of it, then `bobos-server:<version>` (unpatched). With `BOBOS_SANDBOX_BACKEND=agno` it uses `bobos-sandbox:<version>` and `bobos-server:<version>-agno`, which `BOBOS_AGNO_PATCHES=1 images/server/build.sh bobos-server:<version>-agno` builds with the patches. It writes the API token, the vault key and the database password to `~/.bobos-dev/<project>.env` (mode 0600), and then starts these resources:
+`dev-up.sh` builds the images it needs if they are missing. See `images/README.md` for the images: `images/sandbox/build.sh` builds the native sandbox `bobos-sandbox:<version>` (`BOBOS_SANDBOX_TARGET=agno` the agno one, `bobos-sandbox:<version>-agno`), and `images/server/build.sh` the server (`BOBOS_AGNO_PATCHES=1` for agno, `bobos-server:<version>-agno`). The server needs `bobos-admin migrate` before it starts. The deployment bundle in `deploy/` is the way to run a stack; `dev-up.sh` is the developer path. It writes the API token, the vault key and the database password to `~/.bobos-dev/<project>.env` (mode 0600), and then starts these resources:
 
 | Resource | Name |
 |---|---|
@@ -49,29 +49,36 @@ cd server && uv sync     # unpatched Agno: the native backend
 # for BOBOS_SANDBOX_BACKEND=agno: sh ../runtime/agno-patches/apply.sh .venv/lib/python3.12/site-packages
 # (undo with: uv sync --reinstall-package agno)
 export BOBOS_DATABASE_URL=postgresql+psycopg://bobos:bobos@127.0.0.1:25701/bobos BOBOS_API_TOKEN=... \
-       BOBOS_VAULT_KEY=... BOBOS_SANDBOX_IMAGE=localhost/bobos-sandbox-native:0.1.0 \
+       BOBOS_VAULT_KEY=... BOBOS_SANDBOX_IMAGE=localhost/bobos-sandbox:0.2.0 \
        BOBOS_CHECKPOINT_DIR=$HOME/.bobos-dev/checkpoints BOBOS_PROJECT=bobos-dev BOBOS_ENGINE=podman
-uv run bobos-server          # or: uv run uvicorn bobos_server.app:create_app --factory --port 7701
+uv run bobos-admin migrate && uv run bobos-server          # or: uv run uvicorn bobos_server.app:create_app --factory --port 7701
 ```
 
 ## Configuration
 
+The full list is in `docs/CONTRACTS.md` section 1, and `deploy/.env.example` documents the bundle's settings. The server checks every setting at start and exits with one message that lists each problem.
+
 | Variable | Meaning |
 |---|---|
-| `BOBOS_DATABASE_URL` | Postgres URL (required). |
-| `BOBOS_API_TOKEN` | Bearer token for every route except health (required). |
-| `BOBOS_VAULT_KEY` | Fernet key that encrypts secrets (required). |
+| `BOBOS_DATABASE_URL` | Postgres URL. Or `BOBOS_DB_HOST` with `POSTGRES_PASSWORD` (or `_FILE`), `POSTGRES_USER`, `POSTGRES_DB`, as the bundle does. |
+| `BOBOS_API_TOKEN` / `BOBOS_API_TOKEN_FILE` | Bearer token for every route except health (required). |
+| `BOBOS_VAULT_KEY` / `BOBOS_VAULT_KEY_FILE` | Fernet key that encrypts secrets (required). |
 | `BOBOS_SANDBOX_BACKEND` | `native` (default) or `agno`. |
-| `BOBOS_SANDBOX_IMAGE` | Image of the `default` environment, and the base of environments with `packages`. The default is `bobos-sandbox-native:0.1.0` (native) or `bobos-sandbox:0.1.0` (agno). Use the name the engine reports, for example `localhost/bobos-sandbox-native:0.1.0`. |
+| `BOBOS_SANDBOX_IMAGE` | Image of the `default` environment, and the base of environments with `packages`. Default `ghcr.io/bob-sandbox/bobos-sandbox:<server version>` (`bobos-sandbox:<version>-agno` for agno). Use the name the engine reports, for example `localhost/bobos-sandbox:0.2.0` for a local build. |
+| `BOBOS_ALLOW_VERSION_MISMATCH=1` | Allow a sandbox image whose version label differs from the server's. |
 | `BOBOS_CHECKPOINT_DIR` | Checkpoint folder for the agno backend (default `/var/lib/bobos/checkpoints`). |
-| `BOBOS_PROJECT` | Name prefix of everything the server creates (default `bobos`). Sandboxes are `<project>-sbx-*`. |
-| `BOBOS_ENGINE` | Engine CLI: `podman`, `podman-remote` or `docker` (the image default is `podman-remote`). |
+| `BOBOS_PROJECT` | The stack name, the prefix of everything the server creates (else `COMPOSE_PROJECT_NAME`, else `bobos`). Sandboxes are `<project>-sbx-*`. |
+| `BOBOS_ENGINE` | Engine CLI: `podman`, `podman-remote` or `docker`. Empty: the first one that answers. |
 | `DOCKER_HOST` / `CONTAINER_HOST` | The engine socket inside the server container. |
 | `BOBOS_FAKE_BOB=1` | Every sandbox runs the runtime's scripted fake Bob. Costs no credits. |
 | `BOBOS_RUNNER=fake` | Use an in-process fake runner with no containers (API tests only). |
-| `BOBOS_PORT`, `BOBOS_HOST` | Listen address (default `0.0.0.0:7700`). |
+| `BOBOS_BIND`, `BOBOS_PORT` | Listen address (default `127.0.0.1:7700`; the image sets `0.0.0.0`). `BOBOS_HOST` is the old name of `BOBOS_BIND`. |
 
-Agno's tables are in the Postgres schema `agno`, and the Bob OS tables are in the schema `bobos`.
+Agno's tables are in the Postgres schema `agno`, and the Bob OS tables are in the schema `bobos`. The server does not create tables. `bobos-admin migrate` creates and updates the `bobos` schema (`migrations.py`, versions in `bobos.schema_version`) and adopts a database made by a server before 0.2. Agno creates its own tables when it first needs them.
+
+## bobos-admin
+
+`bobos-admin` (`admin.py`) is the operator's tool: `migrate`, `token create`, `vault create-key`, `vault rotate-key --new-key-file <f|->`, `doctor`, `backup --out <f|->`, `restore --in <f|->`, `version`. It reads the same settings as the server and works without the API. `docs/DISTRIBUTION.md` section 4 and `deploy/README.md` show how to use it. `backup` and `restore` use `pg_dump`, `pg_restore` and `psql`, which are in the server image but need not be on a developer machine.
 
 ## Code
 
@@ -86,6 +93,11 @@ Agno's tables are in the Postgres schema `agno`, and the Bob OS tables are in th
 | `sessions.py` | The state machine, the event log, the background turns, the live stream, and restart recovery |
 | `eventmap.py` | The mapping from Agno run events to Bob OS events |
 | `runner.py` | `TurnRunner`: `NativeRunner` (native), `SandboxRunner` (agno) and `FakeRunner` (tests) |
+| `config.py` | Settings from the environment |
+| `migrations.py` | The versioned schema |
+| `admin.py` | `bobos-admin` |
+| `stack.py` | `/v1/status`, `/v1/usage`, `/v1/sandboxes` and sandbox stop |
+| `versioncheck.py` | The guard that the sandbox image has the server's version |
 
 ## Behaviour that the contract does not spell out
 
@@ -108,7 +120,7 @@ Agno's tables are in the Postgres schema `agno`, and the Bob OS tables are in th
 | Level | Command (in `server/`) | Needs |
 |---|---|---|
 | Unit and API (fake runner) | `uv run pytest` | Postgres at `BOBOS_TEST_DATABASE_URL` (default `postgresql+psycopg://bobos:bobos@127.0.0.1:25701/bobos`) |
-| Integration (fake Bob, real sandboxes) | `uv run pytest -m integration` | Also the engine and the images. It runs every test on both backends: native with `localhost/bobos-sandbox-native:0.1.0`, and agno with `localhost/bobos-sandbox:0.1.0`, which is skipped unless the venv is patched. `BOBOS_TEST_BACKENDS=native` limits the run |
+| Integration (fake Bob, real sandboxes) | `uv run pytest -m integration` | Also the engine and the images. It runs every test on both backends: native with `localhost/bobos-sandbox:<version>`, and agno with `localhost/bobos-sandbox:<version>-agno`, which is skipped unless the venv is patched. `BOBOS_TEST_BACKENDS=native` limits the run |
 | Paid (real Bob, one turn) | `uv run --env-file ../../bob-agent-sdk/.env pytest -m paid` | Also `BOB_API_KEY`. Costs credits |
 | API smoke against a stack | `e2e/api-smoke.sh` | A stack from `dev-up.sh --fake-bob` |
 | Acceptance (CONTRACTS section 4) | `e2e/run.sh` | The built `bobos` CLI. `BOBOS_SANDBOX_BACKEND=agno` tests the other backend |

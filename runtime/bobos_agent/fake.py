@@ -20,8 +20,9 @@ Words in the input change the turn:
 - `MANY`: the turn needs 3 model requests instead of 1. Each request costs
   `$BOBOS_FAKE_COST` Bobcoins (default 0). `max_turns` and `max_cost` stop the turn
   as bob-agent-sdk does, with `stop_reason` `max_turns` or `max_cost`.
-- With hooks on (always, from the runtime), the SDK's hook bridge is installed in
-  `.bob/settings.json` of the working directory and removed at the end, as with real Bob.
+- With hooks on (always, from the runtime), the SDK's hook bridge is installed where
+  `hook_scope` says (the runtime uses Bob's global settings) and removed at the end, as
+  with real Bob.
 
 The fake keeps its sessions in `$HOME/.bobos/fake-bob.json`, which is in the
 sandbox's checkpointed native root. Resuming a session that file does not hold
@@ -83,18 +84,24 @@ async def query(*, prompt: str, options: sdk.BobAgentOptions) -> AsyncIterator[A
     path.write_text(json.dumps(state))
 
     # As the real client does: with hooks on, the SDK installs its hook bridge in the
-    # workspace's .bob/settings.json and rewrites the file when the session closes.
-    bridge = None
-    if options.hooks is not None:
-        from bob_agent_sdk._workspace import WorkspaceFiles
+    # settings file that `hook_scope` names and removes it when the session closes. The
+    # workspace's own files object cleans up after dead sessions, also old in-workspace state.
+    from bob_agent_sdk._workspace import GLOBAL_SETTINGS, WorkspaceFiles
 
-        bridge = WorkspaceFiles(str(cwd))
-        bridge.add_hook_bridge()
+    workspace = WorkspaceFiles(str(cwd))
+    bridge = None
+    if options.hooks is not None and options.hook_scope == "global":
+        bridge = WorkspaceFiles(str(Path.home()))
+        bridge.add_hook_bridge(GLOBAL_SETTINGS)
         bridge.install()
+    elif options.hooks is not None:
+        workspace.add_hook_bridge()
+    workspace.install()
     try:
         async for message in _turn(prompt, options, session_id, cwd, n, started):
             yield message
     finally:
+        workspace.cleanup()
         if bridge is not None:
             bridge.cleanup()
 

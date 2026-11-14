@@ -512,3 +512,48 @@ async def test_approval_with_a_long_base64_tool_call_id(database_url):
         answered = [e["data"] for e in evts if e["type"] == "user.approval"][0]
         assert requested["approval_id"] == answered["approval_id"] == approval["id"]
         assert requested["tool_call_id"] == answered["tool_call_id"] == approval["tool_call_id"]
+
+
+async def _joined(client, sid):
+    """The `stream.joined` event of a new stream on a session. The session is archived to end
+    the stream (closing an ASGI stream from the client side does not end the server generator)."""
+    found = []
+
+    async def read():
+        async with client.stream("GET", f"/v1/sessions/{sid}/events/stream?after=0") as response:
+            async for line in response.aiter_lines():
+                if line.startswith("data: "):
+                    event = json.loads(line[6:])
+                    if event["type"] == "stream.joined":
+                        found.append(event)
+                    if event["type"] == "session.state" and event["data"]["state"] == "ended":
+                        return
+
+    reader = asyncio.create_task(read())
+    for _ in range(100):
+        if found:
+            break
+        await asyncio.sleep(0.05)
+    await client.post(f"/v1/sessions/{sid}/archive")
+    await asyncio.wait_for(reader, 15)
+    assert found, "no stream.joined event"
+    return found[0]
+
+
+async def test_stream_says_when_it_joins_in_the_middle_of_a_message(database_url):
+    async with running_app(make_settings(database_url), runner=FakeRunner(slow_seconds=5)) as client:
+        await setup_agent(client)
+        start = lambda m: client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": m})
+        # PAUSE_TEXT: Bob has written the first chunk of a message and waits.
+        s = (await start("PAUSE_TEXT")).json()
+        await asyncio.sleep(0.5)
+        joined = await _joined(client, s["id"])
+        assert joined["data"] == {"mid_message": True} and "seq" not in joined
+        # SLOW: Bob waits after a tool call, between two messages.
+        s = (await start("SLOW")).json()
+        await asyncio.sleep(0.5)
+        assert (await _joined(client, s["id"]))["data"] == {"mid_message": False}
+        # An idle session.
+        s = (await start("hello")).json()
+        await wait_idle(client, s["id"])
+        assert (await _joined(client, s["id"]))["data"] == {"mid_message": False}

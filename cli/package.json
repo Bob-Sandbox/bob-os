@@ -1,6 +1,6 @@
 {
   "name": "bobos",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "CLI for Bob OS, the managed agent platform for IBM Bob",
   "type": "module",
   "bin": {
@@ -21,8 +21,11 @@
   },
   "dependencies": {
     "chalk": "^5.4.0",
-    "cli-table3": "^0.6.5",
+    "cli-truncate": "^4.0.0",
     "commander": "^14.0.3",
+    "string-width": "^8.3.0",
+    "strip-ansi": "^7.2.0",
+    "wrap-ansi": "^9.0.2",
     "yaml": "^2.7.0"
   },
   "devDependencies": {

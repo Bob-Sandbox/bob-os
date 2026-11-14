@@ -1,40 +1,37 @@
 import chalk from "chalk";
 import type { Command } from "commander";
 import { ApiError, enc, type ApiClient } from "../lib/api.js";
-import { act, clientOf, projectOf } from "../lib/context.js";
+import { act, clientOf, targetFlag } from "../lib/context.js";
 import { fetchEvents, followEvents, type Session, type SessionEvent } from "../lib/events.js";
-import { ago, fields, info, money, print, printJson, table, wantsJson } from "../lib/output.js";
+import { fmt, getOutputFormat, info, money, outputDetail, outputList, print, reportMutation, sessionStateText, wantsJson } from "../lib/output.js";
 import { Renderer, usageLine } from "../lib/render.js";
 import { connect } from "./connect.js";
-import { DEFAULT_PROJECT } from "../lib/config.js";
 
-export function projectFlag(cmd: Command): string {
-  const p = projectOf(cmd);
-  return p === DEFAULT_PROJECT ? "" : ` --project ${p}`;
-}
-
-export function describeSession(s: Session): void {
-  fields([
-    ["id", s.id],
-    ["title", s.title],
-    ["agent", `${s.agent}${s.agent_version !== undefined ? ` (version ${s.agent_version})` : ""}`],
-    ["environment", s.environment],
-    ["repository", s.repository ? `${s.repository.url}${s.repository.ref ? ` @ ${s.repository.ref}` : ""}` : undefined],
-    ["state", `${s.state}${s.reason ? ` (${s.reason})` : ""}`],
-    ["turns", s.turns],
-    ["cost", money(s.usage?.total_cost)],
-    ["created", s.created_at],
-    ["updated", s.updated_at],
-    ["last event", s.last_seq],
-  ]);
+export function describeSession(cmd: Command, s: Session): void {
+  outputDetail(cmd, s as unknown as Record<string, unknown>, {
+    labels: ["ID", "Title", "Agent", "Environment", "Repository", "State", "Turns", "Cost", "Created", "Updated", "Last event"],
+    keys: ["id", "title", "agent", "environment", "repository", "state", "turns", "cost", "created_at", "updated_at", "last_seq"],
+    display: {
+      ...s,
+      agent: `${s.agent}${s.agent_version !== undefined ? ` (version ${s.agent_version})` : ""}`,
+      repository: s.repository ? `${s.repository.url}${s.repository.ref ? ` @ ${s.repository.ref}` : ""}` : "",
+      state: sessionStateText(s.state, s.reason),
+      cost: money(s.usage?.total_cost),
+    },
+  });
+  if (getOutputFormat(cmd) !== "table") return;
   for (const a of s.pending_approvals ?? []) {
     print(chalk.yellow(`approval ${a.id}: ${a.tool} ${JSON.stringify(a.input)}`));
   }
 }
 
+function stateText(s: Session | undefined): string {
+  return `${s?.state ?? "?"}${s?.reason ? ` (${s.reason})` : ""}`;
+}
+
 async function result(client: ApiClient, cmd: Command, id: string, patch: boolean): Promise<void> {
   const r = await client.get<any>(`/v1/sessions/${enc(id)}/result`, { patch });
-  if (wantsJson(cmd)) return printJson(r);
+  if (wantsJson(cmd)) return outputDetail(cmd, r, { labels: [], keys: [] });
   const ws = r.workspace ?? {};
   const s: Session | undefined = r.session;
   if (s) {
@@ -56,7 +53,7 @@ async function result(client: ApiClient, cmd: Command, id: string, patch: boolea
       if (ws.patch_truncated) info(chalk.yellow("The patch is cut at 256 KB. Push the branch to get all the changes."));
     } else print(chalk.dim("(no patch)"));
   } else if (files.length > 0) {
-    print(chalk.dim(`See the patch: bobos${projectFlag(cmd)} sessions result ${id} --patch`));
+    print(chalk.dim(`See the patch: bobos${targetFlag(cmd)} sessions result ${id} --patch`));
   }
 }
 
@@ -70,8 +67,7 @@ function printEvents(cmd: Command, events: SessionEvent[], renderer: Renderer): 
 function sessionAction(path: string, verb: string) {
   return act(async (id: string, _opts, cmd: Command) => {
     const s = await clientOf(cmd).post<Session>(`/v1/sessions/${enc(id)}${path}`);
-    if (wantsJson(cmd)) return printJson(s);
-    print(`${verb} ${id}: ${s?.state ?? ""}${s?.reason ? ` (${s.reason})` : ""}`);
+    reportMutation(cmd, s, `${verb} ${id}: ${stateText(s)}`);
   });
 }
 
@@ -81,8 +77,7 @@ function approvalAction(decision: "allow" | "deny") {
       `/v1/sessions/${enc(id)}/approvals/${enc(approvalId)}`,
       { decision },
     );
-    if (wantsJson(cmd)) return printJson(s);
-    print(`${decision === "allow" ? "Allowed" : "Denied"} ${approvalId}. Session ${id} is ${s?.state ?? "?"}.`);
+    reportMutation(cmd, s, `${decision === "allow" ? "Allowed" : "Denied"} ${approvalId}. Session ${id} is ${stateText(s)}.`);
   });
 }
 
@@ -115,8 +110,8 @@ export function registerSessions(program: Command): void {
           if (err instanceof ApiError && err.code === "environment_not_ready") {
             const env = opts.env ?? "default";
             err.message +=
-              `. Its image is still building, or its build failed. Check it with \`bobos${projectFlag(cmd)} environments get ${env}\`, ` +
-              `or wait for it with \`bobos${projectFlag(cmd)} apply <environment file> --wait\`.`;
+              `. Its image is still building, or its build failed. Check it with \`bobos${targetFlag(cmd)} environments get ${env}\`, ` +
+              `or wait for it with \`bobos${targetFlag(cmd)} apply <environment file> --wait\`.`;
           }
           throw err;
         }
@@ -124,12 +119,12 @@ export function registerSessions(program: Command): void {
           info(chalk.dim(`Started session ${s.id}.`));
           return connect(client, cmd, s.id);
         }
-        if (wantsJson(cmd)) return printJson(s);
-        const p = projectFlag(cmd);
-        print(`Started session ${chalk.bold(s.id)} (${s.state}).`);
-        print("");
-        print(`  bobos${p} sessions connect ${s.id}    follow it, talk to it, approve actions`);
-        print(`  bobos${p} sessions result ${s.id}     the answer and the changes`);
+        reportMutation(cmd, s, `Started session ${chalk.bold(s.id)} (${s.state}).`);
+        if (wantsJson(cmd)) return;
+        const p = targetFlag(cmd);
+        info("");
+        info(`  bobos${p} sessions connect ${s.id}    follow it, talk to it, approve actions`);
+        info(`  bobos${p} sessions result ${s.id}     the answer and the changes`);
       }),
     );
 
@@ -146,19 +141,20 @@ export function registerSessions(program: Command): void {
           state: opts.state,
           limit: opts.limit,
         });
-        if (wantsJson(cmd)) return printJson(res);
-        table(
-          ["ID", "AGENT", "STATE", "TITLE", "TURNS", "COST", "UPDATED"],
-          (res.sessions ?? []).map((s) => [
-            s.id,
-            s.agent,
-            `${s.state}${s.reason ? ` (${s.reason})` : ""}`,
-            (s.title ?? "").slice(0, 40),
-            s.turns,
-            money(s.usage?.total_cost),
-            ago(s.updated_at),
-          ]),
-        );
+        const rows = (res.sessions ?? []) as unknown as Record<string, unknown>[];
+        await outputList(cmd, res, {
+          rows,
+          columns: ["ID", "AGENT", "STATE", "TITLE", "TURNS", "COST", "UPDATED"],
+          keys: ["id", "agent", "state", "title", "turns", "cost", "updated_at"],
+          hints: {
+            id: { protected: true },
+            agent: { protected: true },
+            state: { format: (_v, row) => sessionStateText(String(row.state ?? ""), row.reason as string | null) },
+            title: { priority: 1 },
+            cost: { format: (_v, row) => money((row.usage as { total_cost?: number } | undefined)?.total_cost) },
+            updated_at: { format: fmt.relativeTime, priority: 2 },
+          },
+        });
       }),
     );
 
@@ -168,8 +164,7 @@ export function registerSessions(program: Command): void {
     .action(
       act(async (id: string, _opts, cmd: Command) => {
         const s = await clientOf(cmd).get<Session>(`/v1/sessions/${enc(id)}`);
-        if (wantsJson(cmd)) return printJson(s);
-        describeSession(s);
+        describeSession(cmd, s);
       }),
     );
 
@@ -184,8 +179,7 @@ export function registerSessions(program: Command): void {
     .action(
       act(async (id: string, text: string, _opts, cmd: Command) => {
         const s = await clientOf(cmd).post<Session>(`/v1/sessions/${enc(id)}/messages`, { message: text });
-        if (wantsJson(cmd)) return printJson(s);
-        print(`Sent. Session ${id} is ${s.state}.`);
+        reportMutation(cmd, s, `Sent. Session ${id} is ${s.state}.`);
       }),
     );
 
@@ -208,7 +202,7 @@ export function registerSessions(program: Command): void {
         if (!Number.isInteger(after) || after < 0) throw new Error(`Invalid --after ${opts.after}.`);
         const { events, last_seq } = await fetchEvents(client, id, after);
         if (!opts.follow && wantsJson(cmd)) {
-          return printJson({ events, last_seq });
+          return await outputList(cmd, { events, last_seq }, { rows: events as unknown as Record<string, unknown>[], columns: [], keys: [] });
         }
         printEvents(cmd, events, renderer);
         if (!opts.follow) return;

@@ -1,4 +1,9 @@
-import type { ApiTarget } from "./config.js";
+/** Where API calls go. `name` is the server name, for messages. */
+export interface ApiTarget {
+  url: string;
+  token?: string;
+  name?: string;
+}
 
 /** An error from the API, or from the attempt to reach it. */
 export class ApiError extends Error {

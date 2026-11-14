@@ -246,13 +246,16 @@ class FakeRunner:
     Every turn: text chunks, a plan, one `execute_command` call, a new file `fake-<n>.txt`.
     Input words: APPROVAL (ask first), SLOW (about 30 s, interruptible), FAIL (error),
     ECHO_ENV (prints the sandbox environment, to test redaction), SPLIT_SECRET (streams
-    BOB_API_KEY split over several chunks).
+    BOB_API_KEY split over several chunks), PAUSE_TEXT (waits like SLOW in the middle of a
+    message, after its first chunk).
     """
 
     name = "fake"
 
-    def __init__(self, slow_seconds: float = 30.0) -> None:
+    def __init__(self, slow_seconds: float = 30.0, approval_call_id: str | None = None) -> None:
         self.slow_seconds = slow_seconds
+        # The tool call id of every approval request, for tests (default: a new random one)
+        self.approval_call_id = approval_call_id
         self.turns: dict[str, int] = {}
         self._live: dict[str, _FakeTurn] = {}
 
@@ -276,7 +279,7 @@ class FakeRunner:
                 yield self._output(request, RunStatus.error, "Fake Bob failed as asked", n=n)
                 return
             if "APPROVAL" in text:
-                approval_id = "call_" + uuid4().hex[:8]
+                approval_id = self.approval_call_id or "call_" + uuid4().hex[:8]
                 if "LONG_ID" in text:  # a tool call id like a real model's: long base64 with / + =
                     approval_id = "call_12970940985302238883__thought__AY89a1/xP/7yp1H5S+" + "Qk9C/T1M+" * 40 + "=="
                 tool = ToolExecution(tool_call_id=approval_id, tool_name="execute_command",
@@ -293,8 +296,11 @@ class FakeRunner:
                     yield RunContentEvent(content="The command was denied.", **ids)
                     yield self._output(request, RunStatus.completed, "The command was denied.", n=n)
                     return
-            for chunk in (f"Fake turn {n}: ", "working on it."):
+            for i, chunk in enumerate((f"Fake turn {n}: ", "working on it.")):
                 yield RunContentEvent(content=chunk, **ids)
+                if i == 0 and "PAUSE_TEXT" in text and not await self._pause(turn):
+                    yield self._output(request, RunStatus.cancelled, "Run cancelled", n=n)
+                    return
             if "SPLIT_SECRET" in text:  # a secret that arrives split over several chunks
                 key = request.env.get("BOB_API_KEY", "")
                 for chunk in (" key=", key[:3], key[3:7], key[7:] + " end."):
@@ -308,18 +314,22 @@ class FakeRunner:
                 output = " ".join(f"{k}={v}" for k, v in sorted(request.env.items()))
             call.result = output
             yield ToolCallCompletedEvent(tool=call, content=output, **ids)
-            if "SLOW" in text:
-                steps = max(1, int(self.slow_seconds / 0.1))
-                for _ in range(steps):
-                    if turn.cancelled.is_set():
-                        yield self._output(request, RunStatus.cancelled, "Run cancelled", n=n)
-                        return
-                    await asyncio.sleep(0.1)
+            if "SLOW" in text and not await self._pause(turn):
+                yield self._output(request, RunStatus.cancelled, "Run cancelled", n=n)
+                return
             answer = f"Done with turn {n}." + (f" {output}" if "ECHO_ENV" in text else "")
             yield RunContentEvent(content=answer, **ids)
             yield self._output(request, RunStatus.completed, answer, n=n)
         finally:
             self._live.pop(request.run_id, None)
+
+    async def _pause(self, turn: _FakeTurn) -> bool:
+        """Wait about slow_seconds; False when the turn is cancelled meanwhile."""
+        for _ in range(max(1, int(self.slow_seconds / 0.1))):
+            if turn.cancelled.is_set():
+                return False
+            await asyncio.sleep(0.1)
+        return True
 
     async def _wait(self, turn: _FakeTurn, future: asyncio.Future) -> bool | None:
         cancel = asyncio.ensure_future(turn.cancelled.wait())

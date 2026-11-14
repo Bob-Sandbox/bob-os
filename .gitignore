@@ -5,3 +5,6 @@ proof/
 node_modules/
 __pycache__/
 .DS_Store
+
+# Local agent worktrees
+.claude/worktrees/

@@ -10,7 +10,8 @@ from typing import Any
 from fastapi import APIRouter, Body, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from bobos_server import __version__, db
+from bobos_server import __version__, db, stack
+from bobos_server.console import is_console_path
 from bobos_server.errors import ApiError, error_body
 from bobos_server.vault import check_name
 
@@ -40,8 +41,8 @@ def allowed(path: str, method: str) -> bool:
 
 
 class BearerAuth:
-    """Every HTTP route needs the bearer token, except health. Only /v1 and a few read-only AgentOS
-    routes are served. WebSocket connections are refused: Bob OS has none."""
+    """Every HTTP route needs the bearer token, except health and the console's static files.
+    Only /v1, the console and a few read-only AgentOS routes are served. WebSocket connections are refused: Bob OS has none."""
 
     def __init__(self, app: Any, token: str) -> None:
         self.app, self.token = app, token
@@ -52,7 +53,9 @@ class BearerAuth:
             return
         if scope["type"] == "http" and scope.get("method") != "OPTIONS":
             path, method = scope["path"], scope.get("method", "GET")
-            if path not in OPEN_PATHS:
+            # The console's static files hold no data; its API calls carry the token.
+            console_file = is_console_path(path) and method in ("GET", "HEAD")
+            if path not in OPEN_PATHS and not console_file:
                 headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
                 if not token_ok(headers.get("authorization", ""), self.token):
                     response = JSONResponse(error_body("unauthorized", "Missing or wrong bearer token"), status_code=401)
@@ -87,6 +90,29 @@ async def health(request: Request) -> dict:
     return {"status": "ok", "version": __version__,
             "sandbox_image": s.settings.sandbox_image, "engine": await s.runner.health(),
             "database": database, "runner": s.runner.name, "backend": s.settings.sandbox_backend, "project": s.settings.project}
+
+
+# -- platform -------------------------------------------------------------------
+
+
+@router.get("/status")
+async def status(request: Request) -> dict:
+    return await stack.status(_state(request))
+
+
+@router.get("/usage")
+async def usage(request: Request, days: int = Query(30, ge=1, le=366), agent: str | None = None) -> dict:
+    return await stack.usage(_state(request), days, agent or None)
+
+
+@router.get("/sandboxes")
+async def sandboxes(request: Request) -> dict:
+    return await stack.sandboxes(_state(request))
+
+
+@router.post("/sandboxes/{session_id}/stop")
+async def stop_sandbox(request: Request, session_id: str) -> dict:
+    return await stack.stop(_state(request), session_id)
 
 
 # -- agents ---------------------------------------------------------------------
@@ -133,6 +159,11 @@ async def list_environments(request: Request) -> dict:
 @router.get("/environments/{name}")
 async def get_environment(request: Request, name: str) -> dict:
     return await db.off_loop(_state(request).environments.get, name)
+
+
+@router.post("/environments/{name}/rebuild")
+async def rebuild_environment(request: Request, name: str) -> dict:
+    return await _state(request).environments.rebuild(name)
 
 
 @router.post("/environments/{name}/archive")

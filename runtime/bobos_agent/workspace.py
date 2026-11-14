@@ -10,7 +10,6 @@ git config on disk.
 from __future__ import annotations
 
 import base64
-import json
 import os
 import re
 import shutil
@@ -61,26 +60,6 @@ def validate_repository(repository: Any) -> dict[str, Optional[str]]:
         raise WorkspaceError("bobos.repository.ref must be a branch, tag or commit")
     return {"url": url, "ref": ref}
 
-
-SDK_SETTINGS = ".bob/settings.json"
-
-
-def strip_hook_bridge(settings: Any) -> Any:
-    """Settings without bob-agent-sdk's hook bridge entries, in the shape the SDK leaves behind."""
-    from bob_agent_sdk._hooks import bridge_group
-
-    if not isinstance(settings, dict) or not isinstance(settings.get("hooks"), dict):
-        return settings
-    bridge = bridge_group()
-    hooks = {}
-    for event, groups in settings["hooks"].items():
-        kept = [g for g in groups if g != bridge] if isinstance(groups, list) else groups
-        if kept:
-            hooks[event] = kept
-    result = {k: v for k, v in settings.items() if k != "hooks"}
-    if hooks:
-        result["hooks"] = hooks
-    return result
 
 
 def encode_patch(raw: bytes, limit: int = PATCH_LIMIT) -> dict[str, Any]:
@@ -228,40 +207,6 @@ class Workspace:
         added = [p for p in patterns if p not in lines]
         if added:
             path.write_text("\n".join([*lines, *added]) + "\n")
-
-    def snapshot_sdk_settings(self) -> Optional[bytes]:
-        """The bytes of `.bob/settings.json` before bob-agent-sdk adds its hook bridge to it."""
-        path = self.path / SDK_SETTINGS
-        return path.read_bytes() if path.is_file() else None
-
-    def restore_sdk_settings(self, before: Optional[bytes]) -> None:
-        """Undo what bob-agent-sdk's hook bridge did to `.bob/settings.json`, and keep Bob's own edits.
-
-        The SDK adds its bridge before Bob starts and, on close, rewrites the file with its own
-        JSON formatting. When the file means the same as before once the bridge is removed, the
-        original bytes come back. Otherwise Bob changed it: the file keeps Bob's change, without
-        the bridge (which a cut-off turn can leave in place).
-        """
-        path = self.path / SDK_SETTINGS
-        if not path.is_file():
-            return
-        try:
-            now = json.loads(path.read_text())
-        except (ValueError, UnicodeDecodeError):
-            return  # Not JSON: Bob (or the user) wrote it as it is.
-        cleaned = strip_hook_bridge(now)
-        if before is not None:
-            try:
-                if strip_hook_bridge(json.loads(before)) == cleaned:
-                    path.write_bytes(before)
-                    return
-            except (ValueError, UnicodeDecodeError):
-                pass
-        elif cleaned == {}:
-            path.unlink()  # The SDK created the file and nothing else is in it.
-            return
-        if cleaned != now:
-            path.write_text(json.dumps(cleaned, indent=2) + "\n")
 
     def is_tracked(self, relative: str) -> bool:
         if not (self.path / ".git").exists():

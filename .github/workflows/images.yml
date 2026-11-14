@@ -1,0 +1,281 @@
+# Builds ghcr.io/bob-sandbox/bobos-server and ghcr.io/bob-sandbox/bobos-sandbox for linux/amd64 and
+# linux/arm64, scans them, and pushes them with the tags of docs/DISTRIBUTION.md section 2.
+#
+# Each platform builds on its own native runner (ubuntu-24.04 and ubuntu-24.04-arm) and pushes by
+# digest; the merge job joins the digests into one multi-platform tag list. A pull request builds
+# and scans without logging in or pushing. release.yml calls this workflow for tags v*.
+name: images
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - VERSION
+      - images/**
+      - server/**
+      - runtime/**
+      - sandbox/**
+      - console/**
+      - .github/workflows/images.yml
+      - .github/scripts/**
+  workflow_dispatch:
+    inputs:
+      push:
+        description: Push the images (from a branch only the sha-<short> tag is made)
+        type: boolean
+        default: false
+      platforms:
+        description: Platforms to build
+        type: choice
+        options: [all, amd64]
+        default: all
+  workflow_call:
+    inputs:
+      push:
+        type: boolean
+        default: true
+      platforms:
+        type: string
+        default: all
+    outputs:
+      version:
+        description: The content of VERSION
+        value: ${{ jobs.prepare.outputs.version }}
+      sha_tag:
+        description: The sha-<short> tag of this build
+        value: ${{ jobs.prepare.outputs.sha_tag }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io/bob-sandbox
+  DOCKER_METADATA_SHORT_SHA_LENGTH: "7"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      push: ${{ steps.plan.outputs.push }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      version: ${{ steps.plan.outputs.version }}
+      sha_tag: ${{ steps.plan.outputs.sha_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        name: Plan
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_PUSH: ${{ inputs.push }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then push=false
+          elif [ -n "$INPUT_PUSH" ]; then push="$INPUT_PUSH"
+          else push=true
+          fi
+          arches='["amd64","arm64"]'
+          [ "$INPUT_PLATFORMS" = amd64 ] && arches='["amd64"]'
+          matrix="$(jq -cn --argjson arches "$arches" '{include: [
+            ("server", "sandbox") as $image | $arches[] as $arch |
+            {image: $image, arch: $arch, platform: ("linux/" + $arch),
+             runner: (if $arch == "arm64" then "ubuntu-24.04-arm" else "ubuntu-24.04" end)}]}')"
+          {
+            echo "push=$push"
+            echo "matrix=$matrix"
+            echo "version=$(.github/scripts/version.sh)"
+            echo "sha_tag=sha-${SHA::7}"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    name: build (${{ matrix.image }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write # push by digest; the login step runs only when pushing
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      IMAGE: ghcr.io/bob-sandbox/bobos-${{ matrix.image }}
+      PUSH: ${{ needs.prepare.outputs.push }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GHCR
+        if: needs.prepare.outputs.push == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.title=bobos-${{ matrix.image }}
+
+      # Where each image is built from (images/README.md): the one place to change if that moves.
+      - id: src
+        name: Build inputs
+        env:
+          KIND: ${{ matrix.image }}
+        run: |
+          # The OCI label values; the Containerfiles also get them from the labels below.
+          args="BOBOS_VERSION=$VERSION"$'\n'"VCS_REF=$GITHUB_SHA"$'\n'"BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)"$'\n'"SOURCE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          case "$KIND" in
+            server) file=images/server/Containerfile target="" ;;
+            sandbox) file=images/sandbox/Containerfile target=native ;;
+          esac
+          if [ "$PUSH" = true ]; then
+            outputs="type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true"
+          else
+            outputs="type=docker,name=bobos-$KIND:scan"
+          fi
+          {
+            echo "file=$file"
+            echo "target=$target"
+            echo "outputs=$outputs"
+            echo "args<<EOF"; echo "$args"; echo "EOF"
+          } | tee -a "$GITHUB_OUTPUT"
+      - id: build
+        name: Build${{ needs.prepare.outputs.push == 'true' && ' and push by digest' || '' }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ steps.src.outputs.file }}
+          target: ${{ steps.src.outputs.target }}
+          build-args: ${{ steps.src.outputs.args }}
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: ${{ steps.src.outputs.outputs }}
+          # Attestations are stored in the registry, so only a pushed image carries them.
+          provenance: ${{ needs.prepare.outputs.push == 'true' && 'mode=max' || 'false' }}
+          sbom: ${{ needs.prepare.outputs.push == 'true' }}
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }},mode=max
+
+      - name: Image to scan
+        id: scan
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          KIND: ${{ matrix.image }}
+        run: |
+          if [ "$PUSH" = true ]; then echo "ref=$IMAGE@$DIGEST"; else echo "ref=bobos-$KIND:scan"; fi >> "$GITHUB_OUTPUT"
+      # The repository has no code scanning (private, no Advanced Security), so the results are a
+      # table in the log. First all high and critical findings for information, then the gate:
+      # fail on a critical finding that has a fix.
+      - name: Scan (report)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          TRIVY_PLATFORM: ${{ matrix.platform }} # else a pushed index is scanned as linux/amd64
+        with:
+          image-ref: ${{ steps.scan.outputs.ref }}
+          severity: HIGH,CRITICAL
+          format: table
+          exit-code: "0"
+      - name: Scan (gate, critical with a fix)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          TRIVY_PLATFORM: ${{ matrix.platform }} # else a pushed index is scanned as linux/amd64
+          TRIVY_SKIP_DB_UPDATE: "true"
+        with:
+          image-ref: ${{ steps.scan.outputs.ref }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          format: table
+          exit-code: "1"
+
+      - name: Record the digest
+        if: needs.prepare.outputs.push == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: mkdir -p "$RUNNER_TEMP/digests" && touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - if: needs.prepare.outputs.push == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.image }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    needs: [prepare, build]
+    if: needs.prepare.outputs.push == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [server, sandbox]
+    env:
+      IMAGE: ghcr.io/bob-sandbox/bobos-${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-${{ matrix.image }}-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Tags of docs/DISTRIBUTION.md section 2: the version and the minor line on a tag v*, latest
+      # on a release tag (not a pre-release), edge on main, sha-<short> always.
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
+            type=edge,branch=main
+            type=sha,prefix=sha-,format=short
+      - name: Create the multi-platform tags
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          tags="$(jq -r '.tags | map("--tag " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON")"
+          refs="$(printf "$IMAGE@sha256:%s " *)"
+          # shellcheck disable=SC2086 # word splitting of the two lists is intended
+          docker buildx imagetools create $tags $refs
+      - name: Inspect
+        env:
+          TAG: ${{ steps.meta.outputs.version }}
+        run: docker buildx imagetools inspect "$IMAGE:$TAG"
+      - name: The package must stay private
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NAME: bobos-${{ matrix.image }}
+        run: |
+          visibility="$(gh api "/orgs/bob-sandbox/packages/container/$NAME" --jq .visibility 2>/dev/null || echo unknown)"
+          echo "package $NAME visibility: $visibility"
+          if [ "$visibility" = public ]; then
+            echo "::error::package $NAME is public; it must be private (docs/DISTRIBUTION.md section 2)"
+            exit 1
+          fi
