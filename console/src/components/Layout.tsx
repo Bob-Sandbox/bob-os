@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
-import { NavLink } from "react-router";
+import { Link, NavLink } from "react-router";
 import type { Health } from "../lib/api";
 import logoUrl from "../assets/bob-logo.png";
 import { applyTheme, findTheme, savedTheme, themes } from "../theme/themes";
@@ -8,6 +8,7 @@ export const HealthContext = createContext<{ health?: Health; error?: Error }>({
 export const useHealth = () => useContext(HealthContext);
 
 const NAV = [
+  { to: "/", label: "Home", icon: "M4 11l8-7 8 7M6 9.5V20h12V9.5M10 20v-6h4v6" },
   { to: "/sessions", label: "Sessions", icon: "M4 5h16v10H8l-4 4z" },
   { to: "/agents", label: "Agents", icon: "M12 3l8 4.5v9L12 21l-8-4.5v-9z" },
   { to: "/environments", label: "Environments", icon: "M3 6h18v12H3zM3 10h18" },
@@ -71,17 +72,17 @@ export function Layout({ children, onSignOut }: { children: ReactNode; onSignOut
   return (
     <div className="shell">
       <nav className="sidebar" aria-label="Main">
-        <div className="brand">
+        <Link to="/" className="brand" aria-label="Bob OS home">
           <Logo />
           <div className="brand-text">
             <span className="brand-name">Bob OS</span>
             <span className="brand-sub">Console</span>
           </div>
-        </div>
+        </Link>
         <ul className="nav">
           {NAV.map((n) => (
             <li key={n.to}>
-              <NavLink to={n.to} className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}>
+              <NavLink to={n.to} end={n.to === "/"} className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}>
                 <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d={n.icon} /></svg>
                 <span>{n.label}</span>
               </NavLink>

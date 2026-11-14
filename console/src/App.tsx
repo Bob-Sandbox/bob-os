@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Navigate, Route, Routes } from "react-router";
+import { Route, Routes } from "react-router";
 import { HealthContext, Layout } from "./components/Layout";
 import { Empty } from "./components/ui";
 import { Api, type Health } from "./lib/api";
@@ -9,6 +9,7 @@ import { AgentDetail } from "./pages/AgentDetail";
 import { AgentEditor } from "./pages/AgentEditor";
 import { ApplyFiles } from "./pages/ApplyFiles";
 import { Agents } from "./pages/Agents";
+import { Home } from "./pages/Home";
 import { EnvironmentDetail, EnvironmentEditor, Environments } from "./pages/Environments";
 import { Login } from "./pages/Login";
 import { Platform } from "./pages/Platform";
@@ -71,7 +72,7 @@ export function App({ initialToken }: { initialToken?: string }) {
       <HealthContext.Provider value={{ health, error: healthError }}>
         <Layout onSignOut={signOut}>
           <Routes>
-            <Route path="/" element={<Navigate to="/sessions" replace />} />
+            <Route path="/" element={<Home />} />
             <Route path="/sessions" element={<Sessions />} />
             <Route path="/sessions/:id" element={<SessionView />} />
             <Route path="/agents" element={<Agents />} />
