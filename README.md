@@ -2,37 +2,41 @@
 
 Bob OS (Bob Managed Agents) runs custom IBM Bob agents as autonomous agents, on infrastructure you host. You define an agent in one Markdown file with a YAML header, in the formats Bob already uses. Bob OS runs each session of that agent in its own sandbox container, keeps the full event log, asks you before sensitive actions, and gives you the answer and the changes as a patch or a branch. You use it from the `bobos` CLI or from the web console.
 
-**Status:** version 0.2.0, private. Tested on macOS with Podman. No release is published yet, so you build the images from this repository.
+**Status:** version 0.2.0, private: the repository, the images and the releases need access to the `Bob-Sandbox` organization. Tested on macOS with Podman.
 
 ![The Bob OS console: the Home page with an approval request, the key numbers and the live activity](docs/images/console-home.png)
 
 ## Quickstart
 
-You need Node 22 or later, Podman (or Docker) with compose, and a Bob API key.
+You need Node 22 or later, Podman (or Docker) with compose, a GitHub token with `read:packages`, and a Bob API key.
 
 ```bash
-cd cli && npm ci && npm run build && npm link && cd ..
-bobos local up --build
+gh release download v0.2.0 --repo Bob-Sandbox/bob-os --pattern 'bobos-0.2.0.tgz'
+npm install -g ./bobos-0.2.0.tgz
+podman login ghcr.io -u <your-github-user>
+bobos local up
 bobos secrets set BOB_API_KEY
 bobos apply examples/hello --yes
 bobos sessions start hello --repo https://github.com/octocat/Hello-World \
     --message "What does this repository contain?" --connect
 ```
 
-The first `bobos local up --build` builds two images and takes several minutes. `bobos console` opens the web console.
+`bobos console` opens the web console. To build the images from this checkout instead of pulling them, run `bobos local up --build`. The [Quickstart](docs/quickstart.md) explains each step.
 
 ## Documentation
 
 | You want to | Read |
 |---|---|
-| Try Bob OS on your machine | [Quickstart](#quickstart) and [the CLI guide](cli/README.md) |
-| Define an agent | [Example agents](examples/README.md) |
-| Configure an environment | [Example agents](examples/README.md) and [the CLI guide](cli/README.md#apply) |
-| Run sessions | [The CLI guide](cli/README.md#sessions-connect) |
-| Use the console | [The console](console/README.md) |
-| Deploy on a server | [Deploy Bob OS](deploy/README.md) |
-| Test everything | [Test Bob OS by hand](docs/MANUAL-TEST.md) |
-| Build and release | [Release and pipeline](docs/operate/release-and-pipeline.md) |
+| Understand what Bob OS is | [Overview](docs/overview.md) |
+| Try it on your machine | [Quickstart](docs/quickstart.md) |
+| Define an agent | [Define an agent](docs/guides/define-an-agent.md) |
+| Configure an environment | [Configure an environment](docs/guides/configure-an-environment.md) |
+| Run sessions | [Run sessions](docs/guides/run-sessions.md) |
+| Use the console | [The console](docs/guides/console.md) |
+| Deploy on a server | [Deploy on a server](docs/operate/deploy.md) |
+| Test everything | [Test everything from scratch](docs/guides/test-from-scratch.md) |
+
+[All documentation](docs/README.md) also lists the reference pages, security and troubleshooting.
 
 ## Repository layout
 
