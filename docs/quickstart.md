@@ -10,12 +10,12 @@ We do this in four parts: install the CLI, start Bob OS, run the smallest agent,
 |---|---|
 | Node 22 or later | `node --version` prints `v22` or higher. |
 | Podman 4.9 or later, running | `podman info` prints no error. On macOS, start the machine first with `podman machine start`. Docker with the compose plugin also works. |
-| A compose provider | `podman compose version` (or `docker compose version`) prints a version. |
-| Access to the private Bob OS repository and images | Your GitHub account is a member of the `Bob-Sandbox` organization: you can open github.com/Bob-Sandbox/bob-os. |
+| A compose provider | `podman compose version` (or `docker compose version`) prints a version. If it fails, install `podman-compose` or Docker Compose. |
+| Access to the private Bob OS repository and images | Your GitHub account is a member of the `Bob-Sandbox` organization: you can open github.com/Bob-Sandbox/bob-os. If not, ask an owner of the organization. |
 | A GitHub token with the `read:packages` scope | A classic token from GitHub's **Settings > Developer settings > Personal access tokens**. Podman uses it to pull the images. |
 | The GitHub CLI, signed in | `gh auth status` shows your account. |
 | A checkout of this repository, for the example agents | `git clone https://github.com/Bob-Sandbox/bob-os.git && cd bob-os`. Run the commands below from its root. |
-| A Bob API key | The key that Bob Shell uses. Bob OS gives it to Bob in each sandbox. |
+| A Bob API key | The key that Bob Shell uses, from your Bob account. Bob OS gives it to Bob in each sandbox: the container where a session runs. |
 
 Bob OS uses port 7700 on `127.0.0.1` (`bobos local up --port <port>` picks another) and names everything it creates `bobos-...`. It does not touch your other containers. The [Overview](overview.md) explains the terms agent, session, sandbox and vault.
 

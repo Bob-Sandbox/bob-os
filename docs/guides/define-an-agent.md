@@ -2,7 +2,7 @@
 
 This guide builds one agent, `my-reviewer`, in four steps. It starts as one file and grows into a code reviewer with a skill, a subagent, a rule, a hook and an MCP server. You apply it after each step and see what changes. Every key has a row in the [agent manifest reference](../reference/agent-manifest.md).
 
-You need a running Bob OS and the `bobos` CLI (see the [Quickstart](../quickstart.md)), and a checkout of this repository for the example files.
+You need a running Bob OS and the `bobos` CLI (see the [Quickstart](../quickstart.md)), and a checkout of this repository for the example files: `git clone https://github.com/Bob-Sandbox/bob-os.git && cd bob-os`. Run every command from the root of the checkout; the guide creates `my-reviewer/` there.
 
 ## How an agent is built
 
@@ -161,7 +161,7 @@ Success: Updated agent my-reviewer version 3
 
 ## Step 4: an MCP server, approval and limits
 
-An MCP server definition uses Bob's `mcp.json` format: `url` and `headers` for an HTTP server, or `command`, `args` and `env` for a server that runs in the sandbox. A credential never goes in the manifest: write `${NAME}` in any value, list `NAME` under `secrets`, and store the value in the vault. Bob OS replaces `${NAME}` inside the sandbox.
+Use a real MCP server here; `mcp.example.com` below is a placeholder that does not answer. An MCP server definition uses Bob's `mcp.json` format: `url` and `headers` for an HTTP server, or `command`, `args` and `env` for a server that runs in the sandbox. A credential never goes in the manifest: write `${NAME}` in any value, list `NAME` under `secrets`, and store the value in the vault, Bob OS's encrypted store for secrets. Bob OS replaces `${NAME}` inside the sandbox.
 
 Add `mcp` to the groups, and add these keys:
 
@@ -210,7 +210,7 @@ bobos sessions start my-reviewer --repo https://github.com/octocat/Hello-World \
     --message "Review the most recent commit" --connect
 ```
 
-In the event lines, look for a tool call that loads `review-checklist` (the skill) and one that starts `test-runner` (the subagent). Answer `y` to the approval requests. Then type `Run the command: git push` at the `you>` prompt and allow it: the hook refuses it, and Bob says that it was blocked. The MCP server `mcp.example.com` of step 4 does not exist. Replace it with a real server, or remove `mcp_servers` and `secrets` and apply again, before you run this check.
+In the event lines, look for a tool call that loads `review-checklist` (the skill) and one that starts `test-runner` (the subagent). Answer `y` to the approval requests. Then type `Run the command: git push` at the `you>` prompt and allow it: the hook refuses it, and Bob says that it was blocked. If you kept the placeholder `mcp.example.com` of step 4, replace it with a real server, or remove `mcp_servers` and `secrets` and apply again, before you run this check.
 
 ## Versions
 

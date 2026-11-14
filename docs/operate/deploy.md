@@ -81,16 +81,21 @@ podman run --rm ghcr.io/bob-sandbox/bobos-server:0.2.0 bobos-admin vault create-
 openssl rand -base64 24
 ```
 
-Put them in `.env`, together with the socket path of your user. Replace `1000` with the output of `id -u`. Any random string works as the database password:
+Put them in `.env`. Any random string works as the database password:
 
 ```bash
 BOBOS_API_TOKEN=<output of token create>
 BOBOS_VAULT_KEY=<output of vault create-key>
 POSTGRES_PASSWORD=<output of openssl>
-BOBOS_ENGINE_SOCKET=/run/user/1000/podman/podman.sock
 ```
 
-Leave the other lines as they are. `BOBOS_VERSION=0.2.0` selects both images. Every setting is explained by a comment in `.env.example`.
+Set the socket path of your user:
+
+```bash
+sed -i "s#^BOBOS_ENGINE_SOCKET=.*#BOBOS_ENGINE_SOCKET=/run/user/$(id -u)/podman/podman.sock#" .env
+```
+
+Leave the other lines as they are: `BOBOS_VERSION=0.2.0` selects both images, and `BOBOS_BIND=127.0.0.1` with `BOBOS_PORT=7700` keeps the API on the server itself. Every setting is explained by a comment in `.env.example`.
 
 > **Warning:** Keep a copy of `BOBOS_VAULT_KEY` in a safe place, apart from the server. Without it, the stored secrets cannot be read, also not from a backup.
 
@@ -193,7 +198,7 @@ On RHEL, let nginx connect to the local port:
 sudo setsebool -P httpd_can_network_connect 1
 ```
 
-Enable the proxy at boot (`sudo systemctl enable --now caddy` or `nginx`), then check from another machine:
+Install the proxy first: nginx is in the RHEL repositories (`sudo dnf install -y nginx`); Caddy comes from its own package repository. Enable the proxy at boot (`sudo systemctl enable --now caddy` or `nginx`), then check from another machine:
 
 ```bash
 curl -s https://bobos.example.com/v1/health
@@ -220,7 +225,7 @@ ExecStop=/usr/bin/podman compose -f compose.yaml -f compose.sandboxes.yaml stop
 WantedBy=default.target
 ```
 
-`WorkingDirectory` must be the folder where you unpacked the bundle. Enable the unit and test it without a reboot:
+`WorkingDirectory` must be the folder where you unpacked the bundle, here `~/bobos-deploy-0.2.0`. Starting the unit while the stack runs changes nothing. Enable the unit and test it without a reboot:
 
 ```bash
 systemctl --user daemon-reload && systemctl --user enable bobos.service

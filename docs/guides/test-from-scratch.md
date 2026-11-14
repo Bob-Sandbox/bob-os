@@ -12,10 +12,10 @@ The guide has eleven parts. Each part ends with what you should see. When you se
 | Node 22 or later | `node --version` |
 | Podman, running, with compose | `podman info` and `podman compose version` print no error. |
 | Read access to the published images | `podman login ghcr.io -u <your-github-user>` with a token that has `read:packages`. Or use `--build` in Part 2. |
-| A Bob API key | |
-| Ports 7711 free | `lsof -i :7711` prints nothing. |
+| A Bob API key | The key that Bob Shell uses. Not needed for the fake Bob dry run. |
+| Port 7711 free | `lsof -i :7711` prints nothing. If it is taken, use another port and replace 7711 everywhere. |
 
-The test stack is called `test`. Everything it creates is named `test-...`, and its CLI server is `local-test`. Your other stacks are not touched. Run all commands from the root of the checkout.
+Run `bobos servers list` first and note which server is current (`*`), so that you can select it again at the end. The test stack is called `test`. Everything it creates is named `test-...`, and its CLI server is `local-test`. Your other stacks are not touched. Run all commands from the root of the checkout.
 
 ## Part 1: Build the CLI
 
@@ -58,7 +58,7 @@ If no server was current before, `local up` already made `local-test` current.
 
 ### Take over a 0.1 stack instead
 
-If you want to test the move of an existing 0.1 stack (made by `bobos up` before 0.2), back it up first: copy `~/.bobos/config.json` (and `config.<stack>.json`) to a safe place. Then run `bobos local up` without `--stack`. It removes the old `bobos-server` and `bobos-postgres` containers, keeps the volumes, and starts the 0.2 stack with the same token, vault key and database password. `bobos agents list` shows your old agents. Skip this if you do not want to change your existing stack.
+Skip this section unless you want to change your existing stack. If you want to test the move of an existing 0.1 stack (made by `bobos up` before 0.2), back it up first: copy `~/.bobos/config.json` (and `config.<stack>.json`) to a safe place. Then run `bobos local up` without `--stack`. It removes the old `bobos-server` and `bobos-postgres` containers, keeps the volumes, and starts the 0.2 stack with the same token, vault key and database password. `bobos agents list` shows your old agents.
 
 ## Part 3: Check the server
 
@@ -280,11 +280,16 @@ The count is `0`.
 
 ### Interrupt and send
 
-Start a longer task without `--connect`, then run the next three commands at once, while the turn still runs:
+Start a longer task without `--connect`:
 
 ```bash
 bobos sessions start hello --repo https://github.com/octocat/Hello-World \
     --message "Explain every file in this repository in detail"
+```
+
+Within a few seconds, while the turn still runs, run these with the id it printed:
+
+```bash
 bobos sandboxes list
 bobos sessions interrupt <session-id>
 bobos sessions get <session-id>
@@ -309,7 +314,7 @@ Open the console, signed in:
 bobos console
 ```
 
-Do these steps in the browser. The [console guide](console.md) describes each page.
+The command opens your browser and returns; if no browser opens, it prints the URL to open. Do these steps in the browser, and keep a terminal for the commands. The [console guide](console.md) describes each page.
 
 1. **Home** shows the key numbers and the live activity of this test. The address bar shows no token.
 2. Start an approval: in a terminal, run `bobos sessions start pr-reviewer --repo https://github.com/octocat/Hello-World --message "Review the most recent commit"`. On **Home**, the request appears under **Needs you**. Click **Open**. In the session view, click **Allow** on the request. When Bob asks again, click **Deny**. The transcript shows both answers, and the turn finishes.
@@ -333,7 +338,7 @@ bobos local down --stack test
 bobos local up --stack test
 ```
 
-`bobos agents list` and `bobos sessions list` show the same agents and sessions. `bobos sessions send <session-id> "Are you still there?"` continues an old session. A session that waited for an approval during the stop is now `idle (error)` with `The server restarted during the turn; send a message to continue`.
+The stack keeps port 7711. `bobos agents list` and `bobos sessions list` show the same agents and sessions. `bobos sessions send <session-id> "Are you still there?"` continues an old session. A session that waited for an approval during the stop is now `idle (error)` with `The server restarted during the turn; send a message to continue`.
 
 Read the server's last log lines:
 
@@ -359,7 +364,7 @@ podman volume ls --format '{{.Name}}' | grep '^test-'
 podman images --format '{{.Repository}}' | grep 'test-env-'
 ```
 
-The three commands print nothing. The server and sandbox images stay, so a next test starts fast. If another stack was your current server, select it again with `bobos servers use <name>`.
+The three commands print nothing (and exit with code 1, because `grep` found nothing). The server and sandbox images stay, so a next test starts fast. If another stack was your current server, select it again with `bobos servers use <name>`.
 
 ## Check it works
 
