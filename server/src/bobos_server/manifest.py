@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
-from bobos_agent.materialize import hook_timeout_problem, subagent_problems
+from bobos_agent.materialize import BUILTIN_MODES, hook_timeout_problem, mode_slug, subagent_problems
 
 from bobos_server.errors import ApiError
 
@@ -223,8 +223,15 @@ def compile_manifest(manifest: Any, instructions: Any, files: Any) -> Compiled:
 
     if mode is None and not instructions.strip():
         raise invalid("the manifest body (instructions) is empty and no mode is set")
-    if mode is not None and mode_slugs and mode not in mode_slugs and mode not in ("code", "ask", "plan", "advanced", "orchestrator", "agent"):
-        warnings.append(f"mode {mode!r} is neither in the modes file nor a known built-in mode")
+    if mode is not None:
+        # The modes the runtime can start in (bobos_agent.materialize.start_mode): Bob Shell's
+        # built-in modes, the slugs of the modes file, and the agent's own mode.
+        valid = [*BUILTIN_MODES, *[s for s in mode_slugs if isinstance(s, str)]]
+        if instructions.strip():
+            valid.append(mode_slug(name))
+        if mode not in valid:
+            raise invalid(f"mode {mode!r} is not a mode of this agent; valid modes: {', '.join(dict.fromkeys(valid))}",
+                          "unknown_mode")
 
     # Every other file of the folder is kept where it is (rules/, hooks/, ...).
     for path, text in source.items():

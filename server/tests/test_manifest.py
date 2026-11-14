@@ -88,6 +88,29 @@ def test_empty_instructions_need_a_mode():
     assert compile_manifest({"name": "a", "mode": "ask"}, "", {}).definition["mode"] == "ask"
 
 
+MODES_FILE = {"modes.yaml": "customModes:\n  - slug: reviewer\n    name: Reviewer\n    roleDefinition: R.\n    groups: [read]\n"}
+
+
+@pytest.mark.parametrize("mode,files,instructions", [
+    ("agent", {}, "x"), ("plan", {}, ""), ("ask", {}, ""), ("reviewer", MODES_FILE, ""), ("a", {}, "x"),
+])
+def test_a_mode_the_runtime_can_start_in_is_accepted(mode, files, instructions):
+    manifest = {"name": "a", "mode": mode, **({"modes": "modes.yaml"} if files else {})}
+    compiled = compile_manifest(manifest, instructions, files)
+    assert compiled.definition["mode"] == mode and compiled.warnings == []
+
+
+@pytest.mark.parametrize("mode,files", [("code", {}), ("code", MODES_FILE), ("orchestrator", {}), ("advanced", MODES_FILE)])
+def test_an_unknown_mode_is_422_that_lists_the_valid_modes(mode, files):
+    """Regression: Bob 2.1.0 has no mode code; apply passed it and the turn failed."""
+    manifest = {"name": "a", "mode": mode, **({"modes": "modes.yaml"} if files else {})}
+    with pytest.raises(ApiError) as error:
+        compile_manifest(manifest, "x", files)
+    assert error.value.status == 422 and error.value.code == "unknown_mode"
+    assert "valid modes: agent, plan, ask" in error.value.message
+    assert ("reviewer" in error.value.message) == bool(files)
+
+
 def test_placeholder_without_secret_warns():
     compiled = compile_manifest({"name": "a", "mcp_servers": {"s": {"url": "u", "headers": {"X": "${TOKEN}"}}}}, "x", {})
     assert any("TOKEN" in w for w in compiled.warnings)

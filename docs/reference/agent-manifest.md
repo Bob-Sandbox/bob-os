@@ -76,7 +76,7 @@ A skill is a folder with a `SKILL.md`: a YAML header with `name` and `descriptio
 
 ## Modes
 
-The `modes` file is Bob's `custom_modes.yaml`: a `customModes` list, each mode with a `slug`. A mode must not use the slug of the agent's own mode. When `mode` names a slug that is neither in the file nor a built-in mode, `apply` shows a warning when the file exists, and the turn fails with `mode '<slug>' is neither a built-in mode nor a slug from modes.yaml`.
+The `modes` file is Bob's `custom_modes.yaml`: a `customModes` list, each mode with a `slug`. A mode must not use the slug of the agent's own mode. When `mode` names a slug that is neither in the file nor a built-in mode, `apply` refuses the agent with HTTP 422 and lists the valid modes.
 
 ## MCP servers
 
@@ -137,6 +137,7 @@ All are HTTP 422 with the code in brackets, shown by `bobos apply` as `Error: ag
 | `subagents: '<path>' must be a Markdown file` | A subagent path that does not end in `.md`. |
 | `subagents: ...` (`invalid_subagent`) | A subagent file fails a check in [Subagent files](#subagent-files). |
 | `modes: the file must be Bob's custom_modes.yaml format (a customModes list)` | The modes file has no `customModes` list. |
+| `mode '<slug>' is not a mode of this agent; valid modes: agent, plan, ask, ...` (`unknown_mode`) | `mode` is not a built-in mode of Bob Shell (`agent`, `plan`, `ask`), not a slug from the `modes` file, and not the agent's own mode. Bob Shell has no `code`, `advanced` or `orchestrator` mode. |
 | `approval must be 'ask' or 'auto'` | Another value. |
 | `hooks.<event>[i].timeout must be a number of seconds, more than 0 and at most 600` | `0`, a negative number, text, or more than 600. |
 | `limits.max_turns must be a positive integer` | `0`, a negative number or text. |
