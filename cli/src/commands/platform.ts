@@ -189,10 +189,12 @@ async function up(cmd: Command, opts: { port: string; build?: boolean; rebuild?:
     serverEngine: engine === "podman" ? "podman-remote" : "docker",
     sandboxRef: run(engine, commands.imageRef(sandboxImage(version))).stdout.trim() || undefined,
   };
-  const hash = specHash(spec);
+  // A rebuilt image keeps its tag; its id makes the server be replaced too.
+  const imageId = run(engine, ["image", "inspect", "--format", "{{.Id}}", serverImage(version)]).stdout.trim();
+  const hash = specHash({ ...spec, imageId } as ServerSpec);
   const srv = containerState(engine, names.server);
   if (srv.exists && srv.labels["bobos.spec"] !== hash) {
-    step(`Replacing ${names.server} (its settings changed)`);
+    step(`Replacing ${names.server} (its settings or its image changed)`);
     must(engine, commands.remove(names.server), "Removing the old server");
   }
   const srvNow = containerState(engine, names.server);
