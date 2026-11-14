@@ -32,9 +32,9 @@ A required value in `.env` is empty or wrong. The message lists each one. Compar
 
 The server and the sandbox image come from different releases. A session gets HTTP 409 `sandbox_version_mismatch`. Set `BOBOS_SANDBOX_IMAGE` to the image of the same release, or rebuild an environment that uses an old custom image.
 
-### `server` shows `(unhealthy)` while `/v1/health` answers `ok`
+### `server` shows `(unhealthy)`
 
-With Podman and the `docker-compose` provider, the server's compose health check does not run correctly. `curl -s http://127.0.0.1:7700/v1/health` and `bobos status` are the reliable checks. Nothing depends on the container's health status.
+The health check (`bobos-admin health`) did not get status `ok` from `/v1/health` six times in a row. Look at the reason with `podman inspect <stack>-server --format '{{json .State.Health}}'` and at `podman compose logs server`. Before 0.2.1 the check always failed with Podman and the `docker-compose` provider (a `SyntaxError` in the health log); `bobos local upgrade` or a new server image fixes that.
 
 ## Connecting
 
