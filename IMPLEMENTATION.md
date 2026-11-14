@@ -33,8 +33,10 @@
 - **Product questions go to Adam. Architecture questions do not.** The orchestrator decides the architecture and records each main choice in the spec.
 - **One writer for each set of files.** Two implementers never change the same files at the same time. Work that can run in parallel is split by files.
 - **Each piece of work ends in something that runs.** No piece is "done" on the strength of code that was never executed.
-- **Every change is reviewable.** The work lives in git. Each piece is a change of its own, on a branch of its own.
-- **Nothing leaves the machine without Adam.** No push, no merge, no publish, and no message to another person without his approval.
+- **Every change is reviewable.** The work lives in git. Each piece of code is a change of its own, on a branch of its own.
+- **Documents go straight to the main branch.** During the spec stage, edits to the spec and the other documents are committed to main without a branch.
+- **The code lives in the `Bob-Sandbox` GitHub organization.** The orchestrator creates the repositories that the work needs there. Every repository is private until Adam says otherwise.
+- **Nothing goes anywhere else without Adam.** Pushing a branch to a private `Bob-Sandbox` repository is allowed. A merge to the main branch, a release, a public repository, or a message to another person needs his approval.
 - **Secrets stay secret.** No agent prints, logs, or stores a key or a token.
 - **Other projects are read, not changed.** Ixora, the Agno fork, `bob-agent-sdk`, and Omnara are sources. A change to one of them is a decision for Adam.
 - **Failures are reported as failures.** A partial or negative result is stated plainly, with the evidence.
