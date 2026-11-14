@@ -19,13 +19,15 @@ Events (each a dict with `type`):
 
 `session_data` is the session's own record and is updated in place:
 `bob_session_id` and `bob_session_cwd` (Bob's conversation, for resume) and
-`bobos` (the workspace: repository, branch, base commit, path). The caller
+`bobos` (the workspace: repository, branch, base commit, path) and `bobos_usage`
+(the session's running totals for its limits). The caller
 must store it after the turn, also after a failed turn.
 
 Limits: the definition's `max_turns` and `max_cost` are this turn's budget. The server
-keeps the session's totals and sends what is left; the sandbox keeps no totals, because
-the agent can write to everything in it. `turn.output["usage"]` carries Bob's usage on
-every way a turn ends, also when it is cancelled or fails after Bob started.
+keeps the session's totals and sends what is left. The sandbox keeps no totals, because
+the agent can write to everything in it; `bobos_usage` is no longer read or written.
+`turn.output["usage"]` carries Bob's usage on every way a turn ends, also when it is
+cancelled or fails after Bob started (`Turn._query`).
 
 `approve(tool, input, tool_call_id) -> bool` is awaited when Bob asks for
 approval and the definition says `approval: ask`. Without it, such requests
@@ -52,15 +54,17 @@ PUSH_COMMAND = "/bobos:push"
 SESSION_KEY = "bob_session_id"
 CWD_KEY = "bob_session_cwd"
 WORKSPACE_KEY = "bobos"
+# The session's running totals for its limits: {"num_turns": model requests, "cost": Bobcoins}.
+USAGE_KEY = "bobos_usage"
 # Every session data key a turn reads and updates. A caller that stores session data between
-# turns (the native sandbox protocol) must keep all of them.
-SESSION_DATA_KEYS = (SESSION_KEY, CWD_KEY, WORKSPACE_KEY)
+# turns (the native sandbox protocol) must keep all of them, or the session's limits reset.
+SESSION_DATA_KEYS = (SESSION_KEY, CWD_KEY, WORKSPACE_KEY, USAGE_KEY)
+_STOP_REASONS = {"max_turn_requests": "max_turns"}
 # Seconds to wait for Bob's final result after an interrupt, to read the turn's usage.
 SETTLE_SECONDS = 20.0
 # Built into the sandbox image (runtime/nodump/nodump.c): makes the Bob process non-dumpable,
 # so the commands Bob runs (same uid) cannot ptrace it or read its /proc entries.
 NODUMP_LIBRARY = "/usr/local/lib/bobos/nodump.so"
-_STOP_REASONS = {"max_turn_requests": "max_turns"}
 
 Approve = Callable[[str, Dict[str, Any], str], Awaitable[bool]]
 
@@ -204,11 +208,10 @@ class Turn:
 
     def _record(self, message: Any) -> None:
         """The stop reason and the usage of Bob's result."""
-        output = self.output
         # A limit or a refusal ends the turn normally: raising would make the sandbox
         # discard the turn's work. The stop reason says why the turn ended.
-        output["stop_reason"] = _STOP_REASONS.get(message.stop_reason, message.stop_reason)
-        output["usage"] = {
+        self.output["stop_reason"] = _STOP_REASONS.get(message.stop_reason, message.stop_reason)
+        self.output["usage"] = {
             "cost": message.cost or 0.0,
             "total_cost": message.total_cost or 0.0,
             "num_turns": message.num_turns or 0,
@@ -216,8 +219,20 @@ class Turn:
             "num_tool_calls": message.num_tool_calls,
         }
 
+    async def _query(self, *, prompt: str, options: sdk.BobAgentOptions) -> AsyncIterator[Any]:
+        """`bob_agent_sdk.query()` (or the fake's), which also reads Bob's usage when the turn is
+        cancelled or fails: it interrupts Bob and records Bob's final result before it closes."""
+        client_type = fake.Client if fake.enabled() else sdk.BobSDKClient
+        async with client_type(options) as client:
+            await client.query(prompt)
+            try:
+                async for message in client.receive_response():
+                    yield message
+            except (Exception, asyncio.CancelledError):
+                await self._settle(client)
+                raise
+
     async def _settle(self, client: Any) -> None:
-        """After a cancel or an error: stop Bob and read its result, so the turn's usage is known."""
         async def drain() -> None:
             await client.interrupt()
             async for message in client.receive_response():
@@ -251,55 +266,40 @@ class Turn:
                 return
             layout = materialize(self.definition, home=self.home, workspace=self.workspace)
             self.warnings += layout.warnings
-            client_type = fake.Client if fake.enabled() else sdk.BobSDKClient
+            query = self._query
             names: Dict[str, str] = {}
-            async with client_type(self.options(layout)) as client:
-                await client.query(self.text)
-                try:
-                    async for message in client.receive_response():
-                        for event in self._events(message, names):
-                            yield event
-                except (Exception, asyncio.CancelledError):
-                    await self._settle(client)
-                    raise
+            async for message in query(prompt=self.text, options=self.options(layout)):
+                if isinstance(message, sdk.StreamEvent):
+                    update = message.event
+                    content = update.get("content") or {}
+                    if update.get("sessionUpdate") == "agent_message_chunk" and content.get("text"):
+                        yield {"type": "text", "text": content["text"]}
+                elif isinstance(message, sdk.SystemMessage):
+                    if message.subtype == "init":
+                        self.session_data[SESSION_KEY] = message.data["session_id"]
+                        self.session_data[CWD_KEY] = message.data["cwd"]
+                elif isinstance(message, sdk.PlanMessage):
+                    yield {"type": "plan", "entries": [{"content": e.content, "status": e.status} for e in message.entries]}
+                elif isinstance(message, sdk.AssistantMessage):
+                    # Text already arrived in chunks; only tool calls are new.
+                    for block in message.content:
+                        if isinstance(block, sdk.ToolUseBlock):
+                            names[block.id] = tool_name(block)
+                            yield {"type": "tool_call", "tool_call_id": block.id, "tool": names[block.id], "input": block.input}
+                elif isinstance(message, sdk.ToolResultMessage):
+                    yield {
+                        "type": "tool_result",
+                        "tool_call_id": message.tool_use_id,
+                        "tool": names.get(message.tool_use_id, "tool"),
+                        "output": message.output or "",
+                        "is_error": message.is_error,
+                    }
+                elif isinstance(message, sdk.ResultMessage):
+                    self._record(message)
+                    if message.cost is not None:
+                        yield {"type": "usage", "cost": message.cost}
         finally:
             self.finish(started)
-
-    def _events(self, message: Any, names: Dict[str, str]) -> List[Dict[str, Any]]:
-        """The turn events of one bob-agent-sdk message."""
-        if isinstance(message, sdk.StreamEvent):
-            update = message.event
-            content = update.get("content") or {}
-            if update.get("sessionUpdate") == "agent_message_chunk" and content.get("text"):
-                return [{"type": "text", "text": content["text"]}]
-        elif isinstance(message, sdk.SystemMessage):
-            if message.subtype == "init":
-                self.session_data[SESSION_KEY] = message.data["session_id"]
-                self.session_data[CWD_KEY] = message.data["cwd"]
-        elif isinstance(message, sdk.PlanMessage):
-            return [{"type": "plan", "entries": [{"content": e.content, "status": e.status} for e in message.entries]}]
-        elif isinstance(message, sdk.AssistantMessage):
-            # Text already arrived in chunks; only tool calls are new.
-            events = []
-            for block in message.content:
-                if isinstance(block, sdk.ToolUseBlock):
-                    names[block.id] = tool_name(block)
-                    events.append({"type": "tool_call", "tool_call_id": block.id, "tool": names[block.id],
-                                   "input": block.input})
-            return events
-        elif isinstance(message, sdk.ToolResultMessage):
-            return [{
-                "type": "tool_result",
-                "tool_call_id": message.tool_use_id,
-                "tool": names.get(message.tool_use_id, "tool"),
-                "output": message.output or "",
-                "is_error": message.is_error,
-            }]
-        elif isinstance(message, sdk.ResultMessage):
-            self._record(message)
-            if message.cost is not None:
-                return [{"type": "usage", "cost": message.cost}]
-        return []
 
     def finish(self, started: float) -> None:
         """Commit Bob's changes and complete the run output. Runs after every turn, also a failed one."""

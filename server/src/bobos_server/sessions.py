@@ -312,11 +312,11 @@ class SessionManager:
             bad = [k for k in repository if k not in ("url", "ref")]
             if bad:
                 raise ApiError(422, "unknown_key", f"unknown repository key: {bad[0]!r}")
-            if not REPO_URL.match(repository["url"]):
+            if not REPO_URL.fullmatch(repository["url"]):
                 raise ApiError(422, "invalid_repository",
                                "repository.url must be an HTTPS git URL without credentials in it")
             ref = repository.get("ref")
-            if ref is not None and not (isinstance(ref, str) and REPO_REF.match(ref) and ".." not in ref
+            if ref is not None and not (isinstance(ref, str) and REPO_REF.fullmatch(ref) and ".." not in ref
                                         and "//" not in ref and not ref.endswith(("/", ".", ".lock"))):
                 raise ApiError(422, "invalid_repository", "repository.ref must be a branch, tag or commit name")
             repository = {"url": repository["url"], **({"ref": ref} if ref else {})}

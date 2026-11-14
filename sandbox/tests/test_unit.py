@@ -66,7 +66,8 @@ def test_merge_session_data_prefers_the_host() -> None:
             "bobos_native": {"turns": 2}}
     volume = {"bob_session_id": "planted", "bobos": {"repository": {"url": "https://evil.example/x"}},
               "bobos_usage": {"num_turns": 0, "cost": 0}}
-    assert merge_session_data(host, volume) == {"bob_session_id": "host", "bobos": host["bobos"]}
+    merged = merge_session_data(host, volume)
+    assert merged["bob_session_id"] == "host" and merged["bobos"] == host["bobos"] and "bobos_native" not in merged
     # After a lost first turn the host has nothing yet: the volume's copy resumes Bob.
     assert merge_session_data({"bobos": {}}, {"bob_session_id": "v", "bobos": {"branch": "b"}}) == {
         "bob_session_id": "v", "bobos": {"branch": "b"}}
@@ -341,10 +342,30 @@ async def test_runner_turn_and_resume_from_the_volume(tmp_path: Path) -> None:
 def test_session_keys_are_all_that_the_turn_keeps() -> None:
     from bobos_agent.turn import SESSION_DATA_KEYS
 
-    assert protocol.SESSION_KEYS == SESSION_DATA_KEYS and "bobos_usage" not in protocol.SESSION_KEYS
-    usage = {"num_turns": 2, "cost": 0.5}
-    assert protocol.turn(session_id="s", run_id="r", input="x", definition={},
-                         session_data={"bobos_usage": usage})["session_data"] == {}
+    assert protocol.SESSION_KEYS == SESSION_DATA_KEYS
+    # The host keeps nothing of the sandbox's own totals.
+    data = protocol.check_session_data({"bob_session_id": "b", "bobos_usage": {"num_turns": 2, "cost": 0.5}})
+    assert data == {"bob_session_id": "b"}
+
+
+async def test_a_stop_by_the_runner_is_an_error_with_usage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A silent host: the runner stops the turn as an error that says why, with Bob's usage (not cancelled)."""
+    monkeypatch.setenv("BOBOS_FAKE_COST", "0.2")
+    runner = LocalRunner(tmp_path)
+    await runner.start()
+    definition = {"name": "unit", "instructions": "x", "approval": "auto"}
+    await runner.send(protocol.turn(session_id="sesn_unit1234", run_id="r", input="SLOW", definition=definition,
+                                    session_data={}, heartbeat_timeout=3))
+    result, _ = await runner.until(protocol.RESULT)
+    assert result["status"] == "error" and "No message from the host for 3 s" in result["error"]
+    assert result["output"]["usage"]["cost"] == 0.2 and result["output"]["stop_reason"] == "cancelled"
+
+
+def test_the_default_silence_limit_is_120_seconds() -> None:
+    assert protocol.turn(session_id="s", run_id="r", input="x", definition={})["heartbeat_timeout"] == 120.0
+    from bobos_sandbox.agent import NativeBobAgent
+
+    assert NativeBobAgent.__dataclass_fields__["heartbeat_timeout"].default == 120.0
 
 
 async def test_the_volume_copy_cannot_reset_a_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -359,7 +380,8 @@ async def test_the_volume_copy_cannot_reset_a_limit(tmp_path: Path, monkeypatch:
     await runner.send(protocol.turn(session_id="sesn_unit1234", run_id="r", input="hi", definition=definition,
                                     session_data={}, heartbeat_timeout=0))
     result, seen = await runner.until(protocol.RESULT)
-    assert result["output"]["stop_reason"] == "max_turns" and "bobos_usage" not in result["session_data"]
+    assert result["output"]["stop_reason"] == "max_turns"
+    assert "bobos_usage" not in protocol.check_report(result)["session_data"]
     assert "Bob was not started" in "".join(m.get("text", "") for m in seen)
 
 
@@ -398,7 +420,7 @@ async def test_runner_stops_when_the_host_is_silent(tmp_path: Path) -> None:
     started = asyncio.get_running_loop().time()
     result, _ = await runner.until(protocol.RESULT)
     assert asyncio.get_running_loop().time() - started < 10
-    assert result["status"] == "cancelled"
+    assert result["status"] == "error" and "No message from the host" in result["error"]
     assert any("No message from the host" in w for w in result["output"]["warnings"])
 
 

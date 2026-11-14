@@ -41,7 +41,7 @@ _REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/+-]{0,254}$")
 
 
 def valid_ref(ref: Any) -> bool:
-    return (isinstance(ref, str) and _REF.match(ref) is not None and ".." not in ref and "//" not in ref
+    return (isinstance(ref, str) and _REF.fullmatch(ref) is not None and ".." not in ref and "//" not in ref
             and not ref.endswith(("/", ".", ".lock")))
 
 
@@ -239,7 +239,7 @@ class Workspace:
         keep: list[tuple[str, str]] = []
         for entry in filter(None, listed.split("\0")):
             key, _, value = entry.partition("\n")
-            if _KEEP_CONFIG.match(key):
+            if _KEEP_CONFIG.fullmatch(key):
                 keep.append((key, value))
         url = (self.state.get("repository") or {}).get("url")
         if url:

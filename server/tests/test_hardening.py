@@ -142,13 +142,27 @@ async def test_a_large_body_is_refused_with_413(database_url):
         assert (await client.post("/v1/agents/apply", json=agent)).status_code == 200
 
 
-@pytest.mark.parametrize("ref", ["a..b", "-x", "a:b", "a b", "a\nb", "x.lock", "@{1}", "a^", "a~1"])
+@pytest.mark.parametrize("ref", ["a..b", "-x", "a:b", "a b", "a\nb", "x.lock", "@{1}", "a^", "a~1", "main\n"])
 async def test_repository_ref_allow_list(database_url, ref):
     async with running_app(make_settings(database_url)) as client:
         await setup_agent(client)
         r = await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "x",
                                                     "repository": {"url": "https://github.com/a/b", "ref": ref}})
         assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_repository"
+
+
+def test_a_trailing_newline_does_not_pass_a_pattern():
+    from bobos_server.api import allowed
+    from bobos_server.errors import ApiError
+    from bobos_server.manifest import NAME, SECRET
+    from bobos_server.sessions import REPO_URL
+    from bobos_server.vault import check_name
+
+    with pytest.raises(ApiError):
+        check_name("GIT_TOKEN\n")
+    assert not allowed("/health\n", "GET") and allowed("/health", "GET")
+    assert REPO_URL.fullmatch("https://github.com/a/b\n") is None
+    assert NAME.fullmatch("agent\n") is None and SECRET.fullmatch("TOKEN\n") is None
 
 
 def test_access_log_drops_the_query_string():

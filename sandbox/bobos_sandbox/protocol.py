@@ -84,7 +84,7 @@ def turn(
     metadata: Optional[Dict[str, Any]] = None,
     session_data: Optional[Dict[str, Any]] = None,
     agent_id: Optional[str] = None,
-    heartbeat_timeout: float = 30.0,
+    heartbeat_timeout: float = 120.0,
     max_seconds: float = 7200.0,
     egress: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:

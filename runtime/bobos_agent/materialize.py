@@ -450,7 +450,7 @@ def _materialize(
 
     # Skills.
     for skill in agent.skills or []:
-        if not _SLUG.match(skill) or len(skill) > 64:
+        if not _SLUG.fullmatch(skill) or len(skill) > 64:
             raise DefinitionError(f"Invalid skill name {skill!r}: use lowercase letters, digits and single dashes")
         prefix = f"skills/{skill}/"
         members = [p for p in files if p.startswith(prefix)]
@@ -472,7 +472,7 @@ def _materialize(
     excluded: list[str] = []
     warnings: list[str] = []
     for name in agent.subagents or []:
-        if not _SUBAGENT.match(name):
+        if not _SUBAGENT.fullmatch(name):
             raise DefinitionError(f"Invalid subagent name {name!r}")
         source = f"agents/{name}.md"
         if source not in files:

@@ -188,7 +188,8 @@ def test_good_refs(ref: str) -> None:
 
 
 @pytest.mark.parametrize("ref", ["", "-x", "--upload-pack=x", "a..b", "a b", "a:b", "a^", "a~1", "a*", "a?",
-                                 "[a]", "a\\b", "a\x00", "a\nb", "a\tb", "x.lock", "x/", "x//y", "@{-1}", 7])
+                                 "[a]", "a\\b", "a\x00", "a\nb", "a\tb", "x.lock", "x/", "x//y", "@{-1}", 7,
+                                 "main\n"])
 def test_bad_refs(ref: Any) -> None:
     with pytest.raises(WorkspaceError, match="ref"):
         validate_repository({"url": "https://github.com/a/b", "ref": ref})

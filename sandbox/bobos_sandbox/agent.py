@@ -56,6 +56,9 @@ DEFAULT_IMAGE = "bobos-sandbox-native:0.1.0"
 NATIVE_KEY = "bobos_native"
 # Seconds the host waits for the runner's result after it asked the runner to stop.
 STOP_GRACE_SECONDS = 60.0
+# Seconds without a message from the host after which the runner stops the turn. Pings come every
+# 5 s; 30 s was too short when the host is slow (memory pressure) and stopped healthy turns.
+HEARTBEAT_TIMEOUT_SECONDS = 120.0
 # Seconds past the runner's own limit (`max_turn_seconds`) after which the host gives up on the
 # turn: it stops waiting, asks the runner to stop and removes the container.
 DEADLINE_GRACE_SECONDS = 120.0
@@ -107,7 +110,7 @@ class NativeBobAgent(BobAgent):
     engine: Optional[str] = None
     manager: Optional[SandboxManager] = field(default=None, repr=False)
     heartbeat_interval: float = 5.0
-    heartbeat_timeout: float = 30.0
+    heartbeat_timeout: float = HEARTBEAT_TIMEOUT_SECONDS
     max_turn_seconds: float = 7200.0
     redact: Optional[Callable[[str], str]] = field(default=None, repr=False)
 

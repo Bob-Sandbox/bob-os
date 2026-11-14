@@ -38,7 +38,7 @@ def token_ok(header: str, expected: str) -> bool:
 def allowed(path: str, method: str) -> bool:
     if path.startswith("/v1/"):
         return True
-    return method in ("GET", "HEAD") and AGENTOS_READ_ONLY.match(path) is not None
+    return method in ("GET", "HEAD") and AGENTOS_READ_ONLY.fullmatch(path) is not None
 
 
 class BearerAuth:

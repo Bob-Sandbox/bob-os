@@ -164,6 +164,7 @@ class Runner:
         self.decisions: Dict[str, asyncio.Future] = {}
         self.turn_task: Optional[asyncio.Task] = None
         self.stop_reason_override: Optional[str] = None
+        self.stop_error: Optional[str] = None
         self.warnings: List[str] = []
         self.host_gone = False
 
@@ -243,6 +244,9 @@ class Runner:
             return
         if warning:
             self.warnings.append(warning)
+            # The runner stopped the turn itself (silent host, time limit, SIGTERM, closed input):
+            # an error that says why, not an interrupt.
+            self.stop_error = self.stop_error or warning
         self.stop_reason_override = "cancelled"
         self.turn_task.cancel()
 
@@ -344,6 +348,9 @@ class Runner:
         output = turn.output
         if status == "cancelled" or (self.stop_reason_override and not output.get("stop_reason")):
             output["stop_reason"] = self.stop_reason_override or "cancelled"
+        if self.stop_error and status != "error":
+            # Bob's usage so far is in the output (Turn reads it when it is cancelled).
+            status, error = "error", self.stop_error
         if self.warnings:
             output["warnings"] = [*output.get("warnings", []), *self.warnings]
         cap_output(output)
