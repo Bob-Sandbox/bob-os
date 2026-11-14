@@ -71,6 +71,9 @@ DEFAULT_USER = "1000:1000"
 NETWORK_MODES = ("isolated", "open", "restricted", "none")
 FIREWALLED = ("isolated", "restricted")
 READY_TIMEOUT = 120.0
+# How long `remove_container` tries before it gives up on a container that does not go away.
+REMOVE_TIMEOUT = 30.0
+REMOVE_RETRY_SECONDS = 0.5
 PYTHON = "/usr/local/bin/python"
 # The runner: from the image only. -I ignores PYTHON* variables, the user site folder in HOME
 # and the current folder, and the working folder is not on a session volume.
@@ -350,6 +353,9 @@ class TurnProcess:
             # `run --rm` removes the container when it exits, but not when the CLI loses its connection.
             await self.manager.remove_container(self.name)
         if self.spec.pid:
+            # The egress helper is gone long ago (it ran with --rm before the turn started); the
+            # check only costs an inspect. Then the infra container, after the turn container.
+            await self.manager.remove_container(f"{self.name}-egress")
             await self.manager.remove_container(infra_name(self.name))
         self._stderr_task.cancel()
 
@@ -572,6 +578,9 @@ class SandboxManager:
             if firewalled:
                 handle.egress_report = report
                 handle.egress_check = {"mode": policy["mode"]}
+                if report and report.get("warnings"):
+                    # The runner adds them to the turn's output, so the user sees them.
+                    handle.egress_check["warnings"] = list(report["warnings"])
         except BaseException:
             if handle is not None:
                 await handle.finish(5)
@@ -612,8 +621,26 @@ class SandboxManager:
 
     # ------------------------------------------------------------ cleanup
 
-    async def remove_container(self, name: str) -> None:
-        await self.engine.run("rm", "-f", name, check=False, timeout=60)
+    async def container_exists(self, name: str) -> bool:
+        code, _, _ = await self.engine.run("container", "inspect", "--format", "{{.Id}}", name, check=False, timeout=60)
+        return code == 0
+
+    async def remove_container(self, name: str, timeout: Optional[float] = None) -> bool:
+        """Remove a container and check that it is gone; True when it is.
+
+        One `rm -f` is not enough: it fails while the engine still removes the container itself
+        (`run --rm` after the process ended), or while a turn container that shares the infra
+        container's namespaces is still being removed. Docker answers "removal already in
+        progress" and the container stays listed for a moment. So remove, look, and try again.
+        """
+        deadline = time.monotonic() + (REMOVE_TIMEOUT if timeout is None else timeout)
+        while True:
+            await self.engine.run("rm", "-f", name, check=False, timeout=60)
+            if not await self.container_exists(name):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(REMOVE_RETRY_SECONDS)
 
     async def remove_network(self, name: str) -> None:
         await self.engine.run("network", "rm", name, check=False, timeout=60)
@@ -669,15 +696,18 @@ class SandboxManager:
         """
         keep_set = set(keep) | set(self._active)
         removed_containers = []
+        failed = []
         # Turn containers first: an infra container cannot be removed while a turn container uses its namespaces.
         for name in sorted(await self.containers(), key=lambda n: n.endswith("-infra")):
             if name.removesuffix("-infra").removesuffix("-egress") not in keep_set:
-                await self.remove_container(name)
-                removed_containers.append(name)
+                (removed_containers if await self.remove_container(name) else failed).append(name)
         removed_networks = []
         # Networks of a session are from older versions (one network per turn); the shared one is kept.
         for name in await self._list("network", [f"label={LABEL_SANDBOX}={self.prefix}", f"label={LABEL_SESSION}"]):
             if name.removesuffix("-net") not in keep_set:
                 await self.remove_network(name)
                 removed_networks.append(name)
-        return {"containers": removed_containers, "networks": removed_networks}
+        result = {"containers": removed_containers, "networks": removed_networks}
+        if failed:
+            result["failed"] = failed
+        return result

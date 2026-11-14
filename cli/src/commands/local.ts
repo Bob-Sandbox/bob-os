@@ -300,7 +300,8 @@ async function up(cmd: Command, opts: UpOptions, mode: "up" | "upgrade" = "up") 
   const tool = composeOf(dir);
   const existing = readEnvFile(envPath);
 
-  // Settings: a flag wins, then what the stack has, then the defaults.
+  // Settings: a flag wins, then what the stack has, then the defaults. An omitted flag never
+  // changes an existing stack: the environment variables are defaults for a new stack only.
   const port = Number(opts.port ?? existing.BOBOS_PORT ?? DEFAULT_PORT);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Invalid port ${opts.port}.`);
   if (opts.tag && !opts.version) info("Note: --tag is now --version.");
@@ -309,7 +310,7 @@ async function up(cmd: Command, opts: UpOptions, mode: "up" | "upgrade" = "up") 
       ? opts.version || cliVersion()
       : opts.version || opts.tag || existing.BOBOS_VERSION || process.env.BOBOS_IMAGE_TAG || cliVersion();
   if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(version)) throw new Error(`Invalid version "${version}".`);
-  const backend = opts.backend || process.env.BOBOS_SANDBOX_BACKEND || existing.BOBOS_SANDBOX_BACKEND || "native";
+  const backend = opts.backend || existing.BOBOS_SANDBOX_BACKEND || process.env.BOBOS_SANDBOX_BACKEND || "native";
   if (backend !== "native" && backend !== "agno") throw new Error(`Unknown backend "${backend}". Use native or agno.`);
   if (mode === "up" && existing.BOBOS_VERSION && !opts.version && existing.BOBOS_VERSION !== cliVersion()) {
     printWarning(`Stack "${stack}" runs version ${existing.BOBOS_VERSION}; this CLI is ${cliVersion()}. \`bobos local upgrade\` moves it.`);
@@ -346,7 +347,8 @@ async function up(cmd: Command, opts: UpOptions, mode: "up" | "upgrade" = "up") 
   values.BOBOS_BIND ??= "127.0.0.1";
   set("BOBOS_PORT", String(port));
   set("BOBOS_SANDBOX_BACKEND", backend);
-  set("BOBOS_FAKE_BOB", opts.fakeBob ? "1" : undefined);
+  // --fake-bob switches fake Bob on, --no-fake-bob off; without either the stack keeps its setting.
+  if (opts.fakeBob !== undefined) set("BOBOS_FAKE_BOB", opts.fakeBob ? "1" : undefined);
 
   // 2. Images built from source, or pulled for the version.
   if (opts.build) {
@@ -638,8 +640,9 @@ function addUpOptions(c: Command): Command {
     .option("--version <version>", "image version (default: the stack's version, else the CLI version)")
     .option("--build", "developer flag: build the images from the source checkout (BOBOS_SOURCE) instead of pulling them")
     .option("--pull", "pull the images again, also those on this machine; a local build goes back to the published images")
-    .option("--fake-bob", "developer flag: run sessions with the runtime's fake Bob (no credits)")
-    .option("--backend <backend>", "developer flag: sandbox backend, native or agno (default: native)")
+    .option("--fake-bob", "developer flag: run sessions with the runtime's fake Bob (no credits); the stack keeps it")
+    .option("--no-fake-bob", "switch fake Bob off again")
+    .option("--backend <backend>", "developer flag: sandbox backend, native or agno (default: the stack's backend, else native)")
     .addOption(new Option("--tag <version>", "old name of --version").hideHelp())
     .option("--timeout <seconds>", "how long to wait for the server", "180")
     .option("--dry-run", "print the plan (files and commands) and change nothing");

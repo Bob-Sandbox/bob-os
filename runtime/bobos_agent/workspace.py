@@ -23,7 +23,14 @@ AUTHOR_NAME = "Bob OS"
 AUTHOR_EMAIL = "bobos@localhost"
 REPOSITORY_DIR = "repository"
 PATCH_LIMIT = 256 * 1024
-_ALLOWED_SCHEMES = ("https", "http", "git")
+# A session may carry GIT_TOKEN, so a repository URL is https only: no token over plain http or
+# the git protocol. Tests that serve a repository on a local http or git:// server set
+# BOBOS_TEST_INSECURE_GIT=1 in the runtime's environment; the server never accepts such a URL.
+INSECURE_GIT_ENV = "BOBOS_TEST_INSECURE_GIT"
+
+
+def allowed_schemes() -> tuple[str, ...]:
+    return ("https", "http", "git") if os.environ.get(INSECURE_GIT_ENV) == "1" else ("https",)
 
 # Reads the token from the environment when git asks; nothing is stored.
 _CREDENTIAL_HELPER = (
@@ -51,8 +58,8 @@ def validate_repository(repository: Any) -> dict[str, Optional[str]]:
         raise WorkspaceError("bobos.repository must be an object with a url")
     url = repository["url"].strip()
     parts = urlsplit(url)
-    if parts.scheme not in _ALLOWED_SCHEMES or not parts.netloc:
-        raise WorkspaceError("bobos.repository.url must be an https:// (or http://, git://) git URL")
+    if parts.scheme not in allowed_schemes() or not parts.netloc:
+        raise WorkspaceError("bobos.repository.url must be an https:// git URL")
     if parts.username or parts.password:
         raise WorkspaceError("bobos.repository.url must not contain credentials; use the GIT_TOKEN secret")
     ref = repository.get("ref")

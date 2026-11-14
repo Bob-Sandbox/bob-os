@@ -59,13 +59,14 @@ The host maps them to Agno run events: `text` to `RunContentEvent`, `plan` to th
 
 ## The session record
 
-`session_data` holds three keys, the same ones `bobos_agent.BobAgent` keeps in the Agno session:
+`session_data` holds four keys, the same ones `bobos_agent.BobAgent` keeps in the Agno session (`bobos_agent.turn.SESSION_DATA_KEYS`):
 
 | Key | Meaning |
 |---|---|
 | `bob_session_id` | Bob's conversation, which the next turn resumes. |
 | `bob_session_cwd` | The directory where that conversation started (`/workspace` or `/workspace/repository`). Bob resumes a session only there. |
 | `bobos` | The workspace: `repository`, `branch`, `base_commit`, `path`. |
+| `bobos_usage` | The session's running totals for its limits: `num_turns` (model requests) and `cost`. |
 
 The runner also writes the record to the home volume, in `$HOME/.bobos/native-session.json`, every time it changes. At the start of a turn it uses the host's record, with the volume's values on top. The volume's copy is never older than the host's, and it is newer when the host never received the previous turn's result (for example, the server died during that turn).
 

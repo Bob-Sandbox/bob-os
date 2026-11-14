@@ -109,11 +109,12 @@ Options of `local up`:
 | `--build` | Builds the images from a source checkout (`BOBOS_SOURCE`, default the repository of this CLI) instead of pulling them. |
 | `--pull` | Pulls the images again, also those on this machine. A stack built from source goes back to the published images. |
 | `--fake-bob` | Sessions run a scripted stand-in for Bob, which costs nothing. For tests. |
-| `--backend <native\|agno>` | The sandbox backend. Default `native`. `agno` needs `--build`. |
+| `--no-fake-bob` | Switches fake Bob off again: sessions run the real Bob. |
+| `--backend <native\|agno>` | The sandbox backend. Default: the stack's backend, else `native`. `agno` needs `--build`. |
 | `--timeout <seconds>` | How long to wait for the server. Default 180. |
 | `--dry-run` | Prints the plan: the files, the `.env` with secret values hidden, and the commands. Changes nothing. |
 
-Settings that you give to `local up` are kept in the stack's `.env`, except `--fake-bob`: each `local up` or `local upgrade` without `--fake-bob` turns fake Bob off.
+Settings that you give to `local up` are kept in the stack's `.env`. A later `local up` or `local upgrade` without a flag keeps the stack's setting: the port, the backend and fake Bob stay as they are. Use `--no-fake-bob` to switch fake Bob off.
 
 Images: `local up` pulls only an image that is not on this machine. After `--build`, later `local up` calls keep the local images. `local upgrade`, `--pull` and an explicit `--version` go back to the published images.
 

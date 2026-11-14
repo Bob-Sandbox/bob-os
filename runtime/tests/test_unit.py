@@ -18,7 +18,7 @@ import yaml
 
 from bobos_agent import BobAgent, run_result
 from bobos_agent.materialize import DefinitionError, build_modes, command_hook, expand, materialize, mcp_options
-from bobos_agent.turn import Definition
+from bobos_agent.turn import Definition, Turn
 from bobos_agent.workspace import Workspace, WorkspaceError, branch_name, validate_repository
 
 PATCHES = Path(__file__).resolve().parents[1] / "agno-patches"
@@ -70,7 +70,7 @@ def test_materialize_places_every_part(tmp_path: Path, home: Path) -> None:
     assert (home / ".bob/rules/style.md").read_text() == "Be brief."
     assert (ws.path / ".bob/agents/test-runner.md").exists()
     assert os.access(home / ".bobos/agent/hooks/check.sh", os.X_OK)
-    assert layout.hooks == {"PreToolUse": [("execute_command", f"{home}/.bobos/agent/hooks/check.sh --x")]}
+    assert layout.hooks == {"PreToolUse": [("execute_command", f"{home}/.bobos/agent/hooks/check.sh --x", 60.0)]}
     # Nothing the runtime wrote shows up as a change in the repository.
     assert ws.commit("x") is None
     exclude = (ws.path / ".git/info/exclude").read_text()
@@ -159,6 +159,27 @@ async def test_command_hook(tmp_path: Path) -> None:
     assert await command_hook("true", tmp_path)({}) is None
 
 
+async def test_a_hooks_timeout_is_used(tmp_path: Path, home: Path) -> None:
+    """Regression: `timeout` was accepted but every hook got 60 seconds."""
+    import time
+
+    hooks = {"PreToolUse": [{"matcher": "execute_command", "command": "sleep 5", "timeout": 1}],
+             "Stop": [{"command": "true"}]}
+    ws = workspace(tmp_path)
+    layout = materialize(definition(hooks=hooks), home=home, workspace=ws)
+    assert layout.hooks == {"PreToolUse": [("execute_command", "sleep 5", 1.0)], "Stop": [(None, "true", 60.0)]}
+    options = Turn(definition(hooks=hooks), "x", session_id="sesn_hook0001", session_data={}, cwd=tmp_path / "ws",
+                   home=home).options(layout)
+    started = time.monotonic()
+    out = await options.hooks["PreToolUse"][0].hooks[0]({"hook_event_name": "PreToolUse"})
+    assert time.monotonic() - started < 3
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "timed out after 1 s" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    for bad in (0, -1, 601, "10", True):
+        with pytest.raises(DefinitionError, match="at most 600"):
+            materialize(definition(hooks={"Stop": [{"command": "true", "timeout": bad}]}), home=home, workspace=ws)
+
+
 # -------------------------------------------------------------------- workspace
 
 
@@ -166,12 +187,24 @@ def test_branch_name_and_repository_validation() -> None:
     assert branch_name("sesn_1A2B3C4D5E6F") == "bobos/1a2b3c4d"
     assert branch_name("0f8e7d6c-1111-2222") == "bobos/0f8e7d6c"
     assert validate_repository({"url": "https://github.com/a/b"}) == {"url": "https://github.com/a/b", "ref": None}
-    for bad in ({"url": "https://user:pw@github.com/a/b"}, {"url": "file:///etc"}, {"url": "ssh://x/y"}, {}):
+    for bad in ({"url": "https://user:pw@github.com/a/b"}, {"url": "file:///etc"}, {"url": "ssh://x/y"}, {},
+                {"url": "http://github.com/a/b"}, {"url": "git://github.com/a/b"}):
         with pytest.raises(WorkspaceError):
             validate_repository(bad)
 
 
+def test_plain_http_and_git_urls_only_under_the_test_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session may carry GIT_TOKEN: no token over plain http or the git protocol."""
+    monkeypatch.delenv("BOBOS_TEST_INSECURE_GIT", raising=False)
+    with pytest.raises(WorkspaceError, match="https://"):
+        validate_repository({"url": "http://127.0.0.1:8080/repo.git"})
+    monkeypatch.setenv("BOBOS_TEST_INSECURE_GIT", "1")
+    for url in ("http://127.0.0.1:8080/repo.git", "git://gitd/repo.git"):
+        assert validate_repository({"url": url})["url"] == url
+
+
 def test_clone_over_http_keeps_the_token_off_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BOBOS_TEST_INSECURE_GIT", "1")  # A local http server stands in for an https host.
     source = tmp_path / "source"
     subprocess.run(["git", "init", "-q", "-b", "main", str(source)], check=True)
     (source / "README.md").write_text("hi\n")

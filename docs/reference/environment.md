@@ -70,7 +70,7 @@ In both modes:
 | Rule | Detail |
 |---|---|
 | Never reachable | Private, shared, link-local, loopback, multicast and reserved IPv4 ranges: other sandboxes, the server, the database and the host. IPv6 except loopback. A private address in `allow` is not allowed either. |
-| DNS | Open to the name servers of the sandbox, in both modes. |
+| DNS | Open to the name servers of the sandbox, in both modes. On Docker this includes the upstream servers of Docker's own resolver, which sends its queries from the sandbox. Port 53 only. |
 | Incoming connections | Dropped. |
 | Check before Bob starts | The sandbox checks that the rules are in place. If the check fails, the turn ends and Bob does not run. |
 

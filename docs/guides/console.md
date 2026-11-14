@@ -14,7 +14,7 @@ bobos console
 
 Your browser opens the console, signed in with the API token of the current server. The token travels in the URL fragment (`#token=...`), which the browser never sends to the server. The console keeps the token in the browser tab and removes it from the address bar.
 
-`bobos console --print` prints the URL instead. The URL contains the token: do not share it.
+`bobos console --print` prints the URL instead. The URL contains the token: do not share it. You can load that URL in a tab where the console is already open: the console signs in with the new token. For another local stack add `--stack <name>`, and for another server `--server <name>`.
 
 Without the CLI, open `<server-url>/console/` and paste the API token when the console asks for it. **Sign out**, at the bottom right, removes the token from the tab.
 

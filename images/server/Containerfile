@@ -77,7 +77,7 @@ ENV BOBOS_CONSOLE_DIR=/usr/share/bobos/console \
     PYTHONUNBUFFERED=1
 EXPOSE 7700
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=6 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7700/v1/health', timeout=4)"
+    CMD ["bobos-admin", "health"]
 
 LABEL org.opencontainers.image.title="bobos-server" \
       org.opencontainers.image.description="Bob OS server: the API, the web console and bobos-admin" \

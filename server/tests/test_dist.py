@@ -236,6 +236,53 @@ def test_admin_migrate_and_version(admin_env, capsys):
     assert f"server {__version__}" in out and f"schema in database: {migrations.LATEST}" in out
 
 
+def test_health_checks_have_no_argument_with_a_space():
+    """Podman with the docker-compose provider splits a health check command at spaces: a
+    `python -c "<script>"` check then fails with a SyntaxError and the server is never healthy."""
+    import re
+
+    import yaml
+
+    for compose in (ROOT / "deploy" / "compose.yaml", ROOT / "cli" / "tests" / "fixtures" / "deploy" / "compose.yaml"):
+        services = yaml.safe_load(compose.read_text())["services"]
+        for name in ("postgres", "server"):
+            test = services[name]["healthcheck"]["test"]
+            assert isinstance(test, list) and test[0] == "CMD", (compose, name, test)
+            assert not any(re.search(r"\s", part) for part in test), (compose, name, test)
+        assert services["server"]["healthcheck"]["test"] == ["CMD", "bobos-admin", "health"]
+    containerfile = (ROOT / "images" / "server" / "Containerfile").read_text()
+    assert re.search(r'^\s*CMD \["bobos-admin", "health"\]\s*$', containerfile, re.M)
+
+
+def test_admin_health(monkeypatch, capsys):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    answers = {"body": b'{"status": "ok"}'}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == "/v1/health"
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(answers["body"])
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("BOBOS_PORT", str(server.server_port))
+        assert admin(["health"]) == 0 and capsys.readouterr().out.strip() == "ok"
+        answers["body"] = b'{"status": "starting"}'
+        assert admin(["health"]) == 1 and "status 'starting'" in capsys.readouterr().err
+    finally:
+        server.shutdown()
+    monkeypatch.setenv("BOBOS_PORT", "1")
+    assert admin(["health", "--timeout", "1"]) == 1 and "does not answer" in capsys.readouterr().err
+
+
 def test_admin_migrate_with_an_unreachable_database(monkeypatch, capsys):
     monkeypatch.setenv("BOBOS_DATABASE_URL", "postgresql://bobos:x@127.0.0.1:1/bobos")
     assert admin(["migrate"]) == 1

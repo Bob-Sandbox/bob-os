@@ -3,7 +3,7 @@ import { Route, Routes } from "react-router";
 import { HealthContext, Layout } from "./components/Layout";
 import { Empty } from "./components/ui";
 import { Api, type Health } from "./lib/api";
-import { clearToken, storeToken } from "./lib/auth";
+import { clearToken, storeToken, watchTokenHash } from "./lib/auth";
 import { ApiContext } from "./lib/hooks";
 import { AgentDetail } from "./pages/AgentDetail";
 import { AgentEditor } from "./pages/AgentEditor";
@@ -30,6 +30,16 @@ export function App({ initialToken }: { initialToken?: string }) {
     };
     return a;
   }, [token]);
+
+  // `bobos console` in a tab that is already open changes only the URL fragment.
+  useEffect(
+    () =>
+      watchTokenHash((t) => {
+        setExpired(false);
+        setToken(t);
+      }),
+    [],
+  );
 
   const [health, setHealth] = useState<Health>();
   const [healthError, setHealthError] = useState<Error>();

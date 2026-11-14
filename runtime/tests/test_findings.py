@@ -133,7 +133,7 @@ def test_the_sdk_timeout_cannot_cancel_a_hook_first(tmp_path: Path, home: Path) 
     from bobos_agent.materialize import Layout
 
     turn = Turn(Definition(), "x", session_id="s", session_data={}, cwd=tmp_path, home=home)
-    layout = Layout(mode=None, agent_dir=home, mcp_servers={}, hooks={"PreToolUse": [(None, "true")]})
+    layout = Layout(mode=None, agent_dir=home, mcp_servers={}, hooks={"PreToolUse": [(None, "true", 60.0)]})
     options = turn.options(layout)
     assert options.hooks["PreToolUse"][0].timeout is None
 
@@ -158,7 +158,8 @@ async def test_tracked_bob_settings_is_not_committed(tmp_path: Path, home: Path)
 
 
 @pytest.fixture
-def served_repo(tmp_path: Path) -> Iterator[str]:
+def served_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    monkeypatch.setenv("BOBOS_TEST_INSECURE_GIT", "1")  # A local http server stands in for an https host.
     source = tmp_path / "source"
     subprocess.run(["git", "init", "-q", "-b", "main", str(source)], check=True)
     (source / "README.md").write_text("hi\n")

@@ -76,7 +76,7 @@ A skill is a folder with a `SKILL.md`: a YAML header with `name` and `descriptio
 
 ## Modes
 
-The `modes` file is Bob's `custom_modes.yaml`: a `customModes` list, each mode with a `slug`. A mode must not use the slug of the agent's own mode. When `mode` names a slug that is neither in the file nor a built-in mode, `apply` shows a warning when the file exists, and the turn fails with `mode '<slug>' is neither a built-in mode nor a slug from modes.yaml`.
+The `modes` file is Bob's `custom_modes.yaml`: a `customModes` list, each mode with a `slug`. A mode must not use the slug of the agent's own mode. When `mode` names a slug that is neither in the file nor a built-in mode, `apply` refuses the agent with HTTP 422 and lists the valid modes.
 
 ## MCP servers
 
@@ -103,7 +103,7 @@ hooks:
 | Event name | `SessionStart`, `UserPromptSubmit`, `PreCompact`, `PostCompact`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `PermissionResolved`, `Notification`, `Stop`, `SessionEnd`. |
 | `matcher` | The Bob tool name, for example `execute_command`. |
 | `command` | A shell command. A first word that starts with `./` is a file in the agent folder, and `apply` sends it. In the sandbox, files under `hooks/` and files that start with `#!` are executable. A missing file is a warning. |
-| `timeout` | Accepted, but every hook gets 60 seconds. |
+| `timeout` | Seconds the hook may run: more than 0 and at most 600. Default 60. |
 
 The hook gets the event as JSON on stdin, with `tool_name` and `tool_input`. What the hook does decides the result:
 
@@ -113,7 +113,7 @@ The hook gets the event as JSON on stdin, with `tool_name` and `tool_input`. Wha
 | Exit code 2 | Blocks the action. Stderr is the reason. |
 | Prints another JSON object | Bob gets it as the hook's reply. |
 | Prints `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"..."}}` | Denies the tool call (`PreToolUse`). A top-level `decision: block` does not block a `PreToolUse` call. |
-| Runs longer than 60 seconds | Denies the action for `PreToolUse` and `PermissionRequest`; other events go on. |
+| Runs longer than its `timeout` (default 60 seconds) | The hook is stopped. Denies the action for `PreToolUse` and `PermissionRequest`; other events go on. |
 
 ## Limits
 
@@ -122,7 +122,7 @@ The hook gets the event as JSON on stdin, with `tool_name` and `tool_input`. Wha
 | `max_turns` | Model requests | The turn stops with stop reason `max_turns`, and the session becomes `idle` with reason `limit`. |
 | `max_cost` | Bobcoins | The turn stops with stop reason `max_cost`, and the session becomes `idle` with reason `limit`. |
 
-With the default `native` sandbox, each limit applies to one turn: the next message starts a new count.
+Each limit is for the whole session: every turn adds to the session's totals, and a turn gets only what the earlier turns left. When the session has used up a limit, a new message does not start Bob: the turn ends at once with the stop reason of that limit, the session becomes `idle` with reason `limit`, and Bob's answer says that the session reached its limit. Start a new session to go on. `bobos sessions get <id>` shows the totals under `usage` (`num_turns`, `total_cost`).
 
 ## Validation errors
 
@@ -137,7 +137,9 @@ All are HTTP 422 with the code in brackets, shown by `bobos apply` as `Error: ag
 | `subagents: '<path>' must be a Markdown file` | A subagent path that does not end in `.md`. |
 | `subagents: ...` (`invalid_subagent`) | A subagent file fails a check in [Subagent files](#subagent-files). |
 | `modes: the file must be Bob's custom_modes.yaml format (a customModes list)` | The modes file has no `customModes` list. |
+| `mode '<slug>' is not a mode of this agent; valid modes: agent, plan, ask, ...` (`unknown_mode`) | `mode` is not a built-in mode of Bob Shell (`agent`, `plan`, `ask`), not a slug from the `modes` file, and not the agent's own mode. Bob Shell has no `code`, `advanced` or `orchestrator` mode. |
 | `approval must be 'ask' or 'auto'` | Another value. |
+| `hooks.<event>[i].timeout must be a number of seconds, more than 0 and at most 600` | `0`, a negative number, text, or more than 600. |
 | `limits.max_turns must be a positive integer` | `0`, a negative number or text. |
 | `limits.max_cost must be a positive number` | `0`, a negative number or text. |
 | `secrets: '<name>' must match [A-Z][A-Z0-9_]*` | A lowercase or otherwise invalid secret name. |

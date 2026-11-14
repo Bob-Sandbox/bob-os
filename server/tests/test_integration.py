@@ -31,7 +31,7 @@ IMAGES = {
 }
 BACKENDS = [b for b in os.environ.get("BOBOS_TEST_BACKENDS", "native,agno").split(",") if b]
 ENGINE = os.environ.get("BOBOS_ENGINE") or shutil.which("podman") and "podman" or "docker"
-PROJECT = "bobos-dev-it"
+PROJECT = os.environ.get("BOBOS_TEST_PROJECT", "bobos-dev-it")  # the name prefix of every sandbox resource
 REPO = os.environ.get("BOBOS_TEST_REPO", "https://github.com/octocat/Hello-World")
 AGENT = {"manifest": {"name": "it-agent", "approval": "ask"}, "instructions": "You help."}
 
@@ -251,7 +251,9 @@ async def test_restricted_environment_allows_only_listed_hosts(settings, backend
                              capture_output=True, text=True, timeout=60)
         assert out.returncode == 0, out.stderr
         allowed, other = out.stdout.split()
-        assert allowed == "open" and other.startswith("blocked"), out.stdout
+        # On failure, show the sandbox's name servers: gaierror means DNS failed, not the allow list.
+        resolv = subprocess.run([ENGINE, "exec", name, "cat", "/etc/resolv.conf"], capture_output=True, text=True).stdout
+        assert allowed == "open" and other.startswith("blocked"), (out.stdout, resolv)
         await client.post(f"/v1/sessions/{s['id']}/interrupt")
         await wait_idle(client, s["id"], timeout=60)
         await client.post(f"/v1/sessions/{s['id']}/archive")

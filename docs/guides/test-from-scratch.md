@@ -415,4 +415,4 @@ Sessions then run a scripted stand-in for Bob, and `BOB_API_KEY` can be any text
 | `FAIL` | Fails the turn: the session becomes `idle (error)`. |
 | `MANY` | Uses 3 model requests instead of 1. |
 
-The answers are not real, so the checks about Bob's answers, the skill, the subagent and the hook do not apply. Add `APPROVAL` to the `pr-reviewer` messages of Parts 8 and 10, and `SLOW` to the interrupt task. Every `local up` without `--fake-bob` turns fake Bob off again, so add `--fake-bob` to the restart in Part 11 too.
+The answers are not real, so the checks about Bob's answers, the skill, the subagent and the hook do not apply. Add `APPROVAL` to the `pr-reviewer` messages of Parts 8 and 10, and `SLOW` to the interrupt task. The stack keeps fake Bob on for later `local up` calls, also the restart in Part 11. `local up --no-fake-bob` switches it off.

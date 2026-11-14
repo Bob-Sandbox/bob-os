@@ -67,6 +67,9 @@ def test_unknown_key_is_422_naming_the_key(manifest, key):
     ({"name": "a", "limits": {"max_turns": 0}}, {}, "max_turns"),
     ({"name": "a", "secrets": ["lower"]}, {}, "secrets"),
     ({"name": "a", "skills": ["../outside"]}, {}, "outside"),
+    ({"name": "a", "hooks": {"Stop": [{"command": "x", "timeout": 0}]}}, {}, "hooks.Stop[0].timeout"),
+    ({"name": "a", "hooks": {"Stop": [{"command": "x", "timeout": 601}]}}, {}, "at most 600"),
+    ({"name": "a", "hooks": {"Stop": [{"command": "x", "timeout": "30"}]}}, {}, "hooks.Stop[0].timeout"),
 ])
 def test_invalid_manifests(manifest, files, text):
     with pytest.raises(ApiError) as error:
@@ -74,10 +77,38 @@ def test_invalid_manifests(manifest, files, text):
     assert error.value.status == 422 and text in error.value.message
 
 
+def test_a_hook_timeout_is_kept_in_the_definition():
+    hooks = {"Stop": [{"command": "x", "timeout": 120}]}
+    assert compile_manifest({"name": "a", "hooks": hooks}, "x", {}).definition["hooks"] == hooks
+
+
 def test_empty_instructions_need_a_mode():
     with pytest.raises(ApiError):
         compile_manifest({"name": "a"}, "  ", {})
     assert compile_manifest({"name": "a", "mode": "ask"}, "", {}).definition["mode"] == "ask"
+
+
+MODES_FILE = {"modes.yaml": "customModes:\n  - slug: reviewer\n    name: Reviewer\n    roleDefinition: R.\n    groups: [read]\n"}
+
+
+@pytest.mark.parametrize("mode,files,instructions", [
+    ("agent", {}, "x"), ("plan", {}, ""), ("ask", {}, ""), ("reviewer", MODES_FILE, ""), ("a", {}, "x"),
+])
+def test_a_mode_the_runtime_can_start_in_is_accepted(mode, files, instructions):
+    manifest = {"name": "a", "mode": mode, **({"modes": "modes.yaml"} if files else {})}
+    compiled = compile_manifest(manifest, instructions, files)
+    assert compiled.definition["mode"] == mode and compiled.warnings == []
+
+
+@pytest.mark.parametrize("mode,files", [("code", {}), ("code", MODES_FILE), ("orchestrator", {}), ("advanced", MODES_FILE)])
+def test_an_unknown_mode_is_422_that_lists_the_valid_modes(mode, files):
+    """Regression: Bob 2.1.0 has no mode code; apply passed it and the turn failed."""
+    manifest = {"name": "a", "mode": mode, **({"modes": "modes.yaml"} if files else {})}
+    with pytest.raises(ApiError) as error:
+        compile_manifest(manifest, "x", files)
+    assert error.value.status == 422 and error.value.code == "unknown_mode"
+    assert "valid modes: agent, plan, ask" in error.value.message
+    assert ("reviewer" in error.value.message) == bool(files)
 
 
 def test_placeholder_without_secret_warns():

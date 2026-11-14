@@ -11,6 +11,7 @@ when the server does not start. Only `token create` and `vault create-key` print
     bobos-admin backup --out <file|->
     bobos-admin restore --in <file|->
     bobos-admin version
+    bobos-admin health
 """
 
 from __future__ import annotations
@@ -276,6 +277,29 @@ def cmd_version(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_health(args: argparse.Namespace) -> int:
+    """The container health check: exit 0 when the server in this container answers /v1/health.
+
+    The image and the compose file call it as `bobos-admin health`, with no argument that holds a
+    space: podman with the docker-compose provider splits a health check command at spaces.
+    """
+    import json
+    import urllib.request
+
+    port = os.environ.get("BOBOS_PORT") or "7700"
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/health", timeout=args.timeout) as response:
+            status = json.load(response).get("status")
+    except (OSError, ValueError) as error:
+        print(f"bobos-admin: the server does not answer: {error}", file=sys.stderr)
+        return 1
+    if status != "ok":
+        print(f"bobos-admin: the server answers with status {status!r}", file=sys.stderr)
+        return 1
+    print("ok")
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="bobos-admin", description="Operate a Bob OS installation.")
     sub = p.add_subparsers(dest="command", required=True)
@@ -299,6 +323,9 @@ def parser() -> argparse.ArgumentParser:
     restore.add_argument("--in", dest="input", required=True, help="the file ('-' for stdin)")
     restore.set_defaults(fn=cmd_restore)
     sub.add_parser("version", help="the server version and the schema version").set_defaults(fn=cmd_version)
+    health = sub.add_parser("health", help="exit 0 when the server in this container answers /v1/health (the health check)")
+    health.add_argument("--timeout", type=float, default=4, metavar="SECONDS", help="how long to wait for the answer")
+    health.set_defaults(fn=cmd_health)
     return p
 
 

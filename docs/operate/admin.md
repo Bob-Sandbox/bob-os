@@ -42,6 +42,10 @@ schema in database: 2
 
 `schema in database` is `none` for an empty database and `pre-0.2` for a database from before 0.2.
 
+### `health [--timeout <seconds>]`
+
+The container's health check. It asks `/v1/health` of the server in the same container and prints `ok`, with exit code 0, when the server answers with status `ok`. The image and `compose.yaml` run it every 10 seconds, so `podman ps` shows the server as `healthy`.
+
 ### `migrate [--wait <seconds>]`
 
 Creates or updates the database schema. It is safe to run again: `schema version 2 (already up to date)`. `--wait` retries while the database does not answer. The bundle's `migrate` service runs it before every server start.
