@@ -66,6 +66,7 @@ The full list is in `docs/CONTRACTS.md` section 1, and `deploy/.env.example` doc
 | `BOBOS_SANDBOX_BACKEND` | `native` (default) or `agno`. |
 | `BOBOS_SANDBOX_IMAGE` | Image of the `default` environment, and the base of environments with `packages`. Default `ghcr.io/bob-sandbox/bobos-sandbox:<server version>` (`bobos-sandbox:<version>-agno` for agno). Use the name the engine reports, for example `localhost/bobos-sandbox:0.2.0` for a local build. |
 | `BOBOS_ALLOW_VERSION_MISMATCH=1` | Allow a sandbox image whose version label differs from the server's. |
+| `BOBOS_MAX_SANDBOXES` | Running turns (sandboxes) at most, default 8. A turn beyond it is refused with HTTP 429 `too_many_sandboxes`. |
 | `BOBOS_CHECKPOINT_DIR` | Checkpoint folder for the agno backend (default `/var/lib/bobos/checkpoints`). |
 | `BOBOS_PROJECT` | The stack name, the prefix of everything the server creates (else `COMPOSE_PROJECT_NAME`, else `bobos`). Sandboxes are `<project>-sbx-*`. |
 | `BOBOS_ENGINE` | Engine CLI: `podman`, `podman-remote` or `docker`. Empty: the first one that answers. |
