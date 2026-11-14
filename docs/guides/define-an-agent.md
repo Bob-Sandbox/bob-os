@@ -99,9 +99,40 @@ cp examples/pr-reviewer/rules/style.md my-reviewer/rules/
 cp examples/pr-reviewer/hooks/check-command.sh my-reviewer/hooks/
 ```
 
-- **The subagent** `test-runner.md` is a file in Bob's format for `.bob/agents/`. It runs the tests and reports the failures. Bob does not accept a `model` key in a subagent: use `modelTier` (`fast`, `premium`, `ultra`, `explorer`) or leave it out. `apply` refuses a subagent file that Bob would drop.
-- **The rule** `rules/style.md` is always active. Every `rules/*.md` file is sent without a header entry.
-- **The hook** `check-command.sh` runs before each `execute_command` call. It reads the call as JSON on stdin and refuses `git push`, `git commit`, `git reset` and `rm -rf` by printing a `deny` decision.
+- **The subagent** `test-runner.md` is a file in Bob's format for `.bob/agents/`: a YAML header, then its instructions. It runs the tests and reports the failures. Its header:
+
+  ```yaml
+  ---
+  name: test-runner
+  description: Finds and runs the test suite of the repository and reports the failures.
+  maxTurns: 20
+  groups:
+    - read
+    - execute
+  denyTools:
+    - write_file
+    - apply_diff
+  allowForkContext: false
+  ---
+  ```
+
+  Bob does not accept a `model` key in a subagent: use `modelTier` (`fast`, `premium`, `ultra`, `explorer`) or leave it out. `apply` refuses a subagent file that Bob would drop.
+- **The rule** `rules/style.md` is plain Markdown and always active. You do not list rules in the header: `apply` sends every `rules/*.md` file.
+- **The hook** `check-command.sh` runs before each `execute_command` call. It reads the call as JSON on stdin (`{"tool_name": ..., "tool_input": {"command": ...}}`). To refuse the call, it prints a `deny` decision; to allow it, it prints nothing:
+
+  ```sh
+  #!/bin/sh
+  event=$(cat)
+  case "$event" in
+    *'git push'*)
+      printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' \
+        "The reviewer does not push."
+      exit 0 ;;
+  esac
+  exit 0
+  ```
+
+  A script under `hooks/` is executable in the sandbox; you do not need `chmod`. Exit code 2 also blocks the call, with stderr as the reason.
 
 Add `subagent` to the groups, and add the subagent and the hook to the header:
 
@@ -126,11 +157,11 @@ bobos apply my-reviewer --yes
 Success: Updated agent my-reviewer version 3
 ```
 
-`apply` sends only the files that the header names, the files inside each skill folder, and `rules/*.md`. A file that a hook script reads must be in one of these places.
+`apply` sends only the files that the header names, the files inside each skill folder, and `rules/*.md`. Put a data file that a hook script reads inside a skill folder, or it does not reach the sandbox.
 
 ## Step 4: an MCP server, approval and limits
 
-An MCP server definition uses Bob's `mcp.json` format. A credential never goes in the manifest: write `${NAME}`, list `NAME` under `secrets`, and store the value in the vault. Bob OS replaces `${NAME}` inside the sandbox.
+An MCP server definition uses Bob's `mcp.json` format: `url` and `headers` for an HTTP server, or `command`, `args` and `env` for a server that runs in the sandbox. A credential never goes in the manifest: write `${NAME}` in any value, list `NAME` under `secrets`, and store the value in the vault. Bob OS replaces `${NAME}` inside the sandbox.
 
 Add `mcp` to the groups, and add these keys:
 
@@ -151,7 +182,7 @@ limits:
 ```
 
 - `approval: ask` (the default) makes Bob wait for a person when it needs approval. `approval: auto` lets Bob decide by its own rules.
-- `max_turns` counts model requests and `max_cost` counts Bobcoins. When a limit is reached, the turn stops and the session becomes idle with the reason `limit`.
+- `max_turns` counts model requests and `max_cost` counts Bobcoins, Bob's unit of cost. When a limit is reached, the turn stops and the session becomes idle with the reason `limit`.
 
 ```bash
 bobos apply my-reviewer --yes
@@ -168,7 +199,18 @@ Store the secret before you start a session. Without it, the session does not st
 Error: Secrets not in the vault: DOCS_TOKEN. Run: bobos secrets set DOCS_TOKEN
 ```
 
-`bobos secrets set DOCS_TOKEN` stores it. See [Secrets](secrets.md).
+`bobos secrets set DOCS_TOKEN` asks for the value with a hidden prompt and stores it. See [Secrets](secrets.md).
+
+## Check that the parts work
+
+Start a review and attach to it:
+
+```bash
+bobos sessions start my-reviewer --repo https://github.com/octocat/Hello-World \
+    --message "Review the most recent commit" --connect
+```
+
+In the event lines, look for a tool call that loads `review-checklist` (the skill) and one that starts `test-runner` (the subagent). Answer `y` to the approval requests. Then type `Run the command: git push` at the `you>` prompt and allow it: the hook refuses it, and Bob says that it was blocked. The MCP server `mcp.example.com` of step 4 does not exist. Replace it with a real server, or remove `mcp_servers` and `secrets` and apply again, before you run this check.
 
 ## Versions
 

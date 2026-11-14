@@ -11,10 +11,13 @@ We do this in four parts: install the CLI, start Bob OS, run the smallest agent,
 | Node 22 or later | `node --version` prints `v22` or higher. |
 | Podman 4.9 or later, running | `podman info` prints no error. On macOS, start the machine first with `podman machine start`. Docker with the compose plugin also works. |
 | A compose provider | `podman compose version` (or `docker compose version`) prints a version. |
-| Read access to the Bob OS images | A GitHub account in the `Bob-Sandbox` organization, and a GitHub token with the `read:packages` scope. The images are private. |
-| A Bob API key | The key you use for Bob Shell. |
+| Access to the private Bob OS repository and images | Your GitHub account is a member of the `Bob-Sandbox` organization: you can open github.com/Bob-Sandbox/bob-os. |
+| A GitHub token with the `read:packages` scope | A classic token from GitHub's **Settings > Developer settings > Personal access tokens**. Podman uses it to pull the images. |
+| The GitHub CLI, signed in | `gh auth status` shows your account. |
+| A checkout of this repository, for the example agents | `git clone https://github.com/Bob-Sandbox/bob-os.git && cd bob-os`. Run the commands below from its root. |
+| A Bob API key | The key that Bob Shell uses. Bob OS gives it to Bob in each sandbox. |
 
-Bob OS uses port 7700 on `127.0.0.1` and names everything it creates `bobos-...`. It does not touch your other containers.
+Bob OS uses port 7700 on `127.0.0.1` (`bobos local up --port <port>` picks another) and names everything it creates `bobos-...`. It does not touch your other containers. The [Overview](overview.md) explains the terms agent, session, sandbox and vault.
 
 ## Install the CLI
 
@@ -31,11 +34,13 @@ npm install -g ./bobos-0.2.0.tgz
 
 ## Start Bob OS
 
-Sign in to the GitHub container registry once. Use your GitHub user name, and paste the token when Podman asks for the password:
+Sign in to the GitHub container registry once. Use your GitHub user name, and paste the `read:packages` token when Podman asks for the password:
 
 ```bash
 podman login ghcr.io -u <your-github-user>
 ```
+
+With Docker, run `docker login ghcr.io -u <your-github-user>` instead. `bobos` uses `podman compose` when it works, else `docker compose`.
 
 Start the stack:
 
@@ -80,7 +85,7 @@ bobos secrets set BOB_API_KEY
 
 ### Create the agent
 
-The `hello` agent is one file, [`examples/hello/agent.md`](../examples/hello/agent.md). Get the examples with a checkout of this repository, then create the agent:
+The `hello` agent is one file, [`examples/hello/agent.md`](../examples/hello/agent.md). From the root of your checkout, create the agent:
 
 ```bash
 bobos apply examples/hello --yes
@@ -117,7 +122,7 @@ bob> <Bob's answer>
 you>
 ```
 
-The session is now idle and waits for you. Type another question at the `you>` prompt, or type `/detach` to leave. The session stays on the server.
+Each message you send starts one turn. The session is now idle and waits for you. Type another question at the `you>` prompt, or type `/detach` to leave. The session stays on the server.
 
 ## Check it works
 
@@ -127,7 +132,7 @@ List the sessions:
 bobos sessions list
 ```
 
-Your session shows the state `idle (end_turn)` and one turn. To read Bob's last answer again, copy the id and run `bobos sessions result <session-id>`.
+Your session shows `idle (end_turn)` in the `STATE` column and `1` in the `TURNS` column. To read Bob's last answer again, run `bobos sessions result <session-id>` with the id that `sessions start` printed. If the state is `idle (error)`, `bobos sessions events <session-id>` shows the error; see [Troubleshooting](troubleshooting.md).
 
 ## Stop Bob OS
 

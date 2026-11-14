@@ -1,8 +1,8 @@
 # Test everything from scratch
 
-This guide is a complete manual test of Bob OS 0.2.0 on one machine. You start a new local server next to any stack you already have, log in with the CLI, create agents and environments, run sessions with real Bob, use the console, and remove everything again. It takes about 45 minutes and costs less than 1 Bobcoin.
+This guide is a complete manual test of Bob OS 0.2.0 on one machine. You start a new local server next to any stack you already have, log in with the CLI, create agents and environments, run sessions with real Bob, use the console, and remove everything again. It takes about 45 minutes and costs less than 1 Bobcoin (Bob's unit of cost).
 
-The guide has eleven parts. Each part ends with what you should see. Write down every difference in the [failures table](#if-something-fails).
+The guide has eleven parts. Each part ends with what you should see. When you see something else, look it up in [If something fails](#if-something-fails). Without a Bob API key, run the [free dry run with fake Bob](#a-free-dry-run-with-fake-bob) instead.
 
 ## What you need
 
@@ -19,7 +19,7 @@ The test stack is called `test`. Everything it creates is named `test-...`, and 
 
 ## Part 1: Build the CLI
 
-Build the CLI from the checkout and put `bobos` on your PATH:
+Build the CLI from the checkout and put `bobos` on your PATH. This replaces a `bobos` command that `npm link` installed before:
 
 ```bash
 cd cli && npm ci && npm run build && npm link && cd ..
@@ -46,7 +46,7 @@ You see the steps on stderr, then:
 Bob OS is running at http://127.0.0.1:7711 (server "local-test").
 ```
 
-To build the images from this checkout instead of pulling them, add `--build`. The first build takes several minutes.
+To build the images from this checkout instead of pulling them, add `--build`. The first build takes several minutes. `docker-compose` in the first line is the compose provider that `podman compose` runs.
 
 Make the test stack the current server, so that the next commands go to it:
 
@@ -84,7 +84,7 @@ bobos servers list
 
 The list marks `local-test` with `*` and shows `LOGGED IN` `yes`.
 
-Run the operator's check inside the server container:
+Run `bobos-admin doctor`, the operator's check, inside the server container. `bobos local path` prints the stack folder; `-o table` makes it print the plain path, because piped output is JSON:
 
 ```bash
 cd "$(bobos local path --stack test -o table)"
@@ -143,10 +143,23 @@ The list shows `BOB_API_KEY` and `DEMO_TOKEN`, and no values.
 
 ## Part 6: Agents and the example environments
 
-See the plan for all examples, then apply them and wait for the two environment images:
+See the plan for all examples:
 
 ```bash
 bobos apply examples --dry-run
+```
+
+```text
++ environment node-gh (create)
++ environment python-dev (create)
++ agent app-builder (create)
++ agent hello (create)
++ agent pr-reviewer (create)
+```
+
+Apply them, and wait for the two environment images:
+
+```bash
 bobos apply examples --yes --wait
 ```
 
@@ -167,11 +180,11 @@ Success: Created agent pr-reviewer version 1
 
 `bobos agents list` shows three agents at version 1. `bobos environments list` shows `default`, `node-gh` and `python-dev`, all `ready`.
 
-Apply again. Every line now starts with `=` and says `unchanged`.
+Run `bobos apply examples --yes` again. Every line now starts with `=` and says `unchanged`.
 
 ## Part 7: Your own environment
 
-Create `test-env.yaml` in a scratch folder:
+Create `/tmp/test-env.yaml`:
 
 ```yaml
 name: test-restricted
@@ -186,13 +199,13 @@ network:
 ```
 
 ```bash
-bobos apply test-env.yaml --yes --wait
+bobos apply /tmp/test-env.yaml --yes --wait
 bobos environments get test-restricted
 ```
 
 `apply` shows the warning that starts with `network.mode 'restricted'`. `get` shows `Status: ready` and the network setting.
 
-Check the failure path with a package that does not exist. Create `broken-env.yaml`:
+Check the failure path with a package that does not exist. Create `/tmp/broken-env.yaml`:
 
 ```yaml
 name: test-broken
@@ -201,12 +214,14 @@ packages:
 ```
 
 ```bash
-bobos apply broken-env.yaml --yes --wait
+bobos apply /tmp/broken-env.yaml --yes --wait
 ```
 
 The command exits with code 1 and prints `The image of environment test-broken failed to build.` with `E: Unable to locate package no-such-package-bobos` in the log. Archive it: `bobos environments archive test-broken`.
 
 ## Part 8: Sessions with real Bob
+
+Each `sessions start` prints `Started session sesn_<id>`. Where a step says `<session-id>`, use the id of the session you just started. `bobos sessions list` shows the ids too.
 
 ### The smallest agent and its memory
 
@@ -265,7 +280,7 @@ The count is `0`.
 
 ### Interrupt and send
 
-Start a longer task without `--connect`, then stop it:
+Start a longer task without `--connect`, then run the next three commands at once, while the turn still runs:
 
 ```bash
 bobos sessions start hello --repo https://github.com/octocat/Hello-World \
@@ -328,10 +343,11 @@ bobos local logs --stack test --tail 20 server
 
 `bobos local upgrade --stack test` pulls the images of the CLI's version, runs the database migration, and restarts the server with the data kept. It can only be tested when a newer release exists. `bobos local upgrade --stack test --dry-run` shows the plan without a change.
 
-Remove the stack and all its data:
+Remove the stack and all its data, including the environment images, then the stack folder and the server entry:
 
 ```bash
 bobos local down --stack test --volumes --yes
+rm -rf "$(bobos local path --stack test -o table)"
 bobos servers remove local-test
 ```
 
@@ -340,9 +356,10 @@ Check that nothing is left:
 ```bash
 podman ps -a --format '{{.Names}}' | grep '^test-'
 podman volume ls --format '{{.Name}}' | grep '^test-'
+podman images --format '{{.Repository}}' | grep 'test-env-'
 ```
 
-Both commands print nothing. If another stack was your current server, select it again with `bobos servers use <name>`.
+The three commands print nothing. The server and sandbox images stay, so a next test starts fast. If another stack was your current server, select it again with `bobos servers use <name>`.
 
 ## Check it works
 
@@ -393,4 +410,4 @@ Sessions then run a scripted stand-in for Bob, and `BOB_API_KEY` can be any text
 | `FAIL` | Fails the turn: the session becomes `idle (error)`. |
 | `MANY` | Uses 3 model requests instead of 1. |
 
-The answers are not real, so the checks about Bob's answers, the skill, the subagent and the hook do not apply. Every `local up` without `--fake-bob` turns fake Bob off again.
+The answers are not real, so the checks about Bob's answers, the skill, the subagent and the hook do not apply. Add `APPROVAL` to the `pr-reviewer` messages of Parts 8 and 10, and `SLOW` to the interrupt task. Every `local up` without `--fake-bob` turns fake Bob off again, so add `--fake-bob` to the restart in Part 11 too.
