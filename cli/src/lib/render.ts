@@ -75,9 +75,13 @@ export function formatEvent(ev: SessionEvent): string | undefined {
     case "turn.completed": {
       const files = (d.workspace?.changed_files ?? []) as unknown[];
       const u = usageLine(d.usage);
-      return chalk.dim(
-        `· turn done: ${d.stop_reason ?? "?"}${u ? `, ${u}` : ""}, ${files.length} file${files.length === 1 ? "" : "s"} changed`,
-      );
+      const warnings = (Array.isArray(d.warnings) ? d.warnings : []) as unknown[];
+      return [
+        chalk.dim(
+          `· turn done: ${d.stop_reason ?? "?"}${u ? `, ${u}` : ""}, ${files.length} file${files.length === 1 ? "" : "s"} changed`,
+        ),
+        ...warnings.map((w) => chalk.yellow(`· warning: ${String(w)}`)),
+      ].join("\n");
     }
     case "session.error":
       return chalk.red(`! error: ${d.message ?? ""}`);

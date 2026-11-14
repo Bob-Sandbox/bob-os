@@ -20,7 +20,8 @@ Events (each a dict with `type`):
 `session_data` is the session's own record and is updated in place:
 `bob_session_id` and `bob_session_cwd` (Bob's conversation, for resume) and
 `bobos` (the workspace: repository, branch, base commit, path) and `bobos_usage`
-(the session's running totals for its limits). The caller
+(the session's running totals for its limits) and `bob_session_lost` (a Bob
+conversation that could not be resumed, see `Turn.bob`). The caller
 must store it after the turn, also after a failed turn.
 
 `approve(tool, input, tool_call_id) -> bool` is awaited when Bob asks for
@@ -31,6 +32,7 @@ are refused.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -50,9 +52,16 @@ CWD_KEY = "bob_session_cwd"
 WORKSPACE_KEY = "bobos"
 # The session's running totals for its limits: {"num_turns": model requests, "cost": Bobcoins}.
 USAGE_KEY = "bobos_usage"
+# The Bob session id that a turn could not resume. The next turn starts a new Bob conversation.
+LOST_KEY = "bob_session_lost"
 # Every session data key a turn reads and updates. A caller that stores session data between
 # turns (the native sandbox protocol) must keep all of them, or the session's limits reset.
-SESSION_DATA_KEYS = (SESSION_KEY, CWD_KEY, WORKSPACE_KEY, USAGE_KEY)
+SESSION_DATA_KEYS = (SESSION_KEY, CWD_KEY, WORKSPACE_KEY, USAGE_KEY, LOST_KEY)
+# Bob marks its conversation `running` while a turn runs and holds a 30 s lease on it. When
+# Bob is killed during a turn (out of memory, a killed container), the mark stays until the
+# lease expires, and a new Bob process clears it only when it starts. A resume in that window
+# fails with "Task <id> is currently running". The turn waits this long and starts Bob again.
+BUSY_WAIT_SECONDS = 35.0
 _STOP_REASONS = {"max_turn_requests": "max_turns"}
 
 Approve = Callable[[str, Dict[str, Any], str], Awaitable[bool]]
@@ -99,6 +108,37 @@ def tool_name(tool: sdk.ToolUseBlock) -> str:
     if tool.kind and tool.kind != "other":
         return tool.kind
     return tool.title or "tool"
+
+
+class ResumeError(sdk.BobSDKError):
+    """Bob cannot continue the session's stored conversation."""
+
+
+def resume_problem(error: Exception) -> Optional[str]:
+    """`unknown` when Bob does not know the conversation, `busy` when Bob reports it as still
+    running (see BUSY_WAIT_SECONDS), None for any other error."""
+    if not isinstance(error, sdk.ACPError):
+        return None
+    if error.code == -32002:  # Resource not found: no such session in Bob's database.
+        return "unknown"
+    text = str(error)
+    if "is currently running" in text or "is running in another window" in text:
+        return "busy"
+    return None
+
+
+def _is_work(message: Any) -> bool:
+    """Whether Bob has started on the prompt: text, a plan or a tool call. Bob sends session
+    updates such as its command list before it reads the prompt; they do not count."""
+    if isinstance(message, sdk.StreamEvent):
+        return message.event.get("sessionUpdate") in ("agent_message_chunk", "agent_thought_chunk", "tool_call")
+    return isinstance(message, (sdk.AssistantMessage, sdk.ToolResultMessage, sdk.PlanMessage, sdk.ResultMessage))
+
+
+def _note(text: str) -> sdk.StreamEvent:
+    """A line from Bob OS in the turn's answer, so that it is in the session's event log."""
+    return sdk.StreamEvent(session_id="", event={
+        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text + "\n\n"}})
 
 
 def empty_output() -> Dict[str, Any]:
@@ -236,7 +276,7 @@ class Turn:
             self.warnings += layout.warnings
             query = fake.query if fake.enabled() else sdk.query
             names: Dict[str, str] = {}
-            async for message in query(prompt=self.text, options=self.options(layout)):
+            async for message in self.bob(query, layout):
                 if isinstance(message, sdk.StreamEvent):
                     update = message.event
                     content = update.get("content") or {}
@@ -280,6 +320,53 @@ class Turn:
                         yield {"type": "usage", "cost": message.cost}
         finally:
             self.finish(started)
+
+    async def bob(self, query: Any, layout: Any) -> AsyncIterator[Any]:
+        """Bob's messages for this turn, with the stored conversation resumed when Bob can.
+
+        - Bob reports the conversation as still running (a killed earlier turn): wait for
+          Bob's lease to expire and start Bob once more.
+        - Bob cannot resume it (unknown, or still running after the wait): the turn fails
+          with an error that says so, and the next turn starts a new conversation in the
+          same workspace, with a note at the start of its answer. Bob's memory of the
+          earlier turns is lost; the workspace is not.
+        """
+        options = self.options(layout)
+        lost = self.session_data.get(LOST_KEY)
+        if options.resume and options.resume == lost:
+            options = dataclasses.replace(options, resume=None, cwd=str(self.workspace.path))
+            note = (f"Bob OS: Bob could not resume this session's conversation ({lost}) in the previous turn, "
+                    "so this turn starts a new Bob conversation in the same workspace. Bob does not remember "
+                    "the earlier turns; the files and the session branch are unchanged.")
+            self.warnings.append(note)
+            yield _note(note)
+        for attempt in (1, 2):
+            produced = False
+            try:
+                async for message in query(prompt=self.text, options=options):
+                    if _is_work(message):
+                        produced = True
+                    elif isinstance(message, sdk.SystemMessage) and message.subtype == "init" and lost \
+                            and message.data.get("session_id") != lost:
+                        # None, not removed: the native host merges only the keys it receives.
+                        self.session_data[LOST_KEY] = None
+                    yield message
+                return
+            except sdk.ACPError as error:
+                problem = resume_problem(error) if options.resume and not produced else None
+                if problem is None:
+                    raise
+                if problem == "busy" and attempt == 1:
+                    self.warnings.append(
+                        f"Bob reported this session's conversation as still running ({error}); "
+                        f"Bob OS waited {BUSY_WAIT_SECONDS:.0f} s and started Bob again")
+                    await asyncio.sleep(BUSY_WAIT_SECONDS)
+                    continue
+                self.session_data[LOST_KEY] = options.resume
+                raise ResumeError(
+                    f"Bob could not resume this session's conversation ({options.resume}): {error}. "
+                    "Send the next message to continue in a new Bob conversation in the same workspace; "
+                    "Bob will not remember the earlier turns.") from error
 
     def finish(self, started: float) -> None:
         """Commit Bob's changes and complete the run output. Runs after every turn, also a failed one."""
