@@ -430,7 +430,9 @@ async def test_environment_rebuild(database_url, monkeypatch):
         r = (await client.post("/v1/environments/pkg/rebuild")).json()
         assert r["name"] == "pkg" and r["status"] == "building"
         await client.app.state.bobos.environments.wait_builds()
-        assert calls[-1][:2] == ("build", "--no-cache")
+        assert calls[-1][0] == "build" and "--no-cache" in calls[-1]
+        # The build has memory and CPU limits.
+        assert calls[-1][1:7] == envmod.BUILD_LIMITS
         assert (await client.get("/v1/environments/pkg")).json()["status"] == "ready"
 
 

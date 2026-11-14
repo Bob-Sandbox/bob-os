@@ -209,16 +209,25 @@ class NativeRunner(SandboxRunner):
             prefix=self.settings.sandbox_prefix,
             network=request.network,
             engine=self.binary,
+            manager=self._manager(),
             **extra,
+        )
+
+    def _manager(self) -> Any:
+        """The one manager of this stack: helpers from the server's sandbox image, the operator's limits."""
+        from bobos_sandbox import shared_manager  # type: ignore
+
+        return shared_manager(
+            self.settings.sandbox_prefix, engine=self.binary, network="isolated",
+            helper_image=self.settings.sandbox_image, tmp_size=self.settings.sandbox_tmp_size,
+            egress_block=tuple(self.settings.egress_block),
         )
 
     def can_reattach(self) -> bool:
         return False
 
     async def startup(self) -> None:
-        from bobos_sandbox import shared_manager  # type: ignore
-
-        removed = await shared_manager(self.settings.sandbox_prefix, engine=self.binary, network="isolated").sweep()
+        removed = await self._manager().sweep()
         log.info("native sandbox sweep at start: %s", removed)
 
     async def abandon(self, request: TurnRequest) -> None:
