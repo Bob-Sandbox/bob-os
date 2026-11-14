@@ -1,0 +1,136 @@
+# On a tag v*: checks the tag against VERSION, builds and pushes the images (images.yml, which
+# also moves `latest`), runs the end-to-end test on them (e2e.yml), and publishes a GitHub release
+# with the deployment bundle, the CLI package, SHA256SUMS and generated notes
+# (docs/DISTRIBUTION.md section 6). The repository is private, so the release is private too.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        name: The tag equals VERSION
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(.github/scripts/version.sh)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match VERSION ($version); expected v$version"
+            exit 1
+          fi
+          case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          { echo "version=$version"; echo "prerelease=$prerelease"; } | tee -a "$GITHUB_OUTPUT"
+
+  images:
+    needs: check
+    uses: ./.github/workflows/images.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      push: true
+      platforms: all
+
+  e2e:
+    needs: [check, images]
+    uses: ./.github/workflows/e2e.yml
+    permissions:
+      contents: read
+      packages: read
+    with:
+      tag: ${{ needs.check.outputs.version }}
+
+  publish:
+    needs: [check, images, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release
+      packages: read # check the image tags
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      PRERELEASE: ${{ needs.check.outputs.prerelease }}
+      TAG: ${{ github.ref_name }}
+      OUT: ${{ github.workspace }}/release-assets
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The version tags exist on both images
+        run: |
+          minor="${VERSION%.*}"
+          for image in bobos-server bobos-sandbox; do
+            tags="$VERSION"
+            [ "$PRERELEASE" = true ] || tags="$tags $minor latest"
+            for t in $tags; do
+              echo "checking ghcr.io/bob-sandbox/$image:$t"
+              docker buildx imagetools inspect "ghcr.io/bob-sandbox/$image:$t" --format '{{json .Manifest.Manifests}}' \
+                | jq -e 'map(.platform.architecture) | (index("amd64") != null and index("arm64") != null)' >/dev/null \
+                || { echo "::error::ghcr.io/bob-sandbox/$image:$t is missing or not amd64+arm64"; exit 1; }
+            done
+          done
+
+      # Needs deploy/ (docs/DISTRIBUTION.md section 3, written by dist-server).
+      - name: Deployment bundle
+        run: |
+          mkdir -p "$OUT"
+          name="bobos-deploy-$VERSION"
+          stage="$RUNNER_TEMP/$name"
+          [ -f deploy/compose.yaml ] && [ -f deploy/.env.example ] || { echo "::error::deploy/ is incomplete"; exit 1; }
+          cp -R deploy "$stage"
+          rm -f "$stage/.env"
+          grep -q '^BOBOS_VERSION=' "$stage/.env.example" || { echo "::error::deploy/.env.example has no BOBOS_VERSION line"; exit 1; }
+          sed -i "s/^BOBOS_VERSION=.*/BOBOS_VERSION=$VERSION/" "$stage/.env.example"
+          grep '^BOBOS_VERSION=' "$stage/.env.example"
+          tar -C "$RUNNER_TEMP" --owner=0 --group=0 --numeric-owner -czf "$OUT/$name.tar.gz" "$name"
+          tar -tzf "$OUT/$name.tar.gz"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - name: CLI package
+        working-directory: cli
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npm pack --pack-destination "$OUT"
+          [ -f "$OUT/bobos-$VERSION.tgz" ] || { echo "::error::npm pack did not make bobos-$VERSION.tgz (does cli/ read VERSION?)"; ls "$OUT"; exit 1; }
+
+      - name: Checksums
+        working-directory: ${{ env.OUT }}
+        run: sha256sum ./*.tar.gz ./*.tgz | sed 's| \./| |' > SHA256SUMS && cat SHA256SUMS
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          flags=""
+          [ "$PRERELEASE" = true ] && flags="--prerelease"
+          # shellcheck disable=SC2086
+          gh release create "$TAG" --verify-tag --title "Bob OS $VERSION" --generate-notes $flags \
+            "$OUT/bobos-deploy-$VERSION.tar.gz" "$OUT/bobos-$VERSION.tgz" "$OUT/SHA256SUMS"
