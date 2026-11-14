@@ -34,7 +34,7 @@ bobos down                                   # stop Bob OS; the data is kept
 
 | Group | Commands |
 |---|---|
-| Platform | `up`, `down`, `status` |
+| Platform | `up`, `down`, `status`, `console` |
 | Definitions | `apply <path>` with `--dry-run`, `--yes` and `--wait` |
 | Agents | `agents list`, `get <id>`, `versions <id>`, `archive <id>` |
 | Environments | `environments list`, `get <name>`, `archive <name>` (alias `envs`) |
@@ -42,6 +42,10 @@ bobos down                                   # stop Bob OS; the data is kept
 | Sessions | `sessions start`, `list`, `get`, `connect`, `send`, `interrupt`, `events`, `result`, `push`, `archive`, `approve`, `deny` |
 
 Run `bobos <command> --help` for the options.
+
+### `console`
+
+`bobos console` opens the web console in your browser, signed in with the stack's API token. The token is in the URL fragment (`#token=...`), which the browser does not send to the server. `--print` prints the URL instead. The URL contains the token: do not share it.
 
 ### `apply`
 
@@ -96,7 +100,13 @@ Without a terminal, `connect` prints plain lines. It sends each line of stdin as
 
 ## Output and errors
 
-- `--json` prints the raw API result. JSON is also the default when the output is not a terminal. Progress messages (for example of `up` and `down`) always go to stderr, so stdout holds only the result. `sessions events --follow` prints one JSON event per line.
+- `-o table` prints tables and `key: value` details. Tables fit the width of the terminal. `-o json` prints JSON. Without `-o`, the output is a table in a terminal and JSON when it is piped.
+- `--json` prints the raw API result, the same as `-o json`. It wins over `-o`.
+- `--json <fields>` prints only those fields, as a comma list. For a list it prints a flat array of the rows, for example `bobos sessions list --json id,state`. A field that no row has gives a warning on stderr.
+- Put `--json` after the command (`bobos agents list --json`). Before the command, `--json` takes the command's name as its field list.
+- A command that changes something (`apply`, `archive`, `secrets set`, `sessions start`, `send`, `push`, ...) prints its result object on stdout with JSON output, and a `Success:` line on stderr in a terminal.
+- `--no-color` turns colors off. `NO_COLOR=1` does the same.
+- Progress messages (for example of `up` and `down`) always go to stderr, so stdout holds only the result. `sessions connect` and `sessions events --follow` stream as before: `events --follow` prints one JSON event per line when piped.
 - Errors go to stderr. The exit code is 1 for a user or API error, and 2 when Bob OS cannot be reached or has an internal fault.
 - The CLI uses only the `/v1` API.
 

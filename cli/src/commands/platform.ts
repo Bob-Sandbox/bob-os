@@ -28,7 +28,7 @@ import {
   type EngineName,
   type ServerSpec,
 } from "../lib/engine.js";
-import { fields, info, print, printJson, printWarning, wantsJson } from "../lib/output.js";
+import { info, outputDetail, print, printJson, printWarning, reportMutation, wantsJson } from "../lib/output.js";
 import { confirm } from "../lib/prompt.js";
 import { cliVersion, findSourceRoot } from "../lib/source.js";
 
@@ -311,15 +311,13 @@ async function down(cmd: Command, opts: { volumes?: boolean; yes?: boolean }) {
       else printWarning(`Could not remove image ${image}: ${r.stderr.trim()}`);
     }
   }
-  if (wantsJson(cmd)) {
-    printJson({ project, stopped: true, volumes_removed: Boolean(opts.volumes) });
-  } else {
-    print(
-      opts.volumes
-        ? `Bob OS "${project}" is stopped and its data is deleted.`
-        : `Bob OS "${project}" is stopped. Its data is kept; \`bobos up\` starts it again.`,
-    );
-  }
+  reportMutation(
+    cmd,
+    { project, stopped: true, volumes_removed: Boolean(opts.volumes) },
+    opts.volumes
+      ? `Bob OS "${project}" is stopped and its data is deleted.`
+      : `Bob OS "${project}" is stopped. Its data is kept; \`bobos up\` starts it again.`,
+  );
 }
 
 async function status(cmd: Command) {
@@ -357,19 +355,21 @@ async function status(cmd: Command) {
     containers,
     health: health ?? null,
   };
-  if (wantsJson(cmd)) printJson(result);
-  else {
-    fields([
-      ["project", project],
-      ["config", result.config ?? "none (run `bobos up`)"],
-      ["api", result.api_url],
-      ["engine", engine ?? engineError],
-      ...Object.entries(containers).map(([k, v]) => [k, v] as [string, string]),
-      ["health", health ? `${health.status} (database ${health.database}, engine ${health.engine})` : healthError],
-      ["version", health?.version],
-      ["sandbox image", health?.sandbox_image],
-    ]);
-  }
+  const containerNames = Object.keys(containers);
+  outputDetail(cmd, result, {
+    labels: ["Project", "Config", "API", "Engine", ...containerNames, "Health", "Version", "Sandbox image"],
+    keys: ["project", "config", "api", "engine", ...containerNames.map((n) => `container:${n}`), "health", "version", "sandbox_image"],
+    display: {
+      project,
+      config: result.config ?? "none (run `bobos up`)",
+      api: result.api_url,
+      engine: engine ?? engineError,
+      ...Object.fromEntries(Object.entries(containers).map(([k, v]) => [`container:${k}`, v])),
+      health: health ? `${health.status} (database ${health.database}, engine ${health.engine})` : healthError,
+      version: health?.version,
+      sandbox_image: health?.sandbox_image,
+    },
+  });
   if (!health || health.status !== "ok") throw new Exit(1);
 }
 

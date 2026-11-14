@@ -16,7 +16,7 @@ describe("bobos console", () => {
     const r = await runCli(["--project", "dev", "console", "--print"], { env: { BOBOS_HOME: home, BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined } });
     expect(r.code).toBe(0);
     expect(r.stdout).toBe("http://127.0.0.1:7730/console/#token=bobos_tok\n");
-    const j = await runCli(["--project", "dev", "--json", "console", "--print"], { env: { BOBOS_HOME: home, BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined } });
+    const j = await runCli(["--project", "dev", "console", "--print", "--json"], { env: { BOBOS_HOME: home, BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined } });
     expect(JSON.parse(j.stdout)).toEqual({ url: "http://127.0.0.1:7730/console/#token=bobos_tok" });
   });
 

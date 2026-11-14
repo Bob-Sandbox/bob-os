@@ -2,7 +2,7 @@ import chalk from "chalk";
 import type { Command } from "commander";
 import { enc } from "../lib/api.js";
 import { act, clientOf } from "../lib/context.js";
-import { ago, fields, print, printJson, table, wantsJson } from "../lib/output.js";
+import { ago, getOutputFormat, outputDetail, outputList, print, reportMutation } from "../lib/output.js";
 import { hiddenInput, readStdin } from "../lib/prompt.js";
 
 const SECRET_NAME = /^[A-Z][A-Z0-9_]*$/;
@@ -17,18 +17,19 @@ function registerAgents(program: Command): void {
     .action(
       act(async (opts: { all?: boolean }, cmd: Command) => {
         const res = await clientOf(cmd).get<{ agents: any[] }>("/v1/agents");
-        if (wantsJson(cmd)) return printJson(res);
         const rows = (res.agents ?? []).filter((a) => opts.all || !a.archived);
-        table(
-          ["NAME", "VERSION", "DESCRIPTION", "UPDATED", ...(opts.all ? ["ARCHIVED"] : [])],
-          rows.map((a) => [
-            a.name ?? a.id,
-            a.version,
-            (a.description ?? "").slice(0, 60),
-            ago(a.updated_at),
-            ...(opts.all ? [a.archived ? "yes" : ""] : []),
-          ]),
-        );
+        outputList(cmd, res, {
+          rows: res.agents ?? [],
+          columns: ["NAME", "VERSION", "DESCRIPTION", "UPDATED", ...(opts.all ? ["ARCHIVED"] : [])],
+          keys: ["name", "version", "description", "updated", ...(opts.all ? ["archived"] : [])],
+          display: rows.map((a) => ({
+            name: a.name ?? a.id,
+            version: a.version,
+            description: (a.description ?? "").slice(0, 60),
+            updated: ago(a.updated_at),
+            archived: a.archived ? "yes" : "",
+          })),
+        });
       }),
     );
 
@@ -39,27 +40,33 @@ function registerAgents(program: Command): void {
     .action(
       act(async (id: string, opts: { version?: string }, cmd: Command) => {
         const a = await clientOf(cmd).get<any>(`/v1/agents/${enc(id)}`, { version: opts.version });
-        if (wantsJson(cmd)) return printJson(a);
         const d = a.definition ?? {};
-        fields([
-          ["name", a.name ?? a.id],
-          ["version", a.version],
-          ["description", d.description],
-          ["groups", (d.groups ?? []).join(", ")],
-          ["mode", d.mode],
-          ["skills", (d.skills ?? []).join(", ")],
-          ["subagents", (d.subagents ?? []).join(", ")],
-          ["mcp servers", Object.keys(d.mcp_servers ?? {}).join(", ")],
-          ["hooks", Object.keys(d.hooks ?? {}).join(", ")],
-          ["approval", d.approval],
-          ["max turns", d.max_turns],
-          ["max cost", d.max_cost],
-          ["secrets", (d.secrets ?? []).join(", ")],
-          ["files", Object.keys(d.files ?? {}).join(", ")],
-          ["created", a.created_at],
-          ["updated", a.updated_at],
-        ]);
-        if (d.instructions) {
+        outputDetail(cmd, a, {
+          labels: ["Name", "Version", "Description", "Groups", "Mode", "Skills", "Subagents", "MCP servers", "Hooks",
+            "Approval", "Max turns", "Max cost", "Secrets", "Files", "Archived", "Created", "Updated"],
+          keys: ["name", "version", "description", "groups", "mode", "skills", "subagents", "mcp", "hooks",
+            "approval", "max_turns", "max_cost", "secrets", "files", "archived", "created", "updated"],
+          display: {
+            name: a.name ?? a.id,
+            version: a.version,
+            description: d.description,
+            groups: (d.groups ?? []).join(", "),
+            mode: d.mode,
+            skills: (d.skills ?? []).join(", "),
+            subagents: (d.subagents ?? []).join(", "),
+            mcp: Object.keys(d.mcp_servers ?? {}).join(", "),
+            hooks: Object.keys(d.hooks ?? {}).join(", "),
+            approval: d.approval,
+            max_turns: d.max_turns,
+            max_cost: d.max_cost,
+            secrets: (d.secrets ?? []).join(", "),
+            files: Object.keys(d.files ?? {}).join(", "),
+            archived: a.archived ? "yes" : "no",
+            created: a.created_at,
+            updated: a.updated_at,
+          },
+        });
+        if (getOutputFormat(cmd) === "table" && d.instructions) {
           print("");
           print(chalk.dim("instructions:"));
           print(d.instructions);
@@ -73,8 +80,7 @@ function registerAgents(program: Command): void {
     .action(
       act(async (id: string, _opts, cmd: Command) => {
         const res = await clientOf(cmd).get<{ versions: any[] }>(`/v1/agents/${enc(id)}/versions`);
-        if (wantsJson(cmd)) return printJson(res);
-        table(["VERSION", "CREATED"], (res.versions ?? []).map((v) => [v.version, v.created_at]));
+        outputList(cmd, res, { rows: res.versions ?? [], columns: ["VERSION", "CREATED"], keys: ["version", "created_at"] });
       }),
     );
 
@@ -84,8 +90,7 @@ function registerAgents(program: Command): void {
     .action(
       act(async (id: string, _opts, cmd: Command) => {
         const res = await clientOf(cmd).post<any>(`/v1/agents/${enc(id)}/archive`);
-        if (wantsJson(cmd)) return printJson(res);
-        print(`Archived agent ${id}.`);
+        reportMutation(cmd, res, `Archived agent ${id}.`);
       }),
     );
 }
@@ -99,13 +104,14 @@ function registerEnvironments(program: Command): void {
     .action(
       act(async (_opts, cmd: Command) => {
         const res = await clientOf(cmd).get<{ environments: any[] }>("/v1/environments");
-        if (wantsJson(cmd)) return printJson(res);
-        table(
-          ["NAME", "STATUS", "IMAGE", "DESCRIPTION"],
-          (res.environments ?? [])
+        outputList(cmd, res, {
+          rows: res.environments ?? [],
+          columns: ["NAME", "STATUS", "IMAGE", "DESCRIPTION"],
+          keys: ["name", "status", "image", "description"],
+          display: (res.environments ?? [])
             .filter((e) => !e.archived)
-            .map((e) => [e.name, e.status, e.image, (e.description ?? "").slice(0, 50)]),
-        );
+            .map((e) => ({ ...e, description: (e.description ?? "").slice(0, 50) })),
+        });
       }),
     );
 
@@ -115,19 +121,12 @@ function registerEnvironments(program: Command): void {
     .action(
       act(async (name: string, _opts, cmd: Command) => {
         const e = await clientOf(cmd).get<any>(`/v1/environments/${enc(name)}`);
-        if (wantsJson(cmd)) return printJson(e);
-        fields([
-          ["name", e.name],
-          ["description", e.description],
-          ["status", e.status],
-          ["image", e.image],
-          ["packages", e.packages],
-          ["env", e.env ? Object.keys(e.env).join(", ") : undefined],
-          ["secrets", (e.secrets ?? []).join(", ")],
-          ["network", e.network],
-          ["updated", e.updated_at],
-        ]);
-        if (e.status === "failed" && e.build_log) {
+        outputDetail(cmd, e, {
+          labels: ["Name", "Description", "Status", "Image", "Packages", "Env", "Secrets", "Network", "Updated"],
+          keys: ["name", "description", "status", "image", "packages", "env", "secrets", "network", "updated_at"],
+          display: { ...e, env: e.env ? Object.keys(e.env).join(", ") : "", secrets: (e.secrets ?? []).join(", ") },
+        });
+        if (getOutputFormat(cmd) === "table" && e.status === "failed" && e.build_log) {
           print("");
           print(chalk.red("build log:"));
           print(e.build_log);
@@ -141,8 +140,7 @@ function registerEnvironments(program: Command): void {
     .action(
       act(async (name: string, _opts, cmd: Command) => {
         const res = await clientOf(cmd).post<any>(`/v1/environments/${enc(name)}/archive`);
-        if (wantsJson(cmd)) return printJson(res ?? { name, archived: true });
-        print(`Archived environment ${name}.`);
+        reportMutation(cmd, res ?? { name, archived: true }, `Archived environment ${name}.`);
       }),
     );
 }
@@ -178,8 +176,7 @@ function registerSecrets(program: Command): void {
         const value = await readSecretValue(name, opts.fromEnv);
         if (value === "") throw new Error("The value is empty. Nothing was stored.");
         const res = await clientOf(cmd).put<any>(`/v1/secrets/${enc(name)}`, { value });
-        if (wantsJson(cmd)) return printJson(res);
-        print(`Stored secret ${name}.`);
+        reportMutation(cmd, res, `Stored secret ${name}.`);
       }),
     );
 
@@ -189,8 +186,12 @@ function registerSecrets(program: Command): void {
     .action(
       act(async (_opts, cmd: Command) => {
         const res = await clientOf(cmd).get<{ secrets: any[] }>("/v1/secrets");
-        if (wantsJson(cmd)) return printJson(res);
-        table(["NAME", "UPDATED"], (res.secrets ?? []).map((s) => [s.name, ago(s.updated_at)]));
+        outputList(cmd, res, {
+          rows: res.secrets ?? [],
+          columns: ["NAME", "UPDATED"],
+          keys: ["name", "updated"],
+          display: (res.secrets ?? []).map((s) => ({ name: s.name, updated: ago(s.updated_at) })),
+        });
       }),
     );
 
@@ -200,8 +201,7 @@ function registerSecrets(program: Command): void {
     .action(
       act(async (name: string, _opts, cmd: Command) => {
         await clientOf(cmd).delete(`/v1/secrets/${enc(name)}`);
-        if (wantsJson(cmd)) return printJson({ name, deleted: true });
-        print(`Deleted secret ${name}.`);
+        reportMutation(cmd, { name, deleted: true }, `Deleted secret ${name}.`);
       }),
     );
 }
