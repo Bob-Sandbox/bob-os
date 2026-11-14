@@ -160,7 +160,8 @@ jobs:
           BASE_DIR: ${{ runner.temp }}/sandbox-base
         run: |
           contexts=""
-          args="BOBOS_VERSION=$VERSION"
+          # The OCI label values; the Containerfiles also get them from the labels below.
+          args="BOBOS_VERSION=$VERSION"$'\n'"VCS_REF=$GITHUB_SHA"$'\n'"BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)"$'\n'"SOURCE_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           target=""
           case "$KIND/$LAYOUT" in
             server/*) context=. file=images/server/Containerfile ;;
