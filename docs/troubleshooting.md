@@ -1,0 +1,129 @@
+# Troubleshooting
+
+Each entry is titled with the message you see. Search this page for the first words of your error.
+
+## Starting Bob OS
+
+### `The registry refused the images: they are private.`
+
+`bobos local up` or a compose pull got `403 (Forbidden)` from `ghcr.io`. You are not signed in, or your token cannot read the packages. Run `podman login ghcr.io -u <your-github-user>` with a token that has `read:packages` and access to the `Bob-Sandbox` packages. Or build the images: `bobos local up --build`.
+
+### `cannot listen on the TCP port: listen tcp4 :7700: bind: address already in use`
+
+`local up` ends with `Starting the stack failed`. Another program uses the port. Start on another port: `bobos local up --port 7710`. After a successful start, the stack keeps that port.
+
+### `The image <image> of this stack is not on this machine.`
+
+The stack was built from source and the local image was removed. Build it again with `bobos local up --build`, or switch to the published images with `bobos local up --pull`.
+
+### `Found the data of a Bob OS stack "<stack>" (<stack>-pgdata), but not its database password and vault key.`
+
+`local up` found the volumes of a stack from before 0.2, but not the old `~/.bobos/config.json` that holds its secrets. Restore that file and run `bobos local up` again. Without it, the old data cannot be opened.
+
+### `Bob OS cannot start: The database schema is version <n>; this server needs 2. Run bobos-admin migrate.`
+
+The server checks the schema at start and never changes it. The `migrate` step did not run or failed. Look at `podman compose logs migrate`, then run `podman compose run --rm migrate`. `The database has no Bob OS schema yet` has the same fix.
+
+### `Bob OS cannot start. Fix these settings:`
+
+A required value in `.env` is empty or wrong. The message lists each one. Compare `.env` with `.env.example` and fill in the values.
+
+### `The sandbox image <image> has version <x>, but this server is <y>.`
+
+The server and the sandbox image come from different releases. A session gets HTTP 409 `sandbox_version_mismatch`. Set `BOBOS_SANDBOX_IMAGE` to the image of the same release, or rebuild an environment that uses an old custom image.
+
+### `server` shows `(unhealthy)` while `/v1/health` answers `ok`
+
+With Podman and the `docker-compose` provider, the server's compose health check does not run correctly. `curl -s http://127.0.0.1:7700/v1/health` and `bobos status` are the reliable checks. Nothing depends on the container's health status.
+
+## Connecting
+
+### `Cannot reach Bob OS at <url> (ECONNREFUSED). Is it running?`
+
+The CLI exits with code 2. The server is not running, or the URL or port is wrong. Run `bobos local status` for a local stack, then `bobos local up`. For a remote server, check the URL with `bobos servers list`.
+
+### `No Bob OS server is selected.`
+
+The CLI knows no current server. Run `bobos local up`, or `bobos login <url>`, or pick one with `bobos servers use <name>`.
+
+### `You are logged out of server "<name>".`
+
+`bobos logout` removed the token. Log in again: `bobos login <url> --name <name>`. For a local stack, `bobos local up` also restores it.
+
+### `The server at <url> refused the token. Nothing was saved.`
+
+The token is wrong or was rotated. Ask the operator for the current token. On a local stack, the token is `BOBOS_API_TOKEN` in the folder that `bobos local path` prints.
+
+### `Missing or wrong bearer token`
+
+The server's token changed after you logged in. Run `bobos login <url> --name <name>` with the new token, or `bobos local up` for a local stack.
+
+## Sessions
+
+### `No BOB_API_KEY secret is stored. Run: bobos secrets set BOB_API_KEY`
+
+Every session needs the Bob API key in the vault. Run `bobos secrets set BOB_API_KEY`, then start the session again.
+
+### `Secrets not in the vault: <NAME>.`
+
+The agent or the environment names a secret that the vault does not have. Run `bobos secrets set <NAME>`.
+
+### `Environment '<name>' is building` or `is failed`
+
+A session can use an environment only when it is `ready`. Wait with `bobos apply <file> --wait`, or read the build log with `bobos environments get <name>`.
+
+### `The image of environment <name> failed to build.`
+
+A package install failed. The message shows the end of the build log, for example `E: Unable to locate package ...`. Fix the package name in the YAML file and apply it again.
+
+### A session is `idle (error)`
+
+The turn failed. `bobos sessions events <session-id>` shows the error line, which starts with `!`. Send a message to try again; the workspace is kept. A real-Bob error such as `Invalid or expired API key` means: set `BOB_API_KEY` again.
+
+### `The session is working on a turn`
+
+`send` and `push` need an idle session. Wait for the turn, or stop it with `bobos sessions interrupt <session-id>`.
+
+### `Approval <id> is not pending on this session`
+
+Someone already answered it, or the turn ended. `bobos sessions get <session-id>` lists the approvals that still wait.
+
+## Agents and secrets
+
+### `unknown manifest key: 'model'`
+
+The manifest has a key that Bob OS does not know. The main agent has no model setting: Bob selects the model. See the [agent manifest reference](reference/agent-manifest.md).
+
+### `agents/<name>.md uses 'model', which Bob does not accept`
+
+A subagent file uses `model`. Use `modelTier` with `fast`, `premium`, `ultra` or `explorer`, or remove the line.
+
+### `is a symbolic link to <path>, outside the agent folder`
+
+`apply` refuses links that leave the agent folder. Copy the file into the folder instead.
+
+### `Secret value must be at least 8 characters`
+
+Bob OS replaces every stored value in the logs, and a short value would also replace ordinary words. Use a value of 8 characters or more.
+
+### `apply needs confirmation.`
+
+`apply` runs without a terminal and cannot ask. Add `--yes` to apply, or `--dry-run` to only see the plan.
+
+### `unknown command 'list'`
+
+`--json` stood before the command, so it took the command's name as its field list. Put it after the command: `bobos agents list --json`.
+
+## Operating a server
+
+### `Secret <NAME> cannot be decrypted with BOBOS_VAULT_KEY`
+
+HTTP 500 `vault_key_mismatch`. `BOBOS_VAULT_KEY` is not the key that encrypted the secrets. Put the right key back in `.env` and restart the server. `bobos-admin doctor` checks the key.
+
+### `doctor`: `FAIL  engine`
+
+The server cannot reach the container engine. `BOBOS_ENGINE_SOCKET` is wrong, the socket is not running (`systemctl --user status podman.socket`), or SELinux blocks it: check that `label=disable` is in effect for the server.
+
+### Containers do not come back after a reboot
+
+Rootless Podman does not restart containers at boot. Enable linger and the user unit in [Start at boot](operate/deploy.md#start-at-boot).
