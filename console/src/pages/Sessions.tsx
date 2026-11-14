@@ -1,0 +1,202 @@
+import { useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router";
+import { Button, Empty, ErrorBox, Field, Loading, Modal, Notice, PageHeader, RawJson, StatePill } from "../components/ui";
+import type { NewSession, Session } from "../lib/api";
+import { ago, money, sessionStatus, shortId } from "../lib/format";
+import { useAction, useApi, useAsync } from "../lib/hooks";
+
+const STATES = [
+  { id: "", label: "All states" },
+  { id: "running", label: "Running" },
+  { id: "idle", label: "Idle" },
+  { id: "awaiting", label: "Awaiting approval" },
+  { id: "ended", label: "Ended" },
+];
+
+export function SessionTable({ sessions, showAgent = true }: { sessions: Session[]; showAgent?: boolean }) {
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Session</th>
+            <th>State</th>
+            {showAgent && <th>Agent</th>}
+            <th className="num">Turns</th>
+            <th className="num">Cost</th>
+            <th>Updated</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sessions.map((s) => (
+            <tr key={s.id}>
+              <td>
+                <Link to={`/sessions/${encodeURIComponent(s.id)}`} className="row-title">{s.title || "Untitled session"}</Link>
+                <div className="row-sub mono">{shortId(s.id)}</div>
+              </td>
+              <td><StatePill session={s} /></td>
+              {showAgent && (
+                <td>
+                  <Link to={`/agents/${encodeURIComponent(s.agent)}`}>{s.agent}</Link>
+                  <span className="muted"> v{s.agent_version}</span>
+                </td>
+              )}
+              <td className="num">{s.turns}</td>
+              <td className="num mono">{money(s.usage?.total_cost)}</td>
+              <td title={s.updated_at}>{ago(s.updated_at)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function Sessions() {
+  const api = useApi();
+  const [params, setParams] = useSearchParams();
+  const agent = params.get("agent") ?? "";
+  const state = params.get("state") ?? "";
+  const limit = Number(params.get("limit") ?? 100) || 100;
+  const [creating, setCreating] = useState(params.get("new") === "1");
+  const serverState = state === "awaiting" ? "idle" : state;
+  const sessions = useAsync(() => api.sessions({ agent: agent || undefined, state: serverState || undefined, limit }), [agent, serverState, limit], { pollMs: 3000 });
+  const agents = useAsync(() => api.agents(), []);
+  const secrets = useAsync(() => api.secrets(), []);
+  const noKey = secrets.data && !secrets.data.some((s) => s.name === "BOB_API_KEY");
+
+  const set = (k: string, v: string) => {
+    const next = new URLSearchParams(params);
+    if (v) next.set(k, v);
+    else next.delete(k);
+    next.delete("new");
+    setParams(next, { replace: true });
+  };
+
+  const rows = (sessions.data ?? []).filter((s) => state !== "awaiting" || sessionStatus(s).tone === "waiting");
+
+  return (
+    <div className="page">
+      <PageHeader
+        title="Sessions"
+        subtitle="Every Bob session on this stack. A session keeps running when you close the console."
+        actions={<Button variant="primary" onClick={() => setCreating(true)}>New session</Button>}
+      />
+      {noKey && (
+        <Notice tone="warning">
+          There is no <code>BOB_API_KEY</code> secret, so a session cannot start. <Link to="/secrets">Set it on the Secrets page</Link>.
+        </Notice>
+      )}
+      <div className="toolbar">
+        <select value={agent} onChange={(e) => set("agent", e.target.value)} aria-label="Agent">
+          <option value="">All agents</option>
+          {(agents.data ?? []).map((a) => <option key={a.id} value={a.id}>{a.id}</option>)}
+        </select>
+        <select value={state} onChange={(e) => set("state", e.target.value)} aria-label="State">
+          {STATES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+        </select>
+        <select value={String(limit)} onChange={(e) => set("limit", e.target.value === "100" ? "" : e.target.value)} aria-label="Limit">
+          {[20, 50, 100, 200, 500].map((n) => <option key={n} value={n}>At most {n}</option>)}
+        </select>
+        <span className="toolbar-note muted">Refreshes every 3 seconds</span>
+      </div>
+      <ErrorBox error={sessions.error} title="Cannot load the sessions" onRetry={sessions.reload} />
+      {sessions.loading ? (
+        <Loading label="Loading sessions" />
+      ) : rows.length ? (
+        <SessionTable sessions={rows} />
+      ) : (
+        !sessions.error && (
+          <Empty title={agent || state ? "No sessions match the filters" : "No sessions yet"}>
+            {agent || state ? "Change the filters to see more." : <>Start one with <strong>New session</strong>, or run <code>bobos sessions start</code>.</>}
+          </Empty>
+        )
+      )}
+      {sessions.data && <RawJson value={{ sessions: sessions.data }} label="bobos sessions list" />}
+      {creating && <NewSessionDialog defaultAgent={agent} onClose={() => setCreating(false)} />}
+    </div>
+  );
+}
+
+export function NewSessionDialog({ defaultAgent, onClose }: { defaultAgent?: string; onClose: () => void }) {
+  const api = useApi();
+  const navigate = useNavigate();
+  const agents = useAsync(() => api.agents(), []);
+  const envs = useAsync(() => api.environments(), []);
+  const live = (agents.data ?? []).filter((a) => !a.archived);
+  const [agent, setAgent] = useState(defaultAgent ?? "");
+  const [environment, setEnvironment] = useState("default");
+  const [repo, setRepo] = useState("");
+  const [ref, setRef] = useState("");
+  const [title, setTitle] = useState("");
+  const [message, setMessage] = useState("");
+  const [agentVersion, setAgentVersion] = useState("");
+  const [connect, setConnect] = useState(true);
+  const action = useAction();
+  const chosen = agent || live[0]?.id || "";
+  const versions = useAsync(() => (chosen ? api.agentVersions(chosen) : Promise.resolve([])), [chosen]);
+
+  const start = async () => {
+    const body: NewSession = { agent: chosen, message: message.trim() };
+    if (environment && environment !== "default") body.environment = environment;
+    if (repo.trim()) body.repository = ref.trim() ? { url: repo.trim(), ref: ref.trim() } : { url: repo.trim() };
+    if (title.trim()) body.title = title.trim();
+    if (agentVersion) body.agent_version = Number(agentVersion);
+    const s = await action.run(() => api.startSession(body));
+    if (s) {
+      if (connect) navigate(`/sessions/${encodeURIComponent(s.id)}`);
+      else onClose();
+    }
+  };
+
+  return (
+    <Modal
+      title="New session"
+      onClose={onClose}
+      wide
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" onClick={start} disabled={action.busy || !chosen || !message.trim()}>{action.busy ? "Starting…" : "Start session"}</Button>
+        </>
+      }
+    >
+      {agents.data && !live.length && <Notice tone="warning">There is no agent yet. <Link to="/agents/new" onClick={onClose}>Create one</Link> first.</Notice>}
+      <div className="form-grid">
+        <Field label="Agent">
+          <select value={chosen} onChange={(e) => { setAgent(e.target.value); setAgentVersion(""); }}>
+            {live.map((a) => <option key={a.id} value={a.id}>{a.id} (v{a.version})</option>)}
+          </select>
+        </Field>
+        <Field label="Agent version" hint="The current version if empty.">
+          <select value={agentVersion} onChange={(e) => setAgentVersion(e.target.value)}>
+            <option value="">Current version</option>
+            {[...(versions.data ?? [])].reverse().map((v) => <option key={v.version} value={v.version}>v{v.version}</option>)}
+          </select>
+        </Field>
+        <Field label="Environment">
+          <select value={environment} onChange={(e) => setEnvironment(e.target.value)}>
+            {(envs.data ?? [{ name: "default", status: "ready" }]).filter((e) => !("archived" in e && e.archived)).map((e) => (
+              <option key={e.name} value={e.name} disabled={e.status !== "ready"}>{e.name}{e.status !== "ready" ? ` (${e.status})` : ""}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Repository URL" hint="Optional. Bob clones it and works on a branch of its own.">
+          <input value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="https://github.com/acme/shop-api" spellCheck={false} />
+        </Field>
+        <Field label="Branch or ref" hint="Optional. The default branch if empty.">
+          <input value={ref} onChange={(e) => setRef(e.target.value)} placeholder="main" spellCheck={false} disabled={!repo.trim()} />
+        </Field>
+      </div>
+      <Field label="Title" hint="Optional.">
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Review pull request 42" />
+      </Field>
+      <Field label="First message">
+        <textarea rows={5} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="What should Bob do?"
+          onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) start(); }} />
+      </Field>
+      <label className="check"><input type="checkbox" checked={connect} onChange={(e) => setConnect(e.target.checked)} /> Open the session at once (<code>--connect</code>)</label>
+      <ErrorBox error={action.error} title="The session did not start" />
+    </Modal>
+  );
+}

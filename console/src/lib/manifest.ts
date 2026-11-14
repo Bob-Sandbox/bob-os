@@ -13,19 +13,19 @@ export const MANIFEST = "agent.md";
 export class ManifestError extends Error {}
 
 /** Split Markdown with a YAML header into the header and the body (as the CLI does). */
-export function parseFrontmatter(text: string): { header: Record<string, unknown>; body: string } {
+export function parseFrontmatter(text: string, source = "agent.md"): { header: Record<string, unknown>; body: string } {
   const src = text.replace(/^﻿/, "");
   const m = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(src);
-  if (!m) throw new ManifestError('agent.md has no YAML header. It must start with a line "---" and the header must end with "---".');
+  if (!m) throw new ManifestError(`${source} has no YAML header. It must start with a line "---" and the header must end with "---".`);
   let header: unknown;
   try {
     header = YAML.parse(m[1]);
   } catch (err) {
-    throw new ManifestError(`agent.md has an invalid YAML header: ${(err as Error).message}`);
+    throw new ManifestError(`${source} has an invalid YAML header: ${(err as Error).message}`);
   }
   if (header === null || header === undefined) header = {};
   if (typeof header !== "object" || Array.isArray(header)) {
-    throw new ManifestError("The YAML header of agent.md must be a mapping of keys to values.");
+    throw new ManifestError(`The YAML header of ${source} must be a mapping of keys to values.`);
   }
   return { header: header as Record<string, unknown>, body: src.slice(m[0].length).trim() };
 }
