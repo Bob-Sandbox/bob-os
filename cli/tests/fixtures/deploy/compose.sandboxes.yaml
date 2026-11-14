@@ -1,0 +1,5 @@
+# Stand-in for deploy/compose.sandboxes.yaml: phase 1 only pulls the sandbox image.
+services:
+  sandbox-image:
+    image: ${BOBOS_SANDBOX_IMAGE:-ghcr.io/bob-sandbox/bobos-sandbox:${BOBOS_VERSION:?}}
+    command: ["true"]
