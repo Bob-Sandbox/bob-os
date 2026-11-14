@@ -97,6 +97,8 @@ class Settings:
     port: int = 7700
     # Allow a sandbox image whose version label differs from the server version.
     allow_version_mismatch: bool = False
+    # Live sandboxes (running turns) at most; a turn beyond it is refused with HTTP 429.
+    max_sandboxes: int = 8
 
     @property
     def sandbox_prefix(self) -> str:
@@ -140,6 +142,10 @@ class Settings:
         if not port:
             problems.append(f"BOBOS_PORT must be a port number, not {port_text!r}")
         project = env.get("BOBOS_PROJECT") or env.get("COMPOSE_PROJECT_NAME") or "bobos"
+        sandboxes_text = env.get("BOBOS_MAX_SANDBOXES") or "8"
+        max_sandboxes = int(sandboxes_text) if sandboxes_text.isdigit() and int(sandboxes_text) > 0 else 0
+        if not max_sandboxes:
+            problems.append(f"BOBOS_MAX_SANDBOXES must be a positive number, not {sandboxes_text!r}")
         if problems:
             raise ConfigError("Bob OS cannot start. Fix these settings:\n" + "\n".join(f"  - {p}" for p in problems))
         return cls(
@@ -157,4 +163,5 @@ class Settings:
             bind=env.get("BOBOS_BIND") or env.get("BOBOS_HOST") or "127.0.0.1",
             port=port,
             allow_version_mismatch=_bool(env.get("BOBOS_ALLOW_VERSION_MISMATCH")),
+            max_sandboxes=max_sandboxes,
         )

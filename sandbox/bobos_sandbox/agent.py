@@ -56,6 +56,9 @@ DEFAULT_IMAGE = "bobos-sandbox-native:0.1.0"
 NATIVE_KEY = "bobos_native"
 # Seconds the host waits for the runner's result after it asked the runner to stop.
 STOP_GRACE_SECONDS = 60.0
+# Seconds past the runner's own limit (`max_turn_seconds`) after which the host gives up on the
+# turn: it stops waiting, asks the runner to stop and removes the container.
+DEADLINE_GRACE_SECONDS = 120.0
 
 _MANAGERS: Dict[Tuple[Any, ...], SandboxManager] = {}
 
@@ -173,8 +176,25 @@ class NativeBobAgent(BobAgent):
 
         try:
             return await asyncio.wait_for(read(), timeout)
-        except asyncio.TimeoutError:
+        except (asyncio.TimeoutError, protocol.ProtocolError, ValueError):
             return None
+
+    @staticmethod
+    async def _receive(handle: TurnProcess, deadline: float) -> Optional[Dict[str, Any]]:
+        """The runner's next message, checked (`protocol.check_report`), before the turn's deadline."""
+        try:
+            async with asyncio.timeout_at(deadline):
+                message = await handle.receive()
+        except TimeoutError:
+            raise SandboxTurnError("The sandbox gave no result before the turn's deadline; it was stopped") from None
+        except ValueError as error:  # a line over the stream's limit
+            raise SandboxTurnError(f"The sandbox sent a line that is too long: {error}") from None
+        if message is None:
+            return None
+        try:
+            return protocol.check_report(message)
+        except protocol.ProtocolError as error:
+            raise SandboxTurnError(f"The sandbox sent an invalid {message.get('type')} message: {error}") from None
 
     # ----------------------------------------------------------------- run
 
@@ -228,6 +248,7 @@ class NativeBobAgent(BobAgent):
             pending[0] = text[cut:]
             return self.redact(text[:cut]) if self.redact and cut else (text[:cut] or None)
 
+        deadline = asyncio.get_running_loop().time() + self.max_turn_seconds + DEADLINE_GRACE_SECONDS
         try:
             ready = handle.ready or {}
             if ready.get("protocol") != protocol.PROTOCOL_VERSION:
@@ -242,7 +263,7 @@ class NativeBobAgent(BobAgent):
             if not await handle.send(request):
                 raise SandboxTurnError(f"The sandbox closed before the turn started: {self._tail(handle)}")
             while result is None:
-                message = await handle.receive()
+                message = await self._receive(handle, deadline)
                 if message is None:
                     raise SandboxTurnError(f"The sandbox ended without a result: {self._tail(handle)}")
                 kind = message["type"]
@@ -277,7 +298,14 @@ class NativeBobAgent(BobAgent):
                     self._merge(data, message.get("data"))
                 elif kind == protocol.APPROVAL_REQUEST:
                     # Without a person to ask (approval ask but no database), the request is refused.
-                    allowed = bool(approve and await approve(message["tool"], message["input"], message["id"]))
+                    allowed = False
+                    if approve is not None:
+                        try:
+                            # No new task: the approval bridge runs in this run's own task.
+                            async with asyncio.timeout_at(deadline):
+                                allowed = bool(await approve(message["tool"], message["input"], message["id"]))
+                        except TimeoutError:
+                            raise SandboxTurnError("The approval was not answered before the turn's deadline") from None
                     await handle.send(protocol.approval(message["id"], allowed))
                 elif kind == protocol.RESULT:
                     result = message
@@ -291,9 +319,15 @@ class NativeBobAgent(BobAgent):
                 with suppress(asyncio.CancelledError):
                     await heartbeat
             if result is not None:
+                try:
+                    result = protocol.check_report(result)
+                except protocol.ProtocolError:
+                    result = None
+            if result is not None:
                 self._merge(data, result.get("session_data"))
                 if isinstance(result.get("output"), dict):
                     run_state[METADATA_KEY] = self._clean(result["output"])
+            # Removes the container by force when the runner does not exit in time.
             await handle.finish()
             self.manager.forget(handle)
         if result is None:

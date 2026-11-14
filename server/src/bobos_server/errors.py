@@ -44,6 +44,7 @@ def install(app: FastAPI) -> None:
     @app.exception_handler(StarletteHTTPException)
     async def _http(request: Request, exc: StarletteHTTPException):
         if request.url.path.startswith("/v1") or previous_http is None:
-            code = {401: "unauthorized", 404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "error")
+            code = {401: "unauthorized", 404: "not_found", 405: "method_not_allowed",
+                    413: "body_too_large"}.get(exc.status_code, "error")
             return JSONResponse(error_body(code, str(exc.detail)), status_code=exc.status_code)
         return await previous_http(request, exc)

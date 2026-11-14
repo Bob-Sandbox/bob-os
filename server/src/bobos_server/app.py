@@ -29,6 +29,23 @@ from bobos_server.versioncheck import ImageGuard
 log = logging.getLogger("bobos")
 
 
+class NoQueryString(logging.Filter):
+    """The access log shows the path without its query string: a client that wrongly sends a
+    token as `?token=` must not leave it in the log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str) and "?" in args[2]:
+            record.args = (*args[:2], args[2].split("?", 1)[0], *args[3:])
+        return True
+
+
+def quiet_access_log() -> None:
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, NoQueryString) for f in access.filters):
+        access.addFilter(NoQueryString())
+
+
 @dataclass
 class State:
     settings: Settings
@@ -62,6 +79,7 @@ def build_state(settings: Settings, runner: TurnRunner | None = None) -> State:
     if settings.fake_bob:
         extra["BOBOS_FAKE_BOB"] = "1"
     sessions.extra_env = extra
+    sessions.max_sandboxes = settings.max_sandboxes
     guard = None
     if runner.name != "fake":
         guard = ImageGuard(binary, __version__, settings.allow_version_mismatch)
@@ -71,6 +89,7 @@ def build_state(settings: Settings, runner: TurnRunner | None = None) -> State:
 
 def create_app(settings: Settings | None = None, runner: TurnRunner | None = None) -> FastAPI:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    quiet_access_log()
     settings = settings or Settings.from_env()
     state = build_state(settings, runner)
 
@@ -93,6 +112,8 @@ def create_app(settings: Settings | None = None, runner: TurnRunner | None = Non
     base.state.bobos = state
     errors.install(base)
     base.add_middleware(api.BearerAuth, token=settings.api_token)
+    # Added last, so it runs first: a too-large body is refused before anything reads it.
+    base.add_middleware(api.BodyLimit, limit=api.MAX_BODY_BYTES)
     base.include_router(api.public)
     base.include_router(api.router)
     console.install(base, settings.console_dir)
