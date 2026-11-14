@@ -82,3 +82,41 @@ async def test_two_turns_with_restore(image: str, db: Any, network: str, sandbox
     session = await agent.aget_session(session_id)
     native = session.session_data["sandbox"]["native"]
     assert native["bob_session_id"].startswith("fake-")
+
+
+async def test_approval_pause_and_continue(image: str, db: Any, network: str, sandbox_prefix: str, tmp_path: Path) -> None:
+    import asyncio
+
+    sandbox = sandbox_for(image, sandbox_prefix, network, tmp_path)
+    agent = make_agent(db, sandbox, approval="ask")
+    assert agent._uses_native_hitl
+    session_id = "sesn_" + uuid.uuid4().hex
+    paused = asyncio.Event()
+    seen: dict[str, Any] = {}
+
+    async def consume() -> Any:
+        run = None
+        async for item in agent.arun("please APPROVAL", session_id=session_id, stream=True, stream_events=True,
+                                     yield_run_output=True):
+            if type(item).__name__ == "RunOutput":
+                run = item
+            elif item.event == "RunPaused":
+                seen["event"] = item
+                paused.set()
+        return run
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(paused.wait(), 120)
+    event = seen["event"]
+    tool = [t for t in event.tools if t.requires_confirmation][0]
+    assert tool.tool_name == "execute_command" and tool.tool_args == {"command": "echo approved"}
+    tool.confirmed = True
+    continued = await asyncio.wait_for(
+        agent.acontinue_run(run_id=event.run_id, session_id=session_id, updated_tools=[tool]), 120
+    )
+    run = await asyncio.wait_for(task, 120)
+    assert run.status.value == "COMPLETED", run.content
+    assert "approved" in run.content and "denied" not in run.content
+    assert continued.status.value == "COMPLETED"
+    paths = [f["path"] for f in run_result(run)["workspace"]["changed_files"]]
+    assert paths == ["approved-1.txt", "fake-1.txt"]
