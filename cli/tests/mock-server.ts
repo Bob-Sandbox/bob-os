@@ -41,7 +41,7 @@ export interface MockServer {
   url: string;
   token: string;
   server: Server;
-  requests: { method: string; path: string; body?: Json }[];
+  requests: { method: string; path: string; rawUrl: string; body?: Json }[];
   streamConnections: number;
   secrets: Map<string, { value: string; updated_at: string }>;
   sessions: Map<string, SessionRecord>;
@@ -165,9 +165,10 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       schedule(s, [
         () => emit(s, "agent.plan", { entries: [{ content: "Run the tests", status: "in_progress" }] }),
         () => {
-          const a = { id: `appr_${s.events.length}`, tool: "execute_command", input: { command: "npm test" } };
+          const id = message.includes("weird") ? "call/ab+cd==?x y" : `appr_${s.events.length}`;
+          const a = { id, tool: "execute_command", input: { command: "npm test" } };
           s.obj.pending_approvals.push(a);
-          emit(s, "approval.requested", { approval_id: a.id, tool: a.tool, input: a.input });
+          emit(s, "approval.requested", { approval_id: a.id, tool: a.tool, input: a.input, tool_call_id: "toolu_" + "Q".repeat(300) });
           setState(s, "idle", "awaiting_approval");
         },
       ]);
@@ -193,7 +194,7 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
     const path = url.pathname;
     const method = req.method ?? "GET";
     const body = method === "GET" || method === "DELETE" ? undefined : await readBody(req);
-    state.requests.push({ method, path, body });
+    state.requests.push({ method, path, rawUrl: req.url ?? "", body });
 
     if (path === "/v1/health") {
       return send(res, 200, { status: "ok", version: "test", sandbox_image: "bobos-sandbox:test", engine: "ok", database: "ok" });
@@ -381,7 +382,7 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       }
       let am: RegExpMatchArray | null;
       if (method === "POST" && (am = sub.match(/^\/approvals\/([^/]+)$/))) {
-        const idx = s.obj.pending_approvals.findIndex((a: Json) => a.id === am![1]);
+        const idx = s.obj.pending_approvals.findIndex((a: Json) => a.id === decodeURIComponent(am![1]));
         if (idx < 0) return err(res, 404, "not_found", `Approval ${am[1]} not found.`);
         const [a] = s.obj.pending_approvals.splice(idx, 1);
         emit(s, "user.approval", { approval_id: a.id, decision: body?.decision });

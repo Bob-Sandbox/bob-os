@@ -150,7 +150,7 @@ export async function connect(client: ApiClient, cmd: Command, id: string): Prom
       renderer.endLine();
       asking = a.id;
       rl.question(
-        chalk.yellow.bold(`Allow ${a.tool} `) + toolSummary(a.tool, a.input) + chalk.yellow.bold(" ? [y/n] "),
+        chalk.yellow.bold(`Allow ${a.tool} `) + toolSummary(a.tool, a.input) + chalk.dim(` (${a.id})`) + chalk.yellow.bold(" ? [y/n] "),
         (answer) => {
           const t = answer.trim().toLowerCase();
           if (t !== "y" && t !== "yes" && t !== "n" && t !== "no") {

@@ -336,6 +336,46 @@ describe("sessions", () => {
   });
 });
 
+describe("ids in URLs", () => {
+  const WEIRD = "call/ab+cd==?x y";
+  const ENCODED = "call%2Fab%2Bcd%3D%3D%3Fx%20y";
+
+  it("percent-encodes every path segment", async () => {
+    const before = mock.requests.length;
+    await cli(["agents", "get", WEIRD]);
+    await cli(["agents", "versions", WEIRD]);
+    await cli(["environments", "get", WEIRD]);
+    await cli(["sessions", "get", WEIRD]);
+    await cli(["sessions", "events", WEIRD]);
+    await cli(["sessions", "result", WEIRD]);
+    await cli(["sessions", "interrupt", WEIRD]);
+    await cli(["secrets", "delete", "A_B"]);
+    const urls = mock.requests.slice(before).map((r) => r.rawUrl);
+    expect(urls.slice(0, 7)).toEqual([
+      `/v1/agents/${ENCODED}`,
+      `/v1/agents/${ENCODED}/versions`,
+      `/v1/environments/${ENCODED}`,
+      `/v1/sessions/${ENCODED}`,
+      `/v1/sessions/${ENCODED}/events?after=0&limit=500`,
+      `/v1/sessions/${ENCODED}/result?patch=false`,
+      `/v1/sessions/${ENCODED}/interrupt`,
+    ]);
+  });
+
+  it("approves an approval id with / + = ? and a space, and shows it without the model's tool call id", async () => {
+    await setupAgent();
+    const s = json((await cli(["sessions", "start", "hello", "-m", "weird needs approval"])).stdout);
+    await waitIdle(s.id);
+    const c = await cli(["sessions", "connect", s.id], { input: "" });
+    expect(c.stdout).toContain(`? approval ${WEIRD}: execute_command npm test`);
+    expect(c.stdout).not.toContain("toolu_");
+    const r = await cli(["sessions", "approve", s.id, WEIRD]);
+    expect(r.code).toBe(0);
+    expect(mock.requests.at(-1)!.rawUrl).toBe(`/v1/sessions/${s.id}/approvals/${ENCODED}`);
+    expect((await waitIdle(s.id)).reason).toBe("end_turn");
+  });
+});
+
 describe("sessions connect", () => {
   it("replays, follows, sends piped lines one per idle turn, and returns", async () => {
     await setupAgent();
