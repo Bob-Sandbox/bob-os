@@ -5,9 +5,8 @@
  * writing; the stored `agent.message` that follows replaces it.
  *
  * Deltas are not stored, so a stream that opens (or reopens) while Bob writes a message misses
- * its start. The stream code sends a `stream.connect` event (not from the server) at each
- * connection; when the first delta after it follows only stored events from before the
- * connection, the live text is marked as partial.
+ * its start. The server says so: after the stored events, each stream sends `stream.joined`
+ * with `mid_message`. Only then is the live text marked as partial.
  */
 
 import type { ChangedFile, SessionEvent, Usage } from "./api";
@@ -32,12 +31,10 @@ export interface Transcript {
   items: Item[];
   /** The text of the message Bob is writing now, from deltas. */
   live: string;
-  /** The start of the live message may be missing: it was written before the stream opened. */
+  /** The start of the live message is missing: it was written before the stream opened. */
   livePartial: boolean;
-  /** When the stream opened, until the first delta after it. */
-  connectedAt?: string;
-  /** The time of the newest stored event. */
-  lastStoredAt?: string;
+  /** The stream opened in the middle of a message, and no delta has come since. */
+  joinedMidMessage?: boolean;
   plan: PlanEntry[] | null;
   lastSeq: number;
 }
@@ -60,12 +57,9 @@ function replaceLast<T extends Item>(items: Item[], match: (i: Item) => i is T, 
 
 export function applyEvent(t: Transcript, e: SessionEvent): Transcript {
   const next = applyOne(t, e);
-  if (e.seq != null && e.created_at) next.lastStoredAt = e.created_at;
   if (next.live === "") next.livePartial = false;
   return next;
 }
-
-const time = (iso: string | undefined) => (iso ? Date.parse(iso) : NaN);
 
 function applyOne(t: Transcript, e: SessionEvent): Transcript {
   const d = e.data ?? {};
@@ -75,14 +69,13 @@ function applyOne(t: Transcript, e: SessionEvent): Transcript {
   const push = (item: Item, extra: Partial<Transcript> = {}): Transcript => ({ ...t, items: [...t.items, item], lastSeq, ...extra });
 
   switch (e.type) {
-    case "stream.connect":
-      return { ...t, connectedAt: at };
+    case "stream.joined":
+      return { ...t, joinedMidMessage: d.mid_message === true };
     case "agent.message_delta": {
-      if (t.connectedAt === undefined) return { ...t, live: t.live + str(d.text) };
-      // The first delta since the stream opened: did the message start before that?
-      const before = !(time(t.lastStoredAt) >= time(t.connectedAt));
-      const live = before ? `${t.live ? `${t.live} ` : ""}… ${str(d.text)}` : t.live + str(d.text);
-      return { ...t, live, livePartial: t.livePartial || before, connectedAt: undefined };
+      if (!t.joinedMidMessage) return { ...t, live: t.live + str(d.text) };
+      // The first delta after a stream joined mid-message: the text before it is missing.
+      const live = `${t.live ? `${t.live} ` : ""}… ${str(d.text)}`;
+      return { ...t, live, livePartial: true, joinedMidMessage: false };
     }
     case "agent.message":
       return push({ kind: "agent", key, text: str(d.text), at }, { live: "" });

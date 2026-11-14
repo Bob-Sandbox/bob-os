@@ -219,6 +219,7 @@ Each event: `{"seq": 12, "session_id": "...", "type": "...", "created_at": "..."
 | `user.approval` | `{"approval_id", "decision"}` |
 | `agent.message` | `{"text"}` (the full message of a turn or a part of it) |
 | `agent.message_delta` | `{"text"}` (stream only) |
+| `stream.joined` | `{"mid_message"}` (stream only): sent once per stream, after the stored events. `mid_message` is true when Bob was writing a message at that moment, so the stream misses the start of its text. |
 | `agent.plan` | `{"entries": [{"content", "status"}]}` |
 | `agent.tool_call` | `{"tool_call_id", "tool", "input"}` |
 | `agent.tool_result` | `{"tool_call_id", "tool", "output", "is_error"}` (output cut to 16 KB) |

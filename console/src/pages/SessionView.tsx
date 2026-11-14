@@ -51,11 +51,6 @@ function useSessionStream(id: string, onChange: (e: SessionEvent) => void) {
       },
       onStatus: (s, err) => {
         if (ctrl.signal.aborted) return;
-        if (s === "connecting" || s === "reconnecting") {
-          // Deltas sent before this connection are lost (see lib/transcript).
-          queue.push({ type: "stream.connect", session_id: id, created_at: new Date().toISOString(), data: {} });
-          schedule();
-        }
         setStatus(s);
         setError(s === "failed" || s === "reconnecting" ? err : undefined);
       },

@@ -198,6 +198,8 @@ class SessionManager:
         self._requests: dict[str, TurnRequest] = {}
         self._redactors: dict[str, Redactor] = {}
         self._streams: dict[str, StreamRedactor] = {}
+        # The translator of each live turn: its buffer holds the text of the message Bob is writing.
+        self._translators: dict[str, Translator] = {}
         self._archiving: set[str] = set()
         self._closing = False
 
@@ -492,6 +494,11 @@ class SessionManager:
         """Stored events after `after`, then live ones (with deltas) in the order they happened,
         until the session ends. Live items come from the bus; the database fills any gap."""
         queue = self.bus.subscribe(session_id)  # before the replay, so nothing falls between
+        # Deltas are not stored. If Bob is writing a message right now, the text before this
+        # moment is not in this stream: say so, so that a client can mark the message as partial.
+        # Read in the same step as the subscription, so every later delta is in the queue.
+        translator = self._translators.get(session_id)
+        mid_message = bool(translator is not None and "".join(translator.buffer).strip())
         cursor = max(after, 0)
         try:
             row = await self._row(session_id)
@@ -512,6 +519,8 @@ class SessionManager:
                 yield event
             if row["state"] == "ended" and cursor >= row["last_seq"]:
                 return
+            yield {"type": "stream.joined", "session_id": session_id, "created_at": db.iso(db.now()),
+                   "data": {"mid_message": mid_message}}
             while True:
                 try:
                     item = await asyncio.wait_for(queue.get(), 15)
@@ -550,6 +559,7 @@ class SessionManager:
         self._redactors[session_id] = redact
         request.redact = redact.text
         translator = Translator(redact=redact, run_id=run_id)
+        self._translators[session_id] = translator
         self._streams[session_id] = StreamRedactor(redact)
         seen = 0
         final: Any = None
@@ -584,6 +594,7 @@ class SessionManager:
                 # The redactor holds every secret value in plain text: keep it only while a turn runs.
                 self._redactors.pop(session_id, None)
                 self._streams.pop(session_id, None)
+                self._translators.pop(session_id, None)
 
     async def _stream(self, request: TurnRequest) -> AsyncIterator[Any]:
         """The runner's stream; a reattach waits while another owner's lease is still alive."""

@@ -82,6 +82,7 @@ export function formatEvent(ev: SessionEvent): string | undefined {
     case "session.error":
       return chalk.red(`! error: ${d.message ?? ""}`);
     case "agent.message_delta":
+    case "stream.joined": // stream only: whether the stream opened in the middle of a message
       return undefined;
     default:
       return chalk.dim(`· ${ev.type} ${oneLine(d, 120)}`);

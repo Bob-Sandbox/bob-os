@@ -72,37 +72,42 @@ describe("markdown", () => {
 });
 
 describe("live text after the stream opens mid-message", () => {
-  const at = (type: string, time: string, data: Record<string, unknown> = {}, stored = true): SessionEvent => ({
-    ...(stored ? { seq: ++n } : {}), session_id: "s", type, created_at: time, data,
+  // The server sends `stream.joined` after the stored events; mid_message says whether Bob was
+  // writing a message at that moment. The flag comes from the server, never from clocks.
+  const ev = (type: string, data: Record<string, unknown> = {}, stored = true): SessionEvent => ({
+    ...(stored ? { seq: ++n } : {}), session_id: "s", type, created_at: "2026-11-14T10:00:00Z", data,
   });
+  const joined = (mid: boolean) => ev("stream.joined", { mid_message: mid }, false);
 
-  it("marks the text as partial when the message started before the stream opened", () => {
-    let t = applyEvent(emptyTranscript, at("user.message", "2026-11-14T10:00:00Z", { text: "SLOW" }));
-    t = applyEvent(t, at("session.state", "2026-11-14T10:00:01Z", { state: "running" }));
-    t = applyEvent(t, at("stream.connect", "2026-11-14T10:00:06Z", {}, false));
-    t = applyEvent(t, at("agent.message_delta", "2026-11-14T10:00:07Z", { text: "[slow 7/30]" }, false));
-    t = applyEvent(t, at("agent.message_delta", "2026-11-14T10:00:08Z", { text: " [slow 8/30]" }, false));
+  it("marks the text as partial when the server says the stream joined mid-message", () => {
+    let t = applyEvent(emptyTranscript, ev("user.message", { text: "PAUSE_TEXT" }));
+    t = applyEvent(t, ev("session.state", { state: "running" }));
+    t = applyEvent(t, joined(true));
+    t = applyEvent(t, ev("agent.message_delta", { text: "working" }, false));
+    t = applyEvent(t, ev("agent.message_delta", { text: " on it." }, false));
     expect(t.livePartial).toBe(true);
-    expect(t.live).toBe("… [slow 7/30] [slow 8/30]");
-    t = applyEvent(t, at("agent.message", "2026-11-14T10:00:09Z", { text: "full text" }));
+    expect(t.live).toBe("… working on it.");
+    t = applyEvent(t, ev("agent.message", { text: "Fake turn 1: working on it." }));
     expect(t.livePartial).toBe(false);
-    expect(t.items.at(-1)).toMatchObject({ kind: "agent", text: "full text" });
+    expect(t.items.at(-1)).toMatchObject({ kind: "agent", text: "Fake turn 1: working on it." });
   });
 
-  it("does not mark a message that started after the stream opened", () => {
-    let t = applyEvent(emptyTranscript, at("stream.connect", "2026-11-14T10:00:00Z", {}, false));
-    t = applyEvent(t, at("user.message", "2026-11-14T10:00:05Z", { text: "hi" }));
-    t = applyEvent(t, at("agent.message_delta", "2026-11-14T10:00:06Z", { text: "Hello" }, false));
+  it("does not mark a complete live message, however old the last stored event is", () => {
+    // The newest stored event is long before the connection, and Bob starts a message after it.
+    let t = applyEvent(emptyTranscript, { ...ev("session.state", { state: "running" }), created_at: "2026-11-14T09:00:00Z" });
+    t = applyEvent(t, joined(false));
+    t = applyEvent(t, ev("agent.message_delta", { text: "Hello" }, false));
+    t = applyEvent(t, ev("agent.message_delta", { text: " there" }, false));
     expect(t.livePartial).toBe(false);
-    expect(t.live).toBe("Hello");
+    expect(t.live).toBe("Hello there");
   });
 
   it("marks the gap after a reconnect in the middle of a message", () => {
-    let t = applyEvent(emptyTranscript, at("stream.connect", "2026-11-14T10:00:00Z", {}, false));
-    t = applyEvent(t, at("user.message", "2026-11-14T10:00:01Z", { text: "hi" }));
-    t = applyEvent(t, at("agent.message_delta", "2026-11-14T10:00:02Z", { text: "one" }, false));
-    t = applyEvent(t, at("stream.connect", "2026-11-14T10:00:05Z", {}, false));
-    t = applyEvent(t, at("agent.message_delta", "2026-11-14T10:00:06Z", { text: "four" }, false));
+    let t = applyEvent(emptyTranscript, joined(false));
+    t = applyEvent(t, ev("user.message", { text: "hi" }));
+    t = applyEvent(t, ev("agent.message_delta", { text: "one" }, false));
+    t = applyEvent(t, joined(true));
+    t = applyEvent(t, ev("agent.message_delta", { text: "four" }, false));
     expect(t.live).toBe("one … four");
     expect(t.livePartial).toBe(true);
   });
