@@ -28,7 +28,7 @@ bobos apply examples/hello
 bobos sessions start hello --repo https://github.com/octocat/Hello-World --message "What does this repository contain?" --connect
 ```
 
-`bobos up` builds three container images the first time. `cli/README.md` has the full command reference.
+`bobos up` builds three container images the first time. `cli/README.md` has the full command reference. `docs/MANUAL-TEST.md` is a guide to test every feature by hand.
 
 ## What is here
 
