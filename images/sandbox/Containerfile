@@ -1,0 +1,44 @@
+# Bob OS sandbox image: Python 3.12, Node 22, IBM Bob Shell, git, agno 3.2.0 with the
+# Bob OS patches, the vendored bob-agent-sdk and the bobos_agent runtime. No credentials.
+#
+# Build with images/sandbox/build.sh, which stages a small context from runtime/.
+FROM docker.io/library/node:22-bookworm-slim AS node
+
+FROM docker.io/library/python:3.12-slim-bookworm
+
+# Node >= 22.15 for Bob Shell, copied from the official Node image.
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+# git: workspaces and Bob's own git use. curl: bob-agent-sdk's hook bridge command.
+# patch: applies the Agno patches below.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git curl patch ca-certificates openssh-client \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG BOB_VERSION=2.1.0
+RUN npm install -g @ibm/bob@${BOB_VERSION} && npm cache clean --force
+
+# agno first, so that the layers below change only with the runtime's own code.
+RUN pip install --no-cache-dir "agno==3.2.0" "sqlalchemy[asyncio]" "pyyaml>=6"
+
+COPY runtime/agno-patches /opt/bobos/agno-patches
+RUN sh /opt/bobos/agno-patches/apply.sh /usr/local/lib/python3.12/site-packages
+
+# The sandbox runtime starts workers with `python -I`, which ignores PYTHONPATH, so both
+# packages are installed into site-packages.
+COPY runtime/vendor/bob-agent-sdk /tmp/bob-agent-sdk
+COPY runtime/pyproject.toml /tmp/bobos-runtime/
+COPY runtime/bobos_agent /tmp/bobos-runtime/bobos_agent
+RUN pip install --no-cache-dir /tmp/bob-agent-sdk \
+    && pip install --no-cache-dir --no-deps /tmp/bobos-runtime \
+    && rm -rf /tmp/bob-agent-sdk /tmp/bobos-runtime
+
+ARG BOBOS_VERSION=0.1.0
+LABEL io.bobos.image=sandbox io.bobos.version=${BOBOS_VERSION} io.bobos.bob-version=${BOB_VERSION}
+
+# Agno's DockerSandbox runs the container as 1000:1000 with a read-only root filesystem.
+RUN python -I -c "import agno.sandbox.runtime, bobos_agent.agent, bobos_agent.turn" \
+    && bob --version && git --version && curl --version | head -1

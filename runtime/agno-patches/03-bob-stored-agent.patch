@@ -1,0 +1,11 @@
+--- a/agno/agents/_storage.py
++++ b/agno/agents/_storage.py
+@@ -36,6 +36,8 @@
+ STORABLE_ADAPTERS: Dict[str, Tuple[str, str]] = {
+     "claude-agent-sdk": ("agno.agents.claude", "ClaudeAgent"),
+     "codex": ("agno.agents.codex", "CodexAgent"),
++    # Bob OS: IBM Bob Shell, installed as the bobos-runtime package.
++    "bob-agent-sdk": ("bobos_agent", "BobAgent"),
+ }
+ 
+ # What __post_init__ sets when events_to_skip is left at None; not stored.

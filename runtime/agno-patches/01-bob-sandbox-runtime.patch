@@ -1,0 +1,100 @@
+--- a/agno/sandbox/protocol.py
++++ b/agno/sandbox/protocol.py
+@@ -8,7 +8,14 @@
+ _VERSION = 1
+ _MAX_REQUEST = 1024 * 1024
+ # Where each runtime records its own conversation id in the session data it returns.
+-NATIVE_SESSION_KEYS = {"claude": "claude_sdk_session_id", "codex": "codex_thread_id", "fixture": "fixture_session_id"}
++NATIVE_SESSION_KEYS = {
++    "claude": "claude_sdk_session_id",
++    "codex": "codex_thread_id",
++    "bob": "bob_session_id",
++    "fixture": "fixture_session_id",
++}
++# Runtimes whose adapter is installed outside Agno, in the sandbox image: sdk -> (module, class).
++EXTERNAL_RUNTIMES = {"bob": ("bobos_agent", "BobAgent")}
+ 
+ 
+ def validate_request(request: Dict[str, Any]) -> None:
+@@ -17,7 +24,7 @@
+     for key in ("execution_id", "run_id", "session_id", "agent_id"):
+         if not isinstance(request.get(key), str) or not request[key] or len(request[key]) > 256:
+             raise ValueError("Runtime requires bounded string identities")
+-    if request.get("sdk") not in ("claude", "codex", "fixture"):
++    if request.get("sdk") not in ("claude", "codex", "fixture", *EXTERNAL_RUNTIMES):
+         raise ValueError("Unsupported runtime SDK")
+     if not isinstance(request.get("input"), str) or not isinstance(request.get("config", {}), dict):
+         raise ValueError("Runtime input must be text and configuration must be JSON")
+--- a/agno/sandbox/coordinator.py
++++ b/agno/sandbox/coordinator.py
+@@ -40,7 +40,7 @@
+     _SandboxStore,
+     _settled,
+ )
+-from agno.sandbox.protocol import NATIVE_SESSION_KEYS
++from agno.sandbox.protocol import EXTERNAL_RUNTIMES, NATIVE_SESSION_KEYS
+ from agno.sandbox.transfer import CheckpointTransfer
+ from agno.utils.log import log_warning
+ 
+@@ -433,7 +433,7 @@
+         checkpoint are stored, so a consumer that sees it can rely on it. Cancelling the consumer
+         detaches it; the turn keeps running and a later call with the same run id reattaches.
+         """
+-        if not isinstance(input, str) or sdk not in ("claude", "codex", "fixture"):
++        if not isinstance(input, str) or sdk not in ("claude", "codex", "fixture", *EXTERNAL_RUNTIMES):
+             raise ValueError("Sandbox runtime requires text input and a supported SDK")
+         # Validate before any allocation, including JSON serializability and limits.
+         from agno.sandbox.protocol import validate_request as _validate
+--- a/agno/sandbox/_harness.py
++++ b/agno/sandbox/_harness.py
+@@ -60,7 +60,11 @@
+ )
+ # Model credentials forwarded from the host unless the sandbox's env sets them. Claude Code
+ # authenticates with either an API key or a Claude Code OAuth token.
+-_HARNESS_ENV_KEYS = {"claude": ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"), "codex": ("OPENAI_API_KEY",)}
++_HARNESS_ENV_KEYS = {
++    "claude": ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"),
++    "codex": ("OPENAI_API_KEY",),
++    "bob": ("BOB_API_KEY",),
++}
+ _CLAUDE_CLOUD_FLAGS = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
+ _DEFAULT_CHECKPOINTS = Path.home() / ".agno" / "sandbox" / "checkpoints"
+ 
+--- a/agno/sandbox/runtime.py
++++ b/agno/sandbox/runtime.py
+@@ -21,7 +21,7 @@
+ from typing import Any, Dict, Iterator, Optional
+ 
+ from agno.sandbox.base import SandboxError
+-from agno.sandbox.protocol import NATIVE_SESSION_KEYS
++from agno.sandbox.protocol import EXTERNAL_RUNTIMES, NATIVE_SESSION_KEYS
+ from agno.sandbox.protocol import validate_request as _validate
+ 
+ _VERSION = 1
+@@ -229,6 +229,13 @@
+         from agno.agents.claude import ClaudeAgent
+ 
+         agent: Any = ClaudeAgent(**config)
++    elif request["sdk"] in EXTERNAL_RUNTIMES:
++        from importlib import import_module
++
++        module, name = EXTERNAL_RUNTIMES[request["sdk"]]
++        # keep_uploads is a Claude/Codex attachment setting that external adapters do not have.
++        config.pop("keep_uploads", None)
++        agent = getattr(import_module(module), name)(**config)
+     else:
+         from agno.agents.codex import CodexAgent
+ 
+@@ -336,6 +343,12 @@
+             stream_events=True,
+             yield_run_output=True,
+             **decode_media(request.get("media", [])),
++            # An external adapter reads its per-run input from the caller's run metadata.
++            **(
++                {"metadata": request["metadata"]}
++                if request["sdk"] in EXTERNAL_RUNTIMES and request.get("metadata") is not None
++                else {}
++            ),
+         ):
+             if isinstance(event, RunOutput):
+                 run = event

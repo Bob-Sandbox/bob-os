@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bobos-runtime"
+version = "0.1.0"
+description = "Bob OS runtime: IBM Bob Shell as a sandboxed AgentOS (Agno 3.2.0) agent"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "agno[postgres]==3.2.0",
+    "sqlalchemy[asyncio]",
+    "bob-agent-sdk",
+    "pyyaml>=6",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["bobos_agent"]
+
+[tool.uv.sources]
+bob-agent-sdk = { path = "vendor/bob-agent-sdk" }
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: needs Podman or Docker and the sandbox image",
+    "paid: runs real Bob and costs credits; needs BOB_API_KEY",
+]
