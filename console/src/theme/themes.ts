@@ -28,6 +28,7 @@ export const bobDark: Theme = {
     "bg-deep": "#0d1221", // panel.background
     "bg-raised": "#1c2439", // editorWidget.background
     "bg-input": "#293045", // input.background
+    "bg-code": "#293045", // inline code, chips and chart tracks
     "bg-hover": "#23324f", // list.hoverBackground
     "bg-selection": "#1f3867", // list.activeSelectionBackground
     "bg-tab": "#242936", // editorGroupHeader.tabsBackground
@@ -38,6 +39,7 @@ export const bobDark: Theme = {
     "btn-text": "#ffffff",
     focus: "#4589ff", // focusBorder
     link: "#4589ff", // textLink.foreground
+    "link-strong": "#78a9ff", // a link on a hover or tab background (Carbon blue 40)
     text: "#cccccc", // foreground
     "text-strong": "#ffffff",
     "text-muted": "#a6a6a6", // input.placeholderForeground
@@ -45,6 +47,10 @@ export const bobDark: Theme = {
     "border-strong": "#393f54", // editorHoverWidget.border
     "status-bar": "#192d52", // statusBar.background
     "status-bar-text": "#ffffff",
+    "status-bar-hover": "#ffffff1f",
+    "status-good": "#23d18b", // the health dot on the status bar
+    "status-warn": "#cca700",
+    "status-bad": "#f48771",
     accent: "#8a68bd", // statusBarItem.remoteBackground
     "accent-from": "#4589ff",
     "accent-to": "#8a68bd",
@@ -60,6 +66,7 @@ export const bobDark: Theme = {
     "user-bubble": "rgba(120, 169, 255, 0.2)", // Bob webview --user-request
     badge: "#4d4d4d", // badge.background
     shadow: "#0000005c", // widget.shadow
+    overlay: "#00000099", // behind a dialog
     logo: "#ffffff", // the Bob logo is drawn white (activityBar.foreground)
   },
 };
@@ -72,9 +79,10 @@ export const bobLight: Theme = {
   tokens: {
     "bg-page": "#ffffff", // Carbon white
     "bg-panel": "#f4f4f4", // Carbon gray 10
-    "bg-deep": "#f4f4f4",
+    "bg-deep": "#ffffff",
     "bg-raised": "#ffffff",
-    "bg-input": "#f4f4f4",
+    "bg-input": "#ffffff", // Carbon field on a gray 10 layer
+    "bg-code": "#e0e0e0", // Carbon gray 20
     "bg-hover": "#e8e8e8", // Carbon gray 10 hover
     "bg-selection": "#d0e2ff", // Carbon blue 20
     "bg-tab": "#e0e0e0",
@@ -85,28 +93,35 @@ export const bobLight: Theme = {
     "btn-text": "#ffffff",
     focus: "#0f62fe",
     link: "#0f62fe",
+    "link-strong": "#0043ce", // Carbon blue 70
     text: "#161616", // Carbon gray 100
     "text-strong": "#000000",
     "text-muted": "#525252", // Carbon gray 70
     border: "#e0e0e0", // Carbon gray 20
-    "border-strong": "#c6c6c6",
+    "border-strong": "#8d8d8d", // Carbon gray 50: 3:1 against white
     "status-bar": "#0043ce", // Carbon blue 70
     "status-bar-text": "#ffffff",
+    "status-bar-hover": "#ffffff1f",
+    "status-good": "#42be65", // Carbon green 40, readable on the blue bar
+    "status-warn": "#f1c21b", // Carbon yellow 30
+    "status-bad": "#ff8389", // Carbon red 40
     accent: "#8a3ffc", // Carbon purple 60
     "accent-from": "#0f62fe",
     "accent-to": "#a56eff", // Bob Shell banner gradient
     info: "#0043ce",
-    error: "#da1e28", // Carbon red 60
-    warning: "#8e6a00", // Carbon yellow 60
-    success: "#198038", // Carbon green 60
-    "success-soft": "#198038",
-    "deleted-soft": "#da1e28",
-    "modified-soft": "#8e6a00",
+    // Carbon 70 grades: text in these colors stays above 4.5:1 on tints and gray layers.
+    error: "#a2191f", // Carbon red 70
+    warning: "#684e00", // Carbon yellow 70
+    success: "#0e6027", // Carbon green 70
+    "success-soft": "#0e6027",
+    "deleted-soft": "#a2191f",
+    "modified-soft": "#684e00",
     "diff-add-bg": "#a7f0ba80", // Carbon green 20
     "diff-del-bg": "#ffd7d980", // Carbon red 20
-    "user-bubble": "#edf5ff", // Carbon blue 10
+    "user-bubble": "#d0e2ff", // Carbon blue 20
     badge: "#e0e0e0",
     shadow: "#00000029",
+    overlay: "#16161680", // Carbon overlay
     logo: "#161616", // the white Bob logo, drawn in the text color
   },
 };

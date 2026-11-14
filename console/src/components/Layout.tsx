@@ -58,8 +58,8 @@ function StatusBar({ onSignOut }: { onSignOut: () => void }) {
         {error ? "Bob OS is not reachable" : health ? (ok ? "Healthy" : `Database ${health.database}, engine ${health.engine}`) : "Checking…"}
       </span>
       {health && <span className="statusbar-item mono">Bob OS {health.version}</span>}
-      {health?.project && <span className="statusbar-item mono">{health.project}</span>}
-      {health?.backend && <span className="statusbar-item">{health.backend} sandboxes</span>}
+      {health?.project && <span className="statusbar-item statusbar-optional mono">{health.project}</span>}
+      {health?.backend && <span className="statusbar-item statusbar-optional">{health.backend} sandboxes</span>}
       {health?.runner === "fake" && <span className="statusbar-item statusbar-accent">fake runner</span>}
       <span className="statusbar-spacer" />
       <button type="button" className="statusbar-item statusbar-button" onClick={onSignOut} title="Forget the API token in this tab">Sign out</button>
