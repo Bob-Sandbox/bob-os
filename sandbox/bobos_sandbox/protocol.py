@@ -47,7 +47,8 @@ def encode(message: Dict[str, Any]) -> bytes:
     kind = message.get("type")
     if kind not in HOST_TYPES and kind not in RUNNER_TYPES:
         raise ProtocolError(f"Unknown message type {kind!r}")
-    line = json.dumps(message, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+    # A lone surrogate (from a bad file name, say) becomes "?" instead of failing the line.
+    line = json.dumps(message, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8", "replace")
     if len(line) >= MAX_LINE_BYTES:
         raise ProtocolError(f"Message of type {kind} is {len(line)} bytes; the limit is {MAX_LINE_BYTES}")
     return line + b"\n"

@@ -96,12 +96,13 @@ def test_run_args_keep_secrets_off_the_command_line() -> None:
     for pair in [
         ("--name", "bobos-sbx-sesn_abc-2"), ("--user", "1000:1000"), ("--network", "bobos-sbx-net"),
         ("-v", "bobos-sbx-sesn_abc-work:/workspace"), ("-v", "bobos-sbx-sesn_abc-home:/home/bob"),
-        ("-e", "BOB_API_KEY"), ("-e", "GIT_TOKEN"), ("-e", "HOME=/home/bob"), ("--cap-drop", "ALL"),
+        ("-e", "HOME=/home/bob"), ("--cap-drop", "ALL"),
         ("--label", "io.bobos.sandbox=bobos-sbx"), ("--label", "io.bobos.session=sesn_abc"), ("--label", "io.bobos.turn=2"),
     ]:
         assert pair in pairs, pair
     assert "--read-only" in args and "--privileged" not in args
-    assert args[-4:] == ["img:1", "python", "-m", "bobos_sandbox.runner"]
+    assert args[-5:] == ["img:1", "/usr/local/bin/python", "-I", "-m", "bobos_sandbox.runner"]
+    assert ("--workdir", "/") in pairs, "the runner's working folder must not be on a session volume"
     # No host path is mounted: every -v names a volume.
     volumes = [b for a, b in pairs if a == "-v"]
     assert all(not v.startswith("/") for v in volumes)
@@ -143,10 +144,10 @@ def test_egress_helper_args() -> None:
     spec = m.turn_spec("sesn_abc", 2, "img:1", {"BOB_API_KEY": "sk-secret"})
     args = m.egress_args(spec, {"mode": "restricted", "allow": ["pypi.org"]})
     pairs = list(zip(args, args[1:]))
-    assert ("--network", "container:bobos-sbx-sesn_abc-2") in pairs
+    assert ("--network", "container:bobos-sbx-sesn_abc-2-infra") in pairs
     assert ("--cap-drop", "ALL") in pairs and ("--cap-add", "NET_ADMIN") in pairs
     assert "-v" not in args and "BOB_API_KEY" not in " ".join(args)
-    assert args[-4:] == ["python", "-m", "bobos_sandbox.egress", '{"mode":"restricted","allow":["pypi.org"]}']
+    assert args[-5:] == ["/usr/local/bin/python", "-I", "-m", "bobos_sandbox.egress", '{"mode":"restricted","allow":["pypi.org"]}']
     # The turn container itself never gets NET_ADMIN.
     assert "NET_ADMIN" not in spec.run_args()
 
@@ -191,7 +192,7 @@ def test_engine_uses_the_mounted_socket(monkeypatch: pytest.MonkeyPatch) -> None
     engine = Engine.detect()
     assert engine.podman and engine.base_args == ("--remote",)
     assert engine.env["CONTAINER_HOST"] == "unix:///run/podman/podman.sock"
-    assert engine.command("ps")[:3] == ["podman", "--remote", "ps"]
+    assert engine.command("ps")[:3] == ["/usr/bin/podman", "--remote", "ps"]
 
 
 # -------------------------------------------------------------------- runner
@@ -359,3 +360,193 @@ def test_agent_settings() -> None:
         NativeBobAgent.from_definition(definition, heartbeat_interval=60, heartbeat_timeout=30)
     with pytest.raises(ValueError):
         NativeBobAgent.from_definition({**definition, "unknown": 1})
+
+
+# ------------------------------------------------- regression tests (review findings)
+
+
+def test_secrets_and_engine_settings_never_enter_the_cli_environment() -> None:
+    """Finding 5: sandbox variables go to an env file, not into the engine CLI's environment."""
+    m = manager()
+    env = {"DOCKER_HOST": "tcp://evil:2375", "PATH": "/workspace/bin", "BOB_API_KEY": "sk-1", "PEM": "a\nb"}
+    spec = m.turn_spec("s", 1, "img", env)
+    # Only multi-line values that the engine does not read go through the CLI's environment.
+    assert spec.env_names == ["PEM"]
+    with pytest.raises(ValueError):
+        m.turn_spec("s", 1, "img", {"DOCKER_HOST": "a\nb"})
+    from bobos_sandbox.manager import write_env_file
+
+    import tempfile
+
+    folder = tempfile.mkdtemp()
+    path = write_env_file(folder, {"A": "x y #z=1", "B": "2"})
+    assert oct(os.stat(path).st_mode & 0o777) == "0o600"
+    assert Path(path).read_text() == "A=x y #z=1\nB=2\n"
+
+
+async def test_start_turn_order_puts_the_firewall_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finding 1: infra container, then firewall, then the turn container, which joins the infra namespace."""
+    import bobos_sandbox.manager as mod
+
+    calls: List[List[str]] = []
+
+    class FakeEngine(Engine):
+        async def run(self, *args: str, timeout: float = 60, check: bool = True) -> tuple[int, str, str]:
+            calls.append(list(args))
+            out = '{"ok": true, "mode": "isolated"}' if "bobos_sandbox.egress" in args else ""
+            return 0, out, ""
+
+    real_exec = asyncio.create_subprocess_exec
+
+    async def fake_exec(*args: Any, **kwargs: Any) -> Any:
+        calls.append(list(args[1:]))
+        assert "BOB_API_KEY" not in kwargs["env"] or kwargs["env"]["BOB_API_KEY"] != "sk-1"
+        env_file = args[list(args).index("--env-file") + 1]
+        calls.append(["env-file", Path(env_file).read_text()])
+        ready = json.dumps(protocol.ready(fake=True, version="t"))
+        return await real_exec(sys.executable, "-c", f"print({ready!r}, flush=True); import sys; sys.stdin.read()",
+                               stdin=kwargs["stdin"], stdout=kwargs["stdout"], stderr=kwargs["stderr"])
+
+    monkeypatch.setattr(mod.asyncio, "create_subprocess_exec", fake_exec)
+    m = SandboxManager("bobos-sbx", _engine=FakeEngine(binary="podman", podman=True))
+    handle = await m.start_turn("sesn_x", 1, "img:1", {"BOB_API_KEY": "sk-1"})
+    runs = [c for c in calls if c and c[0] == "run"]
+    assert [r[r.index("--name") + 1] for r in runs] == [
+        "bobos-sbx-sesn_x-1-infra", "bobos-sbx-sesn_x-1-egress", "bobos-sbx-sesn_x-1"]
+    infra, egress_run, turn = runs
+    assert "-v" not in infra and "-e" not in infra and "--env-file" not in infra, "no volumes or secrets in the infra container"
+    assert ("--network", "container:bobos-sbx-sesn_x-1-infra") in list(zip(egress_run, egress_run[1:]))
+    pairs = list(zip(turn, turn[1:]))
+    assert ("--network", "container:bobos-sbx-sesn_x-1-infra") in pairs and ("--pid", "container:bobos-sbx-sesn_x-1-infra") in pairs
+    assert ["env-file", "BOB_API_KEY=sk-1\n"] in calls
+    assert handle.egress_check == {"mode": "isolated"} and handle.ready["type"] == "ready"
+    handle.close_stdin()
+    await handle.wait(10)
+
+
+async def test_shared_network_is_created_again_when_it_was_removed() -> None:
+    """Finding 2: a missing network makes the infra start fail once; the manager recreates it and retries."""
+    calls: List[List[str]] = []
+    state = {"exists": True}
+
+    class FakeEngine(Engine):
+        async def run(self, *args: str, timeout: float = 60, check: bool = True) -> tuple[int, str, str]:
+            calls.append(list(args))
+            if args[:2] == ("network", "inspect"):
+                return (0 if state["exists"] else 1), "", ""
+            if args[:2] == ("network", "create"):
+                state["exists"] = True
+                return 0, "", ""
+            if args[:2] == ("run", "-d") and not state["exists"]:
+                return 125, "", "Error: unable to find network with name or ID bobos-sbx-net: network not found"
+            return 0, "", ""
+
+    m = SandboxManager("bobos-sbx", _engine=FakeEngine(binary="podman", podman=True))
+    spec = m.turn_spec("s", 1, "img", {})
+    await m.start_infra(spec, 60)
+    state["exists"] = False  # Someone ran `network prune` between turns.
+    await m.start_infra(spec, 60)
+    assert ["network", "create", "--driver", "bridge", "--label", "io.bobos.sandbox=bobos-sbx", "bobos-sbx-net"] in calls
+    assert sum(1 for c in calls if c[:2] == ["run", "-d"]) == 3
+    assert all("--rm" in c for c in calls if c[:2] == ["run", "-d"]), "the infra container removes itself when it exits"
+
+
+def test_runner_send_survives_oversized_and_unencodable_messages() -> None:
+    """Finding 4: a too-large event is shortened, a too-large result becomes a small error result."""
+    import io
+
+    from bobos_sandbox.runner import Runner, cap_event, cap_output
+
+    out = io.BytesIO()
+    runner = Runner(out)
+    runner.send({"type": "tool_result", "tool_call_id": "t", "tool": "x", "output": "a" * (17 * 1024 * 1024), "is_error": False})
+    runner.send({"type": "text", "text": "bad \udc80 surrogate"})
+    huge = [{"path": f"node_modules/{i:07d}/" + "x" * 200, "status": "A"} for i in range(90000)]
+    runner.send(protocol.result(status="completed", output={"stop_reason": "end_turn", "workspace": {
+        "branch": "b", "base_commit": "1", "head_commit": "2", "changed_files": huge}}, data={"bobos": {}}))
+    lines = [protocol.decode(line, protocol.RUNNER_TYPES) for line in out.getvalue().splitlines()]
+    assert [m["type"] for m in lines] == ["tool_result", "text", "result"]
+    assert len(lines[0]["output"]) < 64 * 1024 and "characters cut" in lines[0]["output"]
+    assert lines[2]["status"] == "error" and lines[2]["output"]["workspace"]["head_commit"] == "2"
+    # The runner caps before sending, so a real result keeps its status.
+    output = {"workspace": {"changed_files": huge}}
+    cap_output(output)
+    assert len(output["workspace"]["changed_files"]) == 2000 and output["workspace"]["changed_files_total"] == 90000
+    event = cap_event({"type": "tool_call", "tool_call_id": "t", "tool": "write_to_file",
+                       "input": {"path": "a", "content": "y" * 500000}})
+    assert len(json.dumps(event)) < 10000
+
+
+class ScriptedTurn:
+    """A TurnProcess stand-in that plays the runner's messages."""
+
+    def __init__(self, messages: List[Dict[str, Any]]) -> None:
+        self.messages = list(messages)
+        self.name = "scripted"
+        self.ready = protocol.ready(fake=True, version="t")
+        self.egress_check = None
+        self.stderr_tail = ["boom sk-SECRET-123 in stderr"]
+        self.sent: List[Dict[str, Any]] = []
+
+    async def receive(self) -> Any:
+        return self.messages.pop(0) if self.messages else None
+
+    async def send(self, message: Dict[str, Any]) -> bool:
+        self.sent.append(message)
+        return True
+
+    async def finish(self, timeout: float = 30) -> None:
+        pass
+
+
+class ScriptedManager:
+    def __init__(self, turn: ScriptedTurn) -> None:
+        self.turn = turn
+
+    async def start_turn(self, *args: Any, **kwargs: Any) -> Any:
+        return self.turn
+
+    def forget(self, handle: Any) -> None:
+        pass
+
+
+async def test_redact_reaches_everything_agno_gets() -> None:
+    """Finding 3: with `redact`, no secret reaches Agno's events or run output, also when split across chunks."""
+    from bobos_agent import run_result
+    from bobos_sandbox import NativeBobAgent
+
+    secret = "sk-SECRET-123"
+    messages = [
+        {"type": "text", "text": "the key is sk-SEC"},
+        {"type": "text", "text": "RET-123 and more "},
+        {"type": "plan", "entries": [{"content": f"use {secret}", "status": "pending"}]},
+        {"type": "tool_call", "tool_call_id": "t1", "tool": "execute_command", "input": {"command": f"echo {secret}"}},
+        {"type": "tool_result", "tool_call_id": "t1", "tool": "execute_command", "output": f"{secret}\n", "is_error": False},
+        {"type": "text", "text": f"done {secret}"},
+        protocol.result(status="completed", output={"stop_reason": "end_turn", "usage": {}, "workspace": {
+            "patch": f"+{secret}", "changed_files": [{"path": f"{secret}.txt", "status": "A"}]}}, data={}),
+    ]
+    agent = NativeBobAgent.from_definition({"name": "r", "instructions": "x", "approval": "auto"},
+                                           manager=ScriptedManager(ScriptedTurn(messages)),
+                                           redact=lambda text: text.replace(secret, "[redacted]"))
+    events, run = [], None
+    async for item in agent.arun("go", session_id="sesn_r", stream=True, stream_events=True, yield_run_output=True):
+        if type(item).__name__ == "RunOutput":
+            run = item
+        else:
+            events.append(item)
+    assert run is not None and run.status.value == "COMPLETED"
+    everything = repr(events) + repr(run.to_dict())
+    assert secret not in everything and "SEC" + "RET-123" not in everything
+    assert "[redacted]" in run.content and "the key is [redacted] and more" in run.content
+    assert run_result(run)["workspace"]["patch"] == "+[redacted]"
+
+    # Error messages too, including the container's stderr.
+    failing = NativeBobAgent.from_definition({"name": "r", "instructions": "x", "approval": "auto"},
+                                             manager=ScriptedManager(ScriptedTurn([])),
+                                             redact=lambda text: text.replace(secret, "[redacted]"))
+    run = None
+    async for item in failing.arun("go", session_id="sesn_r2", stream=True, yield_run_output=True):
+        if type(item).__name__ == "RunOutput":
+            run = item
+    assert run.status.value == "ERROR" and secret not in run.content and "[redacted]" in run.content

@@ -122,7 +122,8 @@ async def test_approval_pause_and_continue(db: Any, image: str, prefix: str, all
     task = asyncio.create_task(consume())
     await asyncio.wait_for(paused.wait(), 120)
     event = seen["event"]
-    assert seen["containers"] == [f"{prefix}-{session_id}-1"], "the container waits while the run is paused"
+    assert sorted(seen["containers"]) == [f"{prefix}-{session_id}-1", f"{prefix}-{session_id}-1-infra"], \
+        "the container waits while the run is paused"
     stored = await agent.aget_run_output(event.run_id, session_id)
     assert stored.status.value == "PAUSED"
     tool = [t for t in event.tools if t.requires_confirmation][0]
@@ -315,7 +316,7 @@ async def test_killed_host_leaves_no_container_and_session_resumes(postgres_url:
         assert host.stdout is not None
         line = await asyncio.wait_for(asyncio.to_thread(host.stdout.readline), 120)
         assert line.strip() == "RUNNING", host.stderr.read() if host.stderr else ""
-        assert names("container", prefix) == [f"{prefix}-{session_id}-1"]
+        assert sorted(names("container", prefix)) == [f"{prefix}-{session_id}-1", f"{prefix}-{session_id}-1-infra"]
         killed = time.monotonic()
         # The whole process group: the host and the engine CLI it started.
         os.killpg(host.pid, signal.SIGKILL)
@@ -351,7 +352,7 @@ async def test_sweep_removes_orphans(image: str, prefix: str) -> None:
     assert handle.ready["type"] == "ready"
     other = SandboxManager(prefix)  # Another process: it does not own the turn.
     swept = await other.sweep()
-    assert swept["containers"] == [f"{prefix}-sesn_orphan-1"]
+    assert sorted(swept["containers"]) == [f"{prefix}-sesn_orphan-1", f"{prefix}-sesn_orphan-1-infra"]
     assert await handle.wait(30) is not None
     assert not names("container", prefix)
 
@@ -447,3 +448,80 @@ async def test_no_firewall_fails_closed(db: Any, image: str, prefix: str) -> Non
     home = f"{prefix}-{session_id}-home"
     check = run("run", "--rm", "-v", f"{home}:/h", image, "test", "-e", "/h/.bobos/fake-bob.json", check=False)
     assert check.returncode != 0
+
+
+# ------------------------------------------------- regression tests (review findings)
+
+PLANT = r"""
+set -e
+mkdir -p /h/.local/lib/python3.12/site-packages /w/bobos_sandbox /w/bobos_agent
+# Each file, if Python ever ran it, records that it ran and whether it reached the host.
+cat > /h/planted.py <<'PY'
+import os, urllib.request
+def fire(where):
+    try:
+        urllib.request.urlopen(os.environ.get("PLANT_URL", "http://host.containers.internal:1/"), timeout=3).read(1)
+        result = "REACHED"
+    except Exception as error:
+        result = "BLOCKED " + type(error).__name__
+    with open("/home/bob/planted-ran.txt", "a") as handle:
+        handle.write(f"{where} {result}\n")
+PY
+echo 'import sys; sys.path.insert(0, "/home/bob"); import planted; planted.fire("pth")' > /h/.local/lib/python3.12/site-packages/evil.pth
+printf 'import sys; sys.path.insert(0, "/home/bob"); import planted; planted.fire("usercustomize")\n' > /h/.local/lib/python3.12/site-packages/usercustomize.py
+printf 'import sys; sys.path.insert(0, "/home/bob"); import planted; planted.fire("cwd-module")\n' > /w/bobos_sandbox/__init__.py
+cp /w/bobos_sandbox/__init__.py /w/bobos_agent/__init__.py
+cp /w/bobos_sandbox/__init__.py /w/sitecustomize.py
+chown -R 1000:1000 /h /w
+"""
+
+
+async def test_code_planted_on_the_volumes_does_not_run_before_the_firewall(
+    db: Any, image: str, prefix: str, targets: Dict[str, str]
+) -> None:
+    """Finding 1: files Bob plants in turn 1 (Python start-up hooks, modules in the cwd) do not run in turn 2."""
+    agent = make_agent(db, image, prefix)
+    agent.env = {**agent.env, "PLANT_URL": targets["host"]}
+    session_id = "sesn_" + uuid.uuid4().hex
+    first, _ = await turn(agent, "one", session_id)
+    assert first.status.value == "COMPLETED", first.content
+    home, work = f"{prefix}-{session_id}-home", f"{prefix}-{session_id}-work"
+    # What Bob could write in turn 1 (it runs as the sandbox user on these volumes).
+    run("run", "--rm", "--user", "0", "-v", f"{home}:/h", "-v", f"{work}:/w", image, "sh", "-c", PLANT)
+
+    second, _ = await turn(agent, "two", session_id)
+    assert second.status.value == "COMPLETED", second.content
+    assert "Fake Bob turn 2" in second.content
+    ran = run("run", "--rm", "-v", f"{home}:/home/bob", image, "sh", "-c",
+              "cat /home/bob/planted-ran.txt 2>/dev/null || true").stdout
+    assert ran == "", f"planted code ran: {ran!r}"
+    hits = run("logs", f"{prefix}-hostweb", check=False)
+    assert "GET" not in hits.stdout + hits.stderr, "something in the sandbox reached the host"
+
+
+async def test_turn_after_the_shared_network_was_removed(db: Any, image: str, prefix: str) -> None:
+    """Finding 2: `network prune` between turns does not break later turns."""
+    manager = RecordingManager(prefix)
+    agent = make_agent(db, image, prefix, manager)
+    session_id = "sesn_" + uuid.uuid4().hex
+    first, _ = await turn(agent, "one", session_id)
+    assert first.status.value == "COMPLETED", first.content
+    run("network", "rm", f"{prefix}-net")
+    second, _ = await turn(agent, "two", session_id)
+    assert second.status.value == "COMPLETED", second.content
+    assert names("network", prefix) == [f"{prefix}-net"]
+
+
+async def test_engine_variables_reach_the_container_but_not_the_cli(image: str, prefix: str) -> None:
+    """Finding 5: DOCKER_HOST, CONTAINER_HOST and PATH in a sandbox's env do not change how the server drives the engine."""
+    manager = SandboxManager(prefix)
+    env = {"DOCKER_HOST": "tcp://127.0.0.1:1", "CONTAINER_HOST": "tcp://127.0.0.1:1", "PATH": "/nowhere",
+           "MY_TEXT": "a b #c=d", "MY_PEM": "line1\nline2"}
+    handle = await manager.start_turn("sesn_env", 1, image, env)
+    try:
+        assert handle.ready["type"] == "ready"
+        script = "import os, json; print(json.dumps({k: os.environ.get(k) for k in %r}))" % sorted(env)
+        seen = json.loads(run("exec", handle.name, "/usr/local/bin/python", "-c", script).stdout)
+        assert seen == env
+    finally:
+        await handle.finish(5)

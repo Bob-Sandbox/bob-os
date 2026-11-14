@@ -7,8 +7,8 @@ The server selects it with `BOBOS_SANDBOX_BACKEND=native` (CONTRACTS section 5).
 ## How a turn runs
 
 1. `NativeBobAgent` (an Agno external agent, a subclass of `bobos_agent.BobAgent`) asks `SandboxManager` for the turn's container.
-2. The manager makes sure the session's two volumes and the shared network exist, and starts `podman run -i --rm` (or `docker run`) with `python -m bobos_sandbox.runner`.
-3. When the runner says `ready`, the manager sets the container's firewall with a helper container (see "Network"). If that fails, the container is removed and the turn fails before Bob can start.
+2. The manager makes sure the session's two volumes and the shared network exist. It starts the turn's infra container, which owns the turn's network namespace and has no volumes and no secrets. It sets the firewall in that namespace with a helper container (see "Network"). Only then does it start `podman run -i --rm` (or `docker run`) with `/usr/local/bin/python -I -m bobos_sandbox.runner` from `/`, joined to the infra container's network and process namespaces.
+3. If any of this fails, everything is removed and the turn fails before Bob can start.
 4. The host sends the turn request on the runner's stdin. The runner first checks the firewall from inside and refuses to run Bob if it is not in place. Then it runs the turn with `Turn`: it writes the agent's files, prepares or clones the workspace, runs Bob (or the fake), commits, and builds the section 2 output.
 5. The runner sends events, approval requests and the result as JSON lines on stdout (`PROTOCOL.md`). The host turns them into Agno run events. An approval request pauses the Agno run, and the continuation's decision goes back to the same container, which still waits.
 6. The container exits after the result and is removed. The volumes stay.
@@ -18,10 +18,11 @@ The server selects it with `BOBOS_SANDBOX_BACKEND=native` (CONTRACTS section 5).
 | Volume | `<prefix>-<session>-work`, at `/workspace` | The session. `archive` removes it. |
 | Volume | `<prefix>-<session>-home`, at `/home/bob` (`HOME`) | The session. Holds Bob's state (`~/.bob`) and the runner's copy of the session record. |
 | Network | `<prefix>-net`, a plain bridge for all sandboxes | Kept. |
-| Container | `<prefix>-<session>-<n>` | One turn. |
+| Container | `<prefix>-<session>-<n>-infra` | One turn: owns the firewalled network namespace; exits by itself when the turn's processes are gone. |
 | Container | `<prefix>-<session>-<n>-egress` | About 0.45 s: sets the turn's firewall, then exits. |
+| Container | `<prefix>-<session>-<n>` | One turn: the runner and Bob. |
 
-Every resource carries the labels `io.bobos.sandbox=<prefix>` and `io.bobos.session=<session id>`; containers also carry the turn number, start time and host. The container runs as `1000:1000` with a read-only root filesystem, a tmpfs `/tmp`, all capabilities dropped, `no-new-privileges`, 2 CPUs, 2 GB and 512 processes by default, and no host mounts. Secret values go to the engine CLI in its own environment and the CLI gets `-e NAME` only, so the values are not on any command line.
+Every resource carries the labels `io.bobos.sandbox=<prefix>` and `io.bobos.session=<session id>`; containers also carry the turn number, start time and host. The container runs as `1000:1000` with a read-only root filesystem, a tmpfs `/tmp`, all capabilities dropped, `no-new-privileges`, 2 CPUs, 2 GB and 512 processes by default, and no host mounts. Variable and secret values go into an env file with mode 0600 in a private temporary folder, removed as soon as the container has started, so they are not on any command line and never enter the engine CLI's own environment. A sandbox variable named `DOCKER_HOST`, `PATH` and so on therefore reaches the container but cannot change how the server drives the engine. The one exception is a value of several lines, which an env file cannot hold: it goes through the CLI's environment as `-e NAME`, and is refused for names the engine reads. The engine binary is resolved to an absolute path once.
 
 ## Using it from the server
 
@@ -48,6 +49,7 @@ async for item in agent.arun(text, session_id=sid, run_id=rid, stream=True, stre
 - **Archive.** `await agent.aarchive_session(session_id)`, or `await shared_manager(prefix).archive(session_id)`. This removes the session's containers and both volumes.
 - **Server start.** `await shared_manager(prefix, engine=...).sweep()` removes turn containers that no live turn of this process owns, and per-turn networks left by the earlier version. A run row that the dead process left `running` or `paused` keeps its session busy: call `agent.acancel_run(run_id)` for it. That marks it cancelled, because no live handle exists. Reattaching to a turn after a restart is not possible (`can_reattach` is false), but the next turn resumes the session.
 - **Inside the server container.** The manager uses the engine CLI. `docker` reads `DOCKER_HOST`. `podman-remote` reads `CONTAINER_HOST`, which the manager sets from `DOCKER_HOST` when it is missing, and plain `podman` also gets `--remote`. Both `podman-remote` and `docker` worked inside `bobos-server:0.1.0` with the Podman socket mounted (see "Verified"). The engine HTTP API was not used: a turn needs a two-way stdin and stdout stream, which `run -i` gives directly.
+- **Redaction.** Pass `redact=` (a `str -> str` function) to `from_definition`. It is applied to every text before Agno gets it: content (chunks are released at whitespace, so a value split across two chunks is still caught), tool names, inputs and outputs, plan entries, approval requests, the whole `bobos` output and error messages (including the container's stderr). Session data and the run input are not passed through it. If `redact` raises, the turn fails instead of storing text that was not redacted.
 - **Environment network.** Pass the environment's `network` setting straight through: `{"mode": "open"}` and `{"mode": "restricted", "allow": [...]}` are accepted as they are (see "Network"). `shared_manager` now keeps one manager for each prefix and engine, and each agent passes its own network for each turn.
 - **Environment images.** The image must contain the runner. An environment with `packages` must therefore build on `bobos-sandbox-native:<version>`, not on `bobos-sandbox:<version>`, when this backend is used.
 
@@ -65,7 +67,7 @@ The first version gave every turn its own Podman network with `--opt isolate=str
 Isolation no longer depends on the engine's network options. Every turn container gets its own firewall in its own network namespace:
 
 1. All sandboxes join one plain bridge network, `<prefix>-net`. It is never torn down, so it never touches netavark's isolation rules.
-2. After the turn container starts, the manager runs `python -m bobos_sandbox.egress <policy>` in a helper container. The helper joins the turn container's network namespace (`--network container:<name>`) and runs as root with only `NET_ADMIN`, a read-only root and no volumes. It installs an nftables table `inet bobos` and reads it back, then exits.
+2. Before the turn container exists, the manager starts the turn's infra container on that network. It runs as nobody, read-only, with no capabilities, no volumes and no secrets, and only waits. Then the manager runs `python -I -m bobos_sandbox.egress <policy>` in a helper container. The helper joins the infra container's network namespace (`--network container:<name>-infra`) and runs as root with only `NET_ADMIN`, a read-only root and no volumes. It installs an nftables table `inet bobos`, reads it back, and exits. Only then does the turn container start, inside that namespace. No process that can read the session volumes or the secrets exists before the rules do. The runner starts as `python -I` from `/`, so no file on the volumes (a `.pth` file or `usercustomize.py` in `~/.local`, a module in the working folder) is imported. The infra container shares its process namespace with the turn container, reaps orphans as process 1, and exits when the turn's processes are gone.
 3. Before the runner starts Bob, it checks from inside the container that the rules are there. It sends one UDP datagram to each of several private addresses and to the default gateway (and in `restricted` mode also to a public address that is not allowed). A drop by the container's own netfilter rules makes `sendto()` fail with EPERM at once, and nothing else causes that error. If any address is not dropped, the turn fails with "The sandbox network isolation could not be verified", and Bob does not start.
 4. The turn container has no capabilities at all and runs as uid 1000. Bob therefore cannot change the rules (`nft flush ruleset` fails), and without `NET_RAW` it cannot send raw packets past them.
 
@@ -160,6 +162,11 @@ All by running the tests above, unless the row says otherwise.
 | Network isolation | `test_network_isolation`, with two real turn containers. From sandbox A's namespace, as uid 1000 with no capabilities: another sandbox (B), a container on a normal network (as the server and Postgres are) and a port published on the host's 127.0.0.1 are blocked, and `pypi.org` is reachable. `nft flush ruleset` fails in the sandbox. |
 | Isolation under load | `test_isolation_stress.py`, 40 rounds of 2 sandboxes, 4 in parallel; see the table below. |
 | `restricted` | `test_restricted_network`. With `allow: ["pypi.org"]`: `pypi.org` reachable, `example.com` and the host blocked. |
+| Planted code does not run before the firewall | `test_code_planted_on_the_volumes_does_not_run_before_the_firewall`. After turn 1, a `.pth` file and `usercustomize.py` in `~/.local/lib/python3.12/site-packages`, plus `bobos_sandbox/__init__.py`, `bobos_agent/__init__.py` and `sitecustomize.py` in `/workspace`, are written to the volumes. Each would record that it ran and try to reach the host. Turn 2 completes, nothing ran, and the host listener saw no request. By hand, the same files did run under the old start (`python -m` from `/workspace`). The unit test `test_start_turn_order_puts_the_firewall_first` checks the order (infra, firewall, turn container) and that the infra container has no volumes or secrets. |
+| A removed shared network | `test_turn_after_the_shared_network_was_removed`, and a unit test: the manager creates it again and retries once. |
+| Engine variables in a sandbox's env | `test_engine_variables_reach_the_container_but_not_the_cli`: `DOCKER_HOST`, `CONTAINER_HOST`, `PATH`, a value with spaces, `#` and `=`, and a value of two lines reach the container unchanged, and the turn starts normally. |
+| Redaction | `test_redact_reaches_everything_agno_gets` (unit): a secret in text split across two chunks, plan entries, tool input and output, the patch, `changed_files` and the container stderr of a failed turn; none reaches Agno's events or run. |
+| Oversized messages | `test_runner_send_survives_oversized_and_unencodable_messages` (unit): a 17 MB tool output is cut; a lone surrogate is replaced; a result with 90,000 changed files becomes a small error result, so the host always gets one. The runner caps `changed_files` at 2,000 entries (`changed_files_truncated`, `changed_files_total`), tool outputs at 64 KB, and large tool inputs. |
 | Fail closed | `test_no_firewall_fails_closed`. A manager whose firewall step does nothing: the turn fails with "network isolation could not be verified", no content is streamed, and the fake's state file was never written, so Bob never ran. The same check runs as a unit test with the local runner. |
 | Inside the server container, through the socket only | Run by hand: `bobos-server:0.1.0` with `/run/podman/podman.sock` mounted at `/var/run/docker.sock`, `--security-opt label=disable`, `DOCKER_HOST` set, and this package on `PYTHONPATH`. Two fake turns, then an archive, with `BOBOS_ENGINE=podman-remote` and again with `BOBOS_ENGINE=docker`. Each turn took 0.75 to 0.95 s. Again with the firewall: one `isolated` and one `restricted` turn with each CLI completed in 1.09 to 1.27 s. A completed turn means the runner's in-container firewall check passed. |
 | Real Bob, two turns | `test_real_bob_two_turns`. Turn 1 got a random code word and made `token.txt` with a shell command whose output Bob did not see. Turn 2, in a new container, returned both values. The agent's rule file was active. Before the firewall: cost 0.057 in total, 19.9 s. Behind the firewall (Bob reaches its API as a public host): passed in 16.6 s. One run behind the firewall failed earlier because Bob's turn 1 changed no file although it said it ran the command; the reason was not captured, and it is most likely Bob's own behaviour, not the network (turn 1 completed and returned text). |
@@ -172,23 +179,22 @@ All by running the tests above, unless the row says otherwise.
 | Design | Calm machine | With churn |
 |---|---|---|
 | Before: one `isolate=strict` network per turn | 0 of 40 leaked to the peer or server (the host was reachable in 40 of 40) | **39 of 40 leaked (97.5 %)**: peer 32, server 39, host 40 |
-| After: the in-namespace firewall | 0 of 80 (two runs) | **0 of 40** (58 churn networks); **0 of 80** with 8 in parallel (59 churn networks) |
+| After: the in-namespace firewall | 0 of 80 (two runs) | **0 of 40** (58 churn networks); **0 of 80** with 8 in parallel (59 churn networks); with the infra container (current design) **0 of 40** (121 churn networks) |
 
 ### Timings
 
-`test_timing.py`: 5 cold turns of one session with fake Bob, through `NativeBobAgent` and Postgres. Each turn creates and removes its container and runs the firewall helper.
+`test_timing.py`: 5 cold turns of one session with fake Bob, through `NativeBobAgent` and Postgres. Each turn starts the infra container, the firewall helper and the turn container, and removes them afterwards.
 
 | Step | Time |
 |---|---|
-| Start: volumes (cached), `run` until the runner is `ready` | 0.57 to 1.07 s |
-| Firewall: the egress helper container | 0.42 to 0.45 s |
-| Inside the runner: firewall check, request to result, fake Bob, git commit and report | 0.02 to 0.04 s |
-| Finish: runner exit, `--rm` | 0.34 to 0.45 s |
-| **Sandbox overhead of a cold turn** (total minus fake Bob) | **1.43 to 2.06 s, median 1.49 s** |
-| Before the firewall (a network per turn, no helper) | 1.23 to 1.82 s, median 1.35 s |
-| Inside the server container (socket, no Mac-to-VM hop) | about 0.75 s for a whole turn before the firewall, 1.1 to 1.3 s with it (first turns of new sessions, run by hand) |
+| Start: volumes (cached), infra container, firewall helper, turn container until the runner is `ready` | 1.36 to 1.92 s |
+| Inside the runner: firewall check, request to result, fake Bob, git commit and report | 0.02 to 0.03 s |
+| Finish: runner exit, `--rm`, infra container removed | 0.60 to 0.73 s |
+| **Sandbox overhead of a cold turn** (total minus fake Bob) | **2.04 to 2.67 s, median 2.29 s** |
+| Earlier versions: firewall set after the turn container started; no firewall (a network per turn) | median 1.49 s; median 1.35 s |
+| Inside the server container (socket, no Mac-to-VM hop), firewall set after start | 1.1 to 1.3 s for a whole turn (run by hand; not measured again with the infra container) |
 
-The proof measured about 4.5 to 5 s of sandbox overhead for each cold turn with Agno's sandbox: create 1.1 s, ready 0.8 s, restore 1.25 s, capture 1.35 s, destroy 0.9 s. The firewall helper adds about 0.45 s. Not creating and removing a network for each turn saves about 0.3 s. The first turn of a session is slower, because it creates the volumes (and, the first time, the shared network).
+The proof measured about 4.5 to 5 s of sandbox overhead for each cold turn with Agno's sandbox: create 1.1 s, ready 0.8 s, restore 1.25 s, capture 1.35 s, destroy 0.9 s. Closing the start-up window (finding 1 of the review) costs one more container per turn, about 0.8 s. The first turn of a session is slower, because it creates the volumes (and, the first time, the shared network).
 
 ## Does not work, or not verified
 
@@ -205,7 +211,7 @@ The proof measured about 4.5 to 5 s of sandbox overhead for each cold turn with 
 | Patches to Agno | 3 patch files in private modules (runtime, Podman, stored agent) | None |
 | Agno code used | `agno.sandbox` coordinator, leases, checkpoints, `DockerSandbox` | `BaseExternalAgent`, the HITL bridge, cancel |
 | Where the session lives between turns | A checkpoint archive (workspace and Bob's state) in a checkpoint store | Two named volumes |
-| Cold turn overhead | about 4.5 to 5 s | about 1.35 s (0.75 s inside the server container) |
+| Cold turn overhead | about 4.5 to 5 s | about 2.3 s, firewall included |
 | A cancelled or failed turn | Rolled back to the last checkpoint | Its work is committed and kept |
 | Server dies during a turn | Lease and coordinator recovery | The container ends within 1 s (end of stdin) or 30 s (heartbeat), and the next turn resumes from the volumes |
 | Network isolation on Podman | Agno's `isolated` mode fails on Podman; a shared `isolate=true` network does not separate sandboxes from each other, and netavark drops isolation when any isolated network is torn down | A firewall in each sandbox's own namespace, checked before Bob starts: sandboxes, the server network and the host are blocked; 0 leaks in the stress test |
@@ -217,4 +223,4 @@ The proof measured about 4.5 to 5 s of sandbox overhead for each cold turn with 
 
 What this backend lacks: checkpoints in object storage, moving a session to another host, leases for several servers, history of Bob's state, and reattach after restart.
 
-What it gains: no patches to Agno's private code, so an Agno upgrade only has to keep its public external-agent interface. Turns are about three times faster. Sandboxes are isolated from each other, the server and the host, and a sandbox whose isolation cannot be confirmed does not run Bob. A cancelled turn keeps its work. And the code that Bob OS must maintain is small: about 1,500 lines in five modules, with the turn logic itself in `bobos_agent.turn`.
+What it gains: no patches to Agno's private code, so an Agno upgrade only has to keep its public external-agent interface. Turns are about twice as fast. Sandboxes are isolated from each other, the server and the host, and a sandbox whose isolation cannot be confirmed does not run Bob. A cancelled turn keeps its work. And the code that Bob OS must maintain is small: about 1,700 lines in five modules, with the turn logic itself in `bobos_agent.turn`.

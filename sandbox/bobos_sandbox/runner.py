@@ -72,6 +72,72 @@ def merge_session_data(host: Dict[str, Any], volume: Dict[str, Any]) -> Dict[str
     return data
 
 
+# Limits for what one message carries. The event log keeps 16 KB of a tool result anyway.
+TOOL_TEXT_LIMIT = 64 * 1024
+TOOL_INPUT_LIMIT = 64 * 1024
+CHANGED_FILES_LIMIT = 2000
+
+
+def shrink(value: Any, limit: int) -> Any:
+    """A copy with every string longer than `limit` cut, marked with how much was cut."""
+    if isinstance(value, str):
+        if len(value) > limit:
+            return value[:limit] + f"... [{len(value) - limit} characters cut]"
+        return value
+    if isinstance(value, dict):
+        return {k: shrink(v, limit) for k, v in value.items()}
+    if isinstance(value, list):
+        return [shrink(v, limit) for v in value]
+    return value
+
+
+def cap_event(event: Dict[str, Any]) -> Dict[str, Any]:
+    if event.get("type") == protocol.TOOL_RESULT:
+        output = event.get("output")
+        if not isinstance(output, str):
+            output = json.dumps(output, default=str)
+        return {**event, "output": shrink(output, TOOL_TEXT_LIMIT)}
+    if event.get("type") == protocol.TOOL_CALL:
+        try:
+            size = len(json.dumps(event.get("input"), default=str))
+        except (TypeError, ValueError):
+            size = TOOL_INPUT_LIMIT + 1
+        if size > TOOL_INPUT_LIMIT:
+            return {**event, "input": shrink(event.get("input"), 4096)}
+    return event
+
+
+def cap_output(output: Dict[str, Any]) -> None:
+    """Bound the per-run output: `changed_files` at CHANGED_FILES_LIMIT entries (the patch is already bounded)."""
+    workspace = output.get("workspace")
+    if isinstance(workspace, dict) and isinstance(workspace.get("changed_files"), list):
+        files = workspace["changed_files"]
+        if len(files) > CHANGED_FILES_LIMIT:
+            workspace["changed_files"] = files[:CHANGED_FILES_LIMIT]
+            workspace["changed_files_truncated"] = True
+            workspace["changed_files_total"] = len(files)
+
+
+def fallback_result(message: Dict[str, Any], reason: str) -> Dict[str, Any]:
+    """The smallest useful result when the real one cannot be sent: status error, workspace ids only."""
+    output = message.get("output") if isinstance(message.get("output"), dict) else {}
+    workspace = output.get("workspace") if isinstance(output.get("workspace"), dict) else {}
+    small = {
+        "stop_reason": output.get("stop_reason"),
+        "usage": output.get("usage") if isinstance(output.get("usage"), dict) else {},
+        "workspace": {k: workspace.get(k) for k in ("branch", "base_commit", "head_commit") if k in workspace},
+    }
+    data = message.get("session_data") if isinstance(message.get("session_data"), dict) else {}
+    try:
+        protocol.encode(protocol.result(status="error", output=small, data=data))
+    except (protocol.ProtocolError, ValueError, TypeError):
+        data = {}
+    return protocol.result(
+        status="error", output=small, data=data,
+        error=f"The turn's result could not be sent in full ({reason[:300]}); the work is committed on the session branch",
+    )
+
+
 class Runner:
     def __init__(self, out: Any) -> None:
         self.out = out
@@ -86,10 +152,22 @@ class Runner:
     # ------------------------------------------------------------- output
 
     def send(self, message: Dict[str, Any]) -> None:
+        """Write one message. A message that is too large is shortened; one that still cannot be
+        encoded is dropped, except a result, which becomes a small error result."""
         if self.host_gone:
             return
         try:
-            self.out.write(protocol.encode(message))
+            line = protocol.encode(message)
+        except (protocol.ProtocolError, ValueError, TypeError):
+            try:
+                line = protocol.encode(shrink(message, 16 * 1024))
+            except (protocol.ProtocolError, ValueError, TypeError) as error:
+                print(f"bobos runner: dropped a {message.get('type')} message: {error}", file=sys.stderr)
+                if message.get("type") != protocol.RESULT:
+                    return
+                line = protocol.encode(fallback_result(message, str(error)))
+        try:
+            self.out.write(line)
             self.out.flush()
         except (BrokenPipeError, OSError):
             self.host_gone = True
@@ -181,7 +259,7 @@ class Runner:
                 # The workspace record is set before the first event, Bob's session id with its first message.
                 changed()
                 if event.get("type") in protocol.TURN_EVENTS:
-                    self.send(event)
+                    self.send(cap_event(event))
         finally:
             changed()
 
@@ -248,6 +326,7 @@ class Runner:
             output["stop_reason"] = self.stop_reason_override or "cancelled"
         if self.warnings:
             output["warnings"] = [*output.get("warnings", []), *self.warnings]
+        cap_output(output)
         try:
             save_volume_state(data)
         except OSError as failure:

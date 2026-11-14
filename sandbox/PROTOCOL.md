@@ -8,9 +8,10 @@ The runner's stdout carries protocol lines only. The runner moves its own stdout
 
 ```
 host                                   runner (container)
-  | start the container (run -i --rm)      |
+  | infra container, then its firewall     |
+  | start the turn container inside the    |
+  | infra namespace (run -i --rm)          |
   |  <------------------------------------ | ready
-  | set its firewall (egress helper)       |
   | turn ------------------------------->  | checks the firewall, then starts the turn
   | ping (every 5 s) ------------------->  |
   |  <------------------------------------ | session_data, text, plan, tool_call, tool_result, usage ...
@@ -75,4 +76,5 @@ The runner also writes the record to the home volume, in `$HOME/.bobos/native-se
 - A firewall that the `egress` check cannot confirm gives `result` with status `error` ("The sandbox network isolation could not be verified: ..."), and exit code 2. Bob does not start.
 - A failed turn (Bob, git, the fake's `FAIL`) gives `result` with status `error`. The output still holds the workspace report.
 - A bad control line after the turn request is written to stderr and ignored.
+- Limits: one line is at most 16 MB. The runner cuts a tool output to 64 KB and shortens large tool inputs. It caps `changed_files` at 2,000 entries and then adds `changed_files_truncated: true` and `changed_files_total`. If a message still cannot be encoded, an event is dropped (and written to stderr). A result is replaced by a small `result` with status `error` that keeps `stop_reason`, `usage` and the branch and commits, so the host always gets a result. A lone surrogate in a string is sent as `?`.
 - If the runner ends without `result`, the host fails the run with the last lines of the container's stderr.

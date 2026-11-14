@@ -38,7 +38,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Dict, Optional, Tuple
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
 
 from agno.agents.base import ExternalRunMetricsEvent
 from agno.metrics import RunMetrics
@@ -91,6 +91,10 @@ class NativeBobAgent(BobAgent):
         heartbeat_interval: Seconds between pings to the runner.
         heartbeat_timeout: The runner stops the turn when the host is silent this long.
         max_turn_seconds: The runner stops a turn after this long, approvals included.
+        redact: `str -> str`, applied to every text before Agno gets it: content (chunks are
+            released at whitespace, so a value split across two chunks is still caught), tool
+            names, inputs and outputs, plan entries, approval requests, the `bobos` output and
+            error messages. Session data and the run input are not passed through it.
     """
 
     image: str = field(default_factory=lambda: os.environ.get("BOBOS_SANDBOX_IMAGE") or DEFAULT_IMAGE)
@@ -102,6 +106,7 @@ class NativeBobAgent(BobAgent):
     heartbeat_interval: float = 5.0
     heartbeat_timeout: float = 30.0
     max_turn_seconds: float = 7200.0
+    redact: Optional[Callable[[str], str]] = field(default=None, repr=False)
 
     _sandbox_runtime: ClassVar[Optional[str]] = None
     # The settings include secret values (env) and a live manager.
@@ -135,6 +140,18 @@ class NativeBobAgent(BobAgent):
     async def _heartbeat(self, handle: TurnProcess) -> None:
         while await handle.send(protocol.ping()):
             await asyncio.sleep(self.heartbeat_interval)
+
+    def _clean(self, value: Any) -> Any:
+        """`redact` applied to every string in the value (dicts and lists included)."""
+        if self.redact is None:
+            return value
+        if isinstance(value, str):
+            return self.redact(value)
+        if isinstance(value, dict):
+            return {k: self._clean(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self._clean(v) for v in value]
+        return value
 
     @staticmethod
     def _merge(data: Dict[str, Any], update: Any) -> None:
@@ -187,12 +204,30 @@ class NativeBobAgent(BobAgent):
         native["turns"] = turn
         approve = self._approver() if self.approval == "ask" else None
 
-        # Starts the container and sets its firewall; raises before Bob can start if that fails.
-        handle = await self.manager.start_turn(session_id, turn, self.image, self.env, network=self.network)
+        # Starts the container behind its firewall; raises before Bob can start if that fails.
+        try:
+            handle = await self.manager.start_turn(
+                session_id, turn, self.image, self.env, network=self.network,
+                max_seconds=self.max_turn_seconds + STOP_GRACE_SECONDS + 60,
+            )
+        except Exception as error:
+            raise SandboxTurnError(self._clean(f"The sandbox could not start: {error}")) from None
         self._set_run_handle(run_id, handle)
         heartbeat: Optional[asyncio.Task] = None
         result: Optional[Dict[str, Any]] = None
         tools: Dict[str, ToolExecution] = {}
+        # Text not yet released: with redaction, chunks are released up to the last whitespace.
+        pending: List[str] = [""]
+
+        def release(final: bool = False) -> Optional[str]:
+            text = pending[0]
+            if self.redact is None or final or len(text) > 65536:
+                cut = len(text)
+            else:
+                cut = max(text.rfind(c) for c in " \n\t\r") + 1
+            pending[0] = text[cut:]
+            return self.redact(text[:cut]) if self.redact and cut else (text[:cut] or None)
+
         try:
             ready = handle.ready or {}
             if ready.get("protocol") != protocol.PROTOCOL_VERSION:
@@ -212,8 +247,17 @@ class NativeBobAgent(BobAgent):
                     raise SandboxTurnError(f"The sandbox ended without a result: {self._tail(handle)}")
                 kind = message["type"]
                 if kind == protocol.TEXT:
-                    yield RunContentEvent(content=message["text"], **identity)
-                elif kind == protocol.PLAN:
+                    pending[0] += message["text"]
+                    chunk = release()
+                    if chunk:
+                        yield RunContentEvent(content=chunk, **identity)
+                    continue
+                if kind in (protocol.PLAN, protocol.TOOL_CALL, protocol.TOOL_RESULT, protocol.APPROVAL_REQUEST, protocol.RESULT):
+                    chunk = release(final=True)
+                    if chunk:
+                        yield RunContentEvent(content=chunk, **identity)
+                    message = {**message, **{k: self._clean(message[k]) for k in ("entries", "tool", "input", "output") if k in message}}
+                if kind == protocol.PLAN:
                     entries = message["entries"]
                     yield BobPlanEvent(entries=entries, metadata={"name": "bob_plan", "entries": entries}, **identity)
                 elif kind == protocol.TOOL_CALL:
@@ -249,14 +293,13 @@ class NativeBobAgent(BobAgent):
             if result is not None:
                 self._merge(data, result.get("session_data"))
                 if isinstance(result.get("output"), dict):
-                    run_state[METADATA_KEY] = result["output"]
+                    run_state[METADATA_KEY] = self._clean(result["output"])
             await handle.finish()
             self.manager.forget(handle)
         if result is None:
             raise SandboxTurnError("The sandbox gave no result")
         if result.get("status") == "error":
-            raise SandboxTurnError(result.get("error") or "The turn failed in the sandbox")
+            raise SandboxTurnError(self._clean(result.get("error") or "The turn failed in the sandbox"))
 
-    @staticmethod
-    def _tail(handle: TurnProcess) -> str:
-        return " | ".join(handle.stderr_tail[-8:]) or "no output"
+    def _tail(self, handle: TurnProcess) -> str:
+        return self._clean(" | ".join(handle.stderr_tail[-8:]) or "no output")

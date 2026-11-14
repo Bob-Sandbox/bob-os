@@ -29,7 +29,7 @@ PROOF_OVERHEAD_SECONDS = 4.5
 
 
 class TimedManager(SandboxManager):
-    """Records the start (volumes, container until `ready`), the firewall step and the finish of each turn."""
+    """Records the start (volumes, infra container, firewall, turn container until `ready`) and the finish of each turn."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -39,8 +39,8 @@ class TimedManager(SandboxManager):
         record: Dict[str, float] = {"t0": time.monotonic()}
         self.timings.append(record)
         handle = await super().start_turn(session_id, turn, image, env, **kwargs)
-        # `ready_at`: the runner said ready; now: the firewall is set too.
-        record["ready"], record["firewalled"] = handle.ready_at, time.monotonic()
+        # start_turn returns after the infra container, the firewall and the runner's `ready`.
+        record["ready"] = record["firewalled"] = time.monotonic()
         original_receive, original_finish = handle.receive, handle.finish
 
         async def receive() -> Any:
@@ -72,7 +72,6 @@ async def test_cold_turn_overhead(db: Any, image: str, prefix: str) -> None:
         t = manager.timings[-1]
         rows.append({
             "start": t["ready"] - t["t0"],
-            "firewall": t["firewalled"] - t["ready"],
             "turn": t["result"] - t["firewalled"],
             "finish": t["finish"],
             "total": total,
@@ -80,9 +79,9 @@ async def test_cold_turn_overhead(db: Any, image: str, prefix: str) -> None:
             "overhead": total - bob_ms / 1000,
         })
     assert not names("container", prefix)
-    print("\nturn  start(s)  firewall(s)  in-runner(s)  finish(s)  total(s)  fake-bob(s)  overhead(s)")
+    print("\nturn  start+firewall(s)  in-runner(s)  finish(s)  total(s)  fake-bob(s)  overhead(s)")
     for i, r in enumerate(rows, 1):
-        print(f"{i:>4}  {r['start']:8.2f}  {r['firewall']:11.2f}  {r['turn']:12.2f}  {r['finish']:9.2f}  {r['total']:8.2f}  "
+        print(f"{i:>4}  {r['start']:17.2f}  {r['turn']:12.2f}  {r['finish']:9.2f}  {r['total']:8.2f}  "
               f"{r['bob']:11.2f}  {r['overhead']:11.2f}")
     overhead = [r["overhead"] for r in rows]
     print(f"overhead median {statistics.median(overhead):.2f} s, max {max(overhead):.2f} s "
