@@ -352,6 +352,19 @@ describe("takeover of a stack from the old `bobos up`", () => {
     expect(config.servers).toEqual([{ name: `local-${STACK}`, url: `http://127.0.0.1:${port}`, token: "bobos_oldtoken" }]);
   });
 
+  it("a refused pull leaves the old containers running", async () => {
+    const { cli, home, calls, port } = setup({ FAKE_LEGACY: "1", FAKE_PULL_DENIED: "1" });
+    writeOldConfig(home, Number(port));
+    for (const args of [["upgrade"], ["up", "--pull"]]) {
+      const r = await cli(["local", ...args, "--stack", STACK]);
+      expect(r.code).toBe(1);
+      expect(r.stderr).toMatch(/podman login ghcr.io/);
+    }
+    const c = calls();
+    expect(c.some((x) => x.endsWith(" pull"))).toBe(true);
+    expect(c.some((x) => /^(stop|rm|network rm)\b/.test(x))).toBe(false);
+  });
+
   it("refuses when the old data is there but its secrets are not", async () => {
     const { cli, calls } = setup({ FAKE_LEGACY: "1" });
     const r = await cli(["local", "up", "--stack", STACK]);
