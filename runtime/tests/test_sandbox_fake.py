@@ -120,3 +120,39 @@ async def test_approval_pause_and_continue(image: str, db: Any, network: str, sa
     assert continued.status.value == "COMPLETED"
     paths = [f["path"] for f in run_result(run)["workspace"]["changed_files"]]
     assert paths == ["approved-1.txt", "fake-1.txt"]
+
+
+async def test_cancel_a_slow_turn(image: str, db: Any, network: str, sandbox_prefix: str, tmp_path: Path) -> None:
+    import asyncio
+
+    sandbox = sandbox_for(image, sandbox_prefix, network, tmp_path)
+    agent = make_agent(db, sandbox)
+    session_id = "sesn_" + uuid.uuid4().hex
+    first, _ = await turn(agent, "one", session_id)
+    assert first.status.value == "COMPLETED"
+    run_id = str(uuid.uuid4())
+    chunks = asyncio.Event()
+
+    async def consume() -> Any:
+        async for item in agent.arun("SLOW please", session_id=session_id, run_id=run_id, stream=True,
+                                     stream_events=True, yield_run_output=True):
+            if type(item).__name__ == "RunOutput":
+                return item
+            if item.event == "RunContent" and "[slow 2/" in (item.content or ""):
+                chunks.set()
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(chunks.wait(), 120)
+    assert await agent.acancel_run(run_id)
+    from agno.exceptions import RunCancelledException
+
+    # A direct (non-AgentOS) stream ends with RunCancelledException; the stored run says CANCELLED.
+    with pytest.raises(RunCancelledException):
+        await asyncio.wait_for(task, 120)
+    stored = await agent.aget_run_output(run_id, session_id)
+    assert stored is not None and stored.status.value == "CANCELLED"
+    assert not ours("container", sandbox_prefix)
+    # The session continues from the last completed turn: the cancelled turn is rolled back.
+    third, _ = await turn(agent, "three", session_id)
+    assert third.status.value == "COMPLETED", third.content
+    assert [f["path"] for f in run_result(third)["workspace"]["changed_files"]] == ["fake-1.txt", "fake-2.txt"]

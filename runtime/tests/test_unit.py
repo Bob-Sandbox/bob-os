@@ -1,0 +1,333 @@
+"""Unit tests: no container. Turns run on the host with fake Bob and HOME in a temporary folder."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import threading
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from bobos_agent import BobAgent, run_result
+from bobos_agent.materialize import DefinitionError, build_modes, command_hook, expand, materialize, mcp_options
+from bobos_agent.turn import Definition
+from bobos_agent.workspace import Workspace, WorkspaceError, branch_name, validate_repository
+
+PATCHES = Path(__file__).resolve().parents[1] / "agno-patches"
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "home"
+    path.mkdir()
+    monkeypatch.setenv("HOME", str(path))
+    monkeypatch.setenv("BOBOS_FAKE_BOB", "1")
+    return path
+
+
+def definition(**values: Any) -> Definition:
+    return Definition.from_dict({"name": "pr-reviewer", "instructions": "You review.", **values})
+
+
+def workspace(tmp_path: Path) -> Workspace:
+    ws = Workspace(tmp_path / "ws", "sesn_1a2b3c4d5e", {})
+    ws.prepare(None)
+    return ws
+
+
+# ------------------------------------------------------------------ materialize
+
+
+def test_materialize_places_every_part(tmp_path: Path, home: Path) -> None:
+    files = {
+        "skills/review-checklist/SKILL.md": "---\nname: review-checklist\ndescription: d\n---\nCheck.",
+        "skills/review-checklist/template.md": "T",
+        "agents/test-runner.md": "---\nname: test-runner\ndescription: d\n---\nRun tests.",
+        "rules/style.md": "Be brief.",
+        "hooks/check.sh": "#!/bin/sh\nexit 0\n",
+        "modes.yaml": "customModes:\n  - slug: tester\n    name: Tester\n    roleDefinition: You test.\n    groups: [read]\n",
+    }
+    ws = workspace(tmp_path)
+    layout = materialize(
+        definition(files=files, skills=["review-checklist"], subagents=["test-runner"], groups=["read", "execute"],
+                   hooks={"PreToolUse": [{"matcher": "execute_command", "command": "./hooks/check.sh --x"}]}),
+        home=home, workspace=ws,
+    )
+    assert layout.mode == "pr-reviewer"
+    modes = yaml.safe_load((home / ".bob/settings/custom_modes.yaml").read_text())["customModes"]
+    assert [m["slug"] for m in modes] == ["pr-reviewer", "tester"]
+    assert modes[0]["roleDefinition"] == "You review." and modes[0]["groups"] == ["read", "execute"]
+    assert (home / ".bob/skills/review-checklist/SKILL.md").exists()
+    assert (home / ".bob/skills/review-checklist/template.md").read_text() == "T"
+    assert (home / ".bob/rules/style.md").read_text() == "Be brief."
+    assert (ws.path / ".bob/agents/test-runner.md").exists()
+    assert os.access(home / ".bobos/agent/hooks/check.sh", os.X_OK)
+    assert layout.hooks == {"PreToolUse": [("execute_command", f"{home}/.bobos/agent/hooks/check.sh --x")]}
+    # Nothing the runtime wrote shows up as a change in the repository.
+    assert ws.commit("x") is None
+    exclude = (ws.path / ".git/info/exclude").read_text()
+    assert "/.bob/agents/test-runner.md" in exclude and "/.bob/settings.json" in exclude
+
+
+def test_materialize_replaces_its_own_files_and_keeps_others(tmp_path: Path, home: Path) -> None:
+    ws = workspace(tmp_path)
+    materialize(definition(files={"rules/a.md": "A"}), home=home, workspace=ws)
+    materialize(definition(files={"rules/b.md": "B"}), home=home, workspace=ws)
+    assert not (home / ".bob/rules/a.md").exists() and (home / ".bob/rules/b.md").exists()
+    (home / ".bob/rules/mine.md").write_text("user")
+    with pytest.raises(DefinitionError, match="not written by Bob OS"):
+        materialize(definition(files={"rules/mine.md": "x"}), home=home, workspace=ws)
+    assert (home / ".bob/rules/mine.md").read_text() == "user"
+
+
+@pytest.mark.parametrize("path", ["../x.md", "/etc/passwd", "rules/../../x", "a\\b"])
+def test_materialize_refuses_paths_outside_the_agent_folder(tmp_path: Path, home: Path, path: str) -> None:
+    with pytest.raises(DefinitionError):
+        materialize(definition(files={path: "x"}), home=home, workspace=workspace(tmp_path))
+
+
+def test_missing_skill_or_subagent_file_is_an_error(tmp_path: Path, home: Path) -> None:
+    with pytest.raises(DefinitionError, match="SKILL.md"):
+        materialize(definition(skills=["nope"]), home=home, workspace=workspace(tmp_path))
+    with pytest.raises(DefinitionError, match="agents/nope.md"):
+        materialize(definition(subagents=["nope"]), home=home, workspace=workspace(tmp_path))
+
+
+# ------------------------------------------------------------------------ modes
+
+
+def test_modes() -> None:
+    modes, own = build_modes(name="Agent", description="d", instructions="Hi", groups=None, modes_yaml=None)
+    assert own == "agent-agent", "a built-in slug is never reused"
+    assert modes[0]["groups"][0] == "read" and len(modes[0]["groups"]) == 8
+    modes, own = build_modes(name="x", description=None, instructions="", groups=None, modes_yaml=None)
+    assert modes == [] and own is None
+    with pytest.raises(DefinitionError, match="customModes"):
+        build_modes(name="x", description=None, instructions="", groups=None, modes_yaml="a: 1")
+
+
+def test_mode_override(tmp_path: Path, home: Path) -> None:
+    ws = workspace(tmp_path)
+    assert materialize(definition(instructions="", mode="plan"), home=home, workspace=ws).mode == "plan"
+    files = {"modes.yaml": "customModes:\n  - {slug: tester, name: T, roleDefinition: R, groups: [read]}\n"}
+    assert materialize(definition(mode="tester", files=files), home=home, workspace=ws).mode == "tester"
+    with pytest.raises(DefinitionError, match="neither a built-in"):
+        materialize(definition(mode="nope"), home=home, workspace=ws)
+
+
+# ------------------------------------------------------------------ MCP and env
+
+
+def test_expand_and_mcp_options() -> None:
+    env = {"GITHUB_TOKEN": "t0k", "HOST": "h"}
+    assert expand({"a": ["${HOST}/x", 1], "b": "Bearer ${GITHUB_TOKEN}"}, env) == {"a": ["h/x", 1], "b": "Bearer t0k"}
+    with pytest.raises(DefinitionError, match=r"\$\{MISSING\}"):
+        expand("${MISSING}", env)
+    options = mcp_options(
+        {
+            "github": {"url": "https://${HOST}/mcp", "headers": {"Authorization": "Bearer ${GITHUB_TOKEN}"}},
+            "local": {"command": "npx", "args": ["srv"], "env": {"K": "${HOST}"}},
+            "off": {"url": "https://x", "disabled": True},
+        },
+        env,
+    )
+    assert options == {
+        "github": {"type": "http", "url": "https://h/mcp", "headers": {"Authorization": "Bearer t0k"}},
+        "local": {"command": "npx", "args": ["srv"], "env": {"K": "h"}},
+    }
+    with pytest.raises(DefinitionError, match="only HTTP and stdio"):
+        mcp_options({"s": {"type": "sse", "url": "https://x"}}, env)
+
+
+async def test_command_hook(tmp_path: Path) -> None:
+    block = command_hook("cat > payload.json; echo nope >&2; exit 2", tmp_path)
+    assert await block({"tool_name": "execute_command"}) == {"decision": "block", "reason": "nope"}
+    assert json.loads((tmp_path / "payload.json").read_text()) == {"tool_name": "execute_command"}
+    reply = command_hook("""echo '{"decision": "approve"}'""", tmp_path)
+    assert await reply({}) == {"decision": "approve"}
+    assert await command_hook("true", tmp_path)({}) is None
+
+
+# -------------------------------------------------------------------- workspace
+
+
+def test_branch_name_and_repository_validation() -> None:
+    assert branch_name("sesn_1A2B3C4D5E6F") == "bobos/1a2b3c4d"
+    assert branch_name("0f8e7d6c-1111-2222") == "bobos/0f8e7d6c"
+    assert validate_repository({"url": "https://github.com/a/b"}) == {"url": "https://github.com/a/b", "ref": None}
+    for bad in ({"url": "https://user:pw@github.com/a/b"}, {"url": "file:///etc"}, {"url": "ssh://x/y"}, {}):
+        with pytest.raises(WorkspaceError):
+            validate_repository(bad)
+
+
+def test_clone_over_http_keeps_the_token_off_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "source"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(source)], check=True)
+    (source / "README.md").write_text("hi\n")
+    git = ["git", "-C", str(source), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+    served = tmp_path / "served"
+    subprocess.run(["git", "clone", "-q", "--bare", str(source), str(served / "repo.git")], check=True)
+    subprocess.run(["git", "-C", str(served / "repo.git"), "update-server-info"], check=True)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(served)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("GIT_TOKEN", "secret-token-value")
+    try:
+        ws = Workspace(tmp_path / "ws", "sesn_abcdef12", {})
+        ws.prepare({"url": f"http://127.0.0.1:{server.server_port}/repo.git", "ref": "main"})
+    finally:
+        server.shutdown()
+    repo = tmp_path / "ws" / "repository"
+    assert (repo / "README.md").read_text() == "hi\n"
+    assert ws.state["branch"] == "bobos/abcdef12" and ws.path == repo
+    for path in repo.joinpath(".git").rglob("*"):
+        if path.is_file():
+            assert b"secret-token-value" not in path.read_bytes(), path
+    (repo / "new.txt").write_text("x\n")
+    ws.commit("change")
+    report = ws.report()
+    assert report["changed_files"] == [{"path": "new.txt", "status": "A"}]
+    assert report["patch_truncated"] is False
+
+
+def test_patch_is_bounded(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    (ws.path / "big.txt").write_text("x" * 300_000 + "\n")
+    ws.commit("big")
+    report = ws.report()
+    assert report["patch_truncated"] is True and len(report["patch"].encode()) <= 256 * 1024
+
+
+# -------------------------------------------------------------- config storage
+
+
+def test_config_round_trip() -> None:
+    from agno.agents.base import BaseExternalAgent
+
+    values = {
+        "instructions": "You review.", "groups": ["read"], "skills": ["s"], "subagents": ["a"],
+        "mcp_servers": {"g": {"url": "https://x", "headers": {"A": "${T}"}}},
+        "hooks": {"PreToolUse": [{"matcher": "x", "command": "./h.sh"}]}, "approval": "auto",
+        "max_turns": 5, "max_cost": 2.5, "secrets": ["T"], "files": {"skills/s/SKILL.md": "x"},
+    }
+    agent = BobAgent.from_definition({"name": "rev", "description": "d", **values}, id="rev")
+    config = agent.to_dict()
+    assert config["sdk"] == "bob-agent-sdk" and config["instructions"] == "You review."
+    json.dumps(config)
+    rebuilt = BaseExternalAgent.from_dict(config, strict=True)  # the sdk key picks BobAgent (patch 03)
+    assert isinstance(rebuilt, BobAgent)
+    assert rebuilt.definition() == agent.definition()
+    with pytest.raises(ValueError, match="Unknown agent definition keys: model"):
+        BobAgent.from_definition({"model": "x"})
+
+
+def test_run_result_reads_both_places() -> None:
+    output = {"stop_reason": "end_turn", "usage": {}, "workspace": {}}
+    assert run_result({"metadata": {"bobos": {"repository": {}}, "sandbox": {"native_metadata": {"bobos": output}}}}) == output
+    assert run_result({"metadata": {"bobos": output}}) == output
+    assert run_result({"metadata": {"bobos": {"repository": {}}}}) is None
+
+
+# --------------------------------------------------------------- host turns
+
+
+async def collect(agent: BobAgent, text: str, session_id: str, **kwargs: Any) -> tuple[Any, list[Any]]:
+    run, events = None, []
+    async for item in agent.arun(text, session_id=session_id, stream=True, stream_events=True,
+                                 yield_run_output=True, **kwargs):
+        if type(item).__name__ == "RunOutput":
+            run = item
+        else:
+            events.append(item)
+    return run, events
+
+
+async def test_host_turns_resume_and_fail_closed(tmp_path: Path, home: Path) -> None:
+    from agno.db.sqlite import SqliteDb
+
+    agent = BobAgent(name="t", instructions="T", approval="auto", db=SqliteDb(db_file=str(tmp_path / "db.sqlite")),
+                     cwd=str(tmp_path / "ws"), require_native_resume=True)
+    first, _ = await collect(agent, "one", "sesn_00000001")
+    assert first.status.value == "COMPLETED" and "turn 1" in first.content
+    second, _ = await collect(agent, "two", "sesn_00000001")
+    assert "turn 2" in second.content
+    # Bob's own state is lost: the next turn must fail, not start a new conversation.
+    (home / ".bobos/fake-bob.json").unlink()
+    third, _ = await collect(agent, "three", "sesn_00000001")
+    assert third.status.value == "ERROR" and "no session" in third.content
+    # The session id itself is lost: Agno's native-resume check refuses the turn.
+    session = await agent.aget_session("sesn_00000001")
+    session.session_data.pop("bob_session_id")
+    await agent.aupsert_session(session)
+    fourth, _ = await collect(agent, "four", "sesn_00000001")
+    assert fourth.status.value == "ERROR" and "Native conversation identity is missing" in fourth.content
+
+
+async def test_host_approval_denied(tmp_path: Path, home: Path) -> None:
+    from agno.db.sqlite import SqliteDb
+
+    agent = BobAgent(name="t", instructions="T", approval="ask", db=SqliteDb(db_file=str(tmp_path / "db.sqlite")),
+                     cwd=str(tmp_path / "ws"))
+    paused: asyncio.Queue[Any] = asyncio.Queue()
+
+    async def consume() -> Any:
+        async for item in agent.arun("APPROVAL", session_id="sesn_00000002", stream=True, stream_events=True,
+                                     yield_run_output=True):
+            if type(item).__name__ == "RunOutput":
+                return item
+            if item.event == "RunPaused":
+                await paused.put(item)
+
+    task = asyncio.create_task(consume())
+    event = await asyncio.wait_for(paused.get(), 30)
+    tool = event.tools[0]
+    tool.confirmed = False
+    await asyncio.wait_for(agent.acontinue_run(run_id=event.run_id, session_id="sesn_00000002", updated_tools=[tool]), 30)
+    run = await asyncio.wait_for(task, 30)
+    assert run.status.value == "COMPLETED" and "denied" in run.content
+    assert [f["path"] for f in run_result(run)["workspace"]["changed_files"]] == ["fake-1.txt"]
+
+
+async def test_failed_turn_still_reports_and_records(tmp_path: Path, home: Path) -> None:
+    agent = BobAgent(name="t", instructions="T", approval="auto", cwd=str(tmp_path / "ws"))
+    run, _ = await collect(agent, "FAIL now", "sesn_00000003")
+    assert run.status.value == "ERROR" and "on purpose" in run.content
+    assert run_result(run)["workspace"]["branch"] == "bobos/00000003"
+
+
+# -------------------------------------------------------------------- patches
+
+
+def test_patches_apply_to_fresh_agno_and_twice(tmp_path: Path) -> None:
+    import agno
+
+    installed = Path(agno.__file__).parent
+    site = tmp_path / "site"
+    shutil.copytree(installed, site / "agno", ignore=shutil.ignore_patterns("__pycache__"))
+    dist = next(installed.parent.glob("agno-3.2.0.dist-info"))
+    shutil.copytree(dist, site / dist.name)
+    # Undo the patches on the copy to get a fresh agno 3.2.0.
+    for patch in sorted(PATCHES.glob("*.patch"), reverse=True):
+        subprocess.run(["patch", "-p1", "-R", "-s", "-d", str(site)], stdin=patch.open(), check=True)
+    assert "bob" not in (site / "agno/sandbox/protocol.py").read_text()
+    first = subprocess.run(["sh", str(PATCHES / "apply.sh"), str(site)], capture_output=True, text=True)
+    assert first.returncode == 0, first.stderr
+    assert first.stdout.count("applied: ") == 3 and "already" not in first.stdout
+    second = subprocess.run(["sh", str(PATCHES / "apply.sh"), str(site)], capture_output=True, text=True)
+    assert second.returncode == 0 and second.stdout.count("already applied") == 3
+    # A changed agno makes it fail loudly.
+    runtime = site / "agno/sandbox/runtime.py"
+    for patch in sorted(PATCHES.glob("*.patch"), reverse=True):
+        subprocess.run(["patch", "-p1", "-R", "-s", "-d", str(site)], stdin=patch.open(), check=True)
+    runtime.write_text(runtime.read_text().replace("from agno.sandbox.protocol import NATIVE_SESSION_KEYS", "# changed"))
+    broken = subprocess.run(["sh", str(PATCHES / "apply.sh"), str(site)], capture_output=True, text=True)
+    assert broken.returncode == 1 and "does not apply" in broken.stderr

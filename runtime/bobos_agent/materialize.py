@@ -244,7 +244,18 @@ def materialize(agent: Any, *, home: Path, workspace: Any) -> Layout:
         else:
             target.unlink(missing_ok=True)
     installed: list[str] = []
+    try:
+        return _materialize(agent, files, paths, home, workspace, previous, installed)
+    finally:
+        # Written also when a step fails, so the next turn can remove what this one wrote.
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_text(json.dumps(installed))
 
+
+def _materialize(
+    agent: Any, files: dict[str, str], paths: dict[str, PurePosixPath], home: Path, workspace: Any,
+    previous: list[str], installed: list[str],
+) -> Layout:
     def install(target: Path, text: str, mode: Optional[int] = None) -> None:
         if target.exists() and str(target) not in previous:
             raise DefinitionError(f"{target} exists and was not written by Bob OS; refusing to overwrite it")
@@ -318,9 +329,6 @@ def materialize(agent: Any, *, home: Path, workspace: Any) -> Layout:
     gitconfig = home / ".gitconfig"
     if not gitconfig.exists():
         _write(gitconfig, "[user]\n\tname = Bob OS\n\temail = bobos@localhost\n")
-
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(installed))
 
     hooks: dict[str, list[tuple[Optional[str], str]]] = {}
     for event, entries in (agent.hooks or {}).items():
