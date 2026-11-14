@@ -1,0 +1,74 @@
+# Native sandbox protocol, version 1
+
+The host (`NativeBobAgent` in the Bob OS server) and the runner (`python -m bobos_sandbox.runner`, the process of a turn's container) talk in JSON lines: one JSON object per line, UTF-8, at most 16 MB per line. The host writes to the runner's stdin. The runner writes to its stdout. Every object has a `type`. `bobos_sandbox/protocol.py` builds and checks every message.
+
+The runner's stdout carries protocol lines only. The runner moves its own stdout to stderr at start, so output from Bob, git or a library goes to stderr. The host keeps the last lines of stderr for error messages.
+
+## One turn
+
+```
+host                                   runner (container)
+  | start the container (run -i --rm)      |
+  |  <------------------------------------ | ready
+  | turn ------------------------------->  |
+  | ping (every 5 s) ------------------->  |
+  |  <------------------------------------ | session_data, text, plan, tool_call, tool_result, usage ...
+  |  <------------------------------------ | approval_request        (approval: ask)
+  | approval --------------------------->  |
+  |  <------------------------------------ | ... more events
+  |  <------------------------------------ | result
+  | close stdin                            | exits; the engine removes the container
+```
+
+A container runs exactly one turn. The runner exits after it writes `result`.
+
+## Host to runner
+
+| `type` | Fields | Meaning |
+|---|---|---|
+| `turn` | `protocol` (1), `session_id`, `run_id`, `agent_id`, `input`, `definition`, `metadata`, `session_data`, `heartbeat_timeout`, `max_seconds` | The first message, sent once. `definition` is the compiled agent definition of CONTRACTS section 2. `metadata` is the run metadata; its `bobos` key holds the per-session input (`repository`). `session_data` is the host's copy of the session's own record (see below). |
+| `approval` | `id`, `allow` (bool) | The decision for the `approval_request` with that `id`. |
+| `interrupt` | | Stop the turn now. The runner stops Bob, commits the work so far, and sends `result` with status `cancelled`. |
+| `ping` | | The host is alive. |
+
+`heartbeat_timeout` (seconds, 0 turns it off): when no message arrives for this long, the runner acts as if `interrupt` came and the host is gone. The host sends `ping` every 5 seconds and uses 30 seconds by default. `max_seconds` (0 turns it off): the runner stops the turn after this long, approvals included, with a warning in the output.
+
+When stdin closes (end of file) or the container gets SIGTERM, the runner also stops the turn the same way. This is how a dead host, `stop` and `rm -f` end a turn.
+
+## Runner to host
+
+| `type` | Fields | Meaning |
+|---|---|---|
+| `ready` | `protocol`, `runner` (version), `fake` (bool) | The runner started. The host checks `protocol`. |
+| `text` | `text` | A chunk of Bob's answer. |
+| `plan` | `entries`: `[{content, status}]` | Bob's whole current plan. Each one replaces the previous one. |
+| `tool_call` | `tool_call_id`, `tool`, `input` | Bob started a tool call. |
+| `tool_result` | `tool_call_id`, `tool`, `output`, `is_error` | The tool call ended. |
+| `usage` | `cost` | The cost of the turn, once, at the end. |
+| `session_data` | `data` | The session's record changed (the runner sends the whole record). |
+| `approval_request` | `id`, `tool`, `input`, `native` | Bob asks for approval of a tool call. The runner waits for `approval` with the same `id`. |
+| `result` | `status`, `error`, `output`, `session_data` | The end of the turn. `status` is `completed`, `cancelled` or `error`. `output` is the per-run output of CONTRACTS section 2 (`stop_reason`, `usage`, `workspace`, and `warnings` or `pushed` when they apply). `error` is the message when `status` is `error`. |
+
+`text`, `plan`, `tool_call`, `tool_result` and `usage` are the event dicts that `bobos_agent.turn.Turn.events()` yields, unchanged.
+
+The host maps them to Agno run events: `text` to `RunContentEvent`, `plan` to the `bob_plan` `CustomEvent`, `tool_call` and `tool_result` to `ToolCallStartedEvent` and `ToolCallCompletedEvent`, and `usage` to the run's metrics. An `approval_request` pauses the Agno run (`RunPausedEvent`) until a continuation gives the decision.
+
+## The session record
+
+`session_data` holds three keys, the same ones `bobos_agent.BobAgent` keeps in the Agno session:
+
+| Key | Meaning |
+|---|---|
+| `bob_session_id` | Bob's conversation, which the next turn resumes. |
+| `bob_session_cwd` | The directory where that conversation started (`/workspace` or `/workspace/repository`). Bob resumes a session only there. |
+| `bobos` | The workspace: `repository`, `branch`, `base_commit`, `path`. |
+
+The runner also writes the record to the home volume, in `$HOME/.bobos/native-session.json`, every time it changes. At the start of a turn it uses the host's record, with the volume's values on top. The volume's copy is never older than the host's, and it is newer when the host never received the previous turn's result (for example, the server died during that turn).
+
+## Errors
+
+- A first line that is not a valid `turn` gives `result` with status `error`, and the runner exits with code 2.
+- A definition that `bobos_agent` refuses gives `result` with status `error`, and exit code 2.
+- A failed turn (Bob, git, the fake's `FAIL`) gives `result` with status `error`. The output still holds the workspace report.
+- A bad control line after the turn request is written to stderr and ignored.
+- If the runner ends without `result`, the host fails the run with the last lines of the container's stderr.

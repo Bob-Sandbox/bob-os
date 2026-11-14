@@ -391,6 +391,13 @@ async def test_network_isolation(image: str, prefix: str) -> None:
         out = run("run", "--rm", "--network", probe_net, image, "python", "-c", PROBE,
                   f"http://{server_ip}:8000/", f"http://{peer_ip}:8000/", "https://pypi.org/simple/").stdout
         print("\n" + out)
+        if "REACH http://" in out:
+            # Diagnostics for the engine's firewall (Podman machine only).
+            rules = subprocess.run(["podman", "machine", "ssh", "sudo iptables -S | grep -i isolation; ip -br link | grep podman"],
+                                   capture_output=True, text=True, timeout=60).stdout
+            bridges = {n: run("network", "inspect", n, "--format", "{{.NetworkInterface}}").stdout.strip()
+                       for n in (server_net, peer_net, probe_net)}
+            print("bridges:", bridges, "\n", rules)
         assert f"BLOCK http://{server_ip}:8000/" in out, "a sandbox must not reach the server network"
         assert f"BLOCK http://{peer_ip}:8000/" in out, "a sandbox must not reach another sandbox"
         assert "REACH https://pypi.org/simple/" in out, "a sandbox must reach the internet"
