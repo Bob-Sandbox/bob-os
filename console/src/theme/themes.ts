@@ -1,0 +1,141 @@
+/**
+ * The design tokens of the console, as named themes. Every color in the CSS is one of these
+ * custom properties. "Bob Dark" is the default.
+ *
+ * Bob Dark comes from IBM Bob's VS Code theme (bob-extension/assets/themes/bob-theme.json,
+ * "Bob Theme") and the Bob chat webview CSS. Bob defines no light theme, so "Bob Light" is
+ * derived: IBM Carbon white and gray 10 with Carbon blue, and the blue-to-purple gradient of
+ * the Bob Shell banner (#0f62fe to #a56eff).
+ */
+
+export interface Theme {
+  id: string;
+  label: string;
+  scheme: "dark" | "light";
+  /** Derived themes are not part of Bob's own sources. */
+  derived: boolean;
+  tokens: Record<string, string>;
+}
+
+export const bobDark: Theme = {
+  id: "bob-dark",
+  label: "Bob Dark",
+  scheme: "dark",
+  derived: false,
+  tokens: {
+    "bg-page": "#141720", // editor.background
+    "bg-panel": "#202432", // sideBar.background
+    "bg-deep": "#0d1221", // panel.background
+    "bg-raised": "#1c2439", // editorWidget.background
+    "bg-input": "#293045", // input.background
+    "bg-hover": "#23324f", // list.hoverBackground
+    "bg-selection": "#1f3867", // list.activeSelectionBackground
+    "bg-tab": "#242936", // editorGroupHeader.tabsBackground
+    "btn-primary": "#163d9c", // button.background
+    "btn-primary-hover": "#1a45b1", // button.hoverBackground
+    "btn-secondary": "#253452", // button.secondaryBackground
+    "btn-secondary-hover": "#1f3867", // button.secondaryHoverBackground
+    "btn-text": "#ffffff",
+    focus: "#4589ff", // focusBorder
+    link: "#4589ff", // textLink.foreground
+    text: "#cccccc", // foreground
+    "text-strong": "#ffffff",
+    "text-muted": "#a6a6a6", // input.placeholderForeground
+    border: "#2a3347", // notifications.border
+    "border-strong": "#393f54", // editorHoverWidget.border
+    "status-bar": "#192d52", // statusBar.background
+    "status-bar-text": "#ffffff",
+    accent: "#8a68bd", // statusBarItem.remoteBackground
+    "accent-from": "#4589ff",
+    "accent-to": "#8a68bd",
+    info: "#75beff", // editorInfo.foreground
+    error: "#f48771", // editorError.foreground
+    warning: "#cca700", // editorWarning.foreground
+    success: "#23d18b", // terminal.ansiBrightGreen
+    "success-soft": "#81b88b", // gitDecoration.addedResourceForeground
+    "deleted-soft": "#c74e39", // gitDecoration.deletedResourceForeground
+    "modified-soft": "#e2c08d", // gitDecoration.modifiedResourceForeground
+    "diff-add-bg": "#9bb95533", // diffEditor.insertedTextBackground
+    "diff-del-bg": "#ff000033", // diffEditor.removedTextBackground
+    "user-bubble": "rgba(120, 169, 255, 0.2)", // Bob webview --user-request
+    badge: "#4d4d4d", // badge.background
+    shadow: "#0000005c", // widget.shadow
+  },
+};
+
+export const bobLight: Theme = {
+  id: "bob-light",
+  label: "Bob Light",
+  scheme: "light",
+  derived: true,
+  tokens: {
+    "bg-page": "#ffffff", // Carbon white
+    "bg-panel": "#f4f4f4", // Carbon gray 10
+    "bg-deep": "#f4f4f4",
+    "bg-raised": "#ffffff",
+    "bg-input": "#f4f4f4",
+    "bg-hover": "#e8e8e8", // Carbon gray 10 hover
+    "bg-selection": "#d0e2ff", // Carbon blue 20
+    "bg-tab": "#e0e0e0",
+    "btn-primary": "#0f62fe", // Carbon blue 60
+    "btn-primary-hover": "#0050e6",
+    "btn-secondary": "#e0e0e0",
+    "btn-secondary-hover": "#c6c6c6",
+    "btn-text": "#ffffff",
+    focus: "#0f62fe",
+    link: "#0f62fe",
+    text: "#161616", // Carbon gray 100
+    "text-strong": "#000000",
+    "text-muted": "#525252", // Carbon gray 70
+    border: "#e0e0e0", // Carbon gray 20
+    "border-strong": "#c6c6c6",
+    "status-bar": "#0043ce", // Carbon blue 70
+    "status-bar-text": "#ffffff",
+    accent: "#8a3ffc", // Carbon purple 60
+    "accent-from": "#0f62fe",
+    "accent-to": "#a56eff", // Bob Shell banner gradient
+    info: "#0043ce",
+    error: "#da1e28", // Carbon red 60
+    warning: "#8e6a00", // Carbon yellow 60
+    success: "#198038", // Carbon green 60
+    "success-soft": "#198038",
+    "deleted-soft": "#da1e28",
+    "modified-soft": "#8e6a00",
+    "diff-add-bg": "#a7f0ba80", // Carbon green 20
+    "diff-del-bg": "#ffd7d980", // Carbon red 20
+    "user-bubble": "#edf5ff", // Carbon blue 10
+    badge: "#e0e0e0",
+    shadow: "#00000029",
+  },
+};
+
+export const themes: Theme[] = [bobDark, bobLight];
+export const DEFAULT_THEME = bobDark.id;
+const STORAGE_KEY = "bobos.console.theme";
+
+export function findTheme(id: string | null | undefined): Theme {
+  return themes.find((t) => t.id === id) ?? bobDark;
+}
+
+export function savedTheme(): Theme {
+  try {
+    return findTheme(localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return bobDark;
+  }
+}
+
+/** Set the theme's tokens as CSS custom properties on the document, and remember the choice. */
+export function applyTheme(theme: Theme, remember = true): void {
+  const root = document.documentElement;
+  for (const [name, value] of Object.entries(theme.tokens)) root.style.setProperty(`--${name}`, value);
+  root.style.setProperty("color-scheme", theme.scheme);
+  root.dataset.theme = theme.id;
+  if (remember) {
+    try {
+      localStorage.setItem(STORAGE_KEY, theme.id);
+    } catch {
+      // storage can be blocked; the theme still applies for this page
+    }
+  }
+}
