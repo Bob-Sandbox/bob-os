@@ -4,7 +4,14 @@ All git commands run with a fixed author (`Bob OS <bobos@localhost>`). A token
 for HTTPS remotes comes only from the `GIT_TOKEN` environment variable, through
 a credential helper given on the command line. The helper prints the variable
 when git asks for it, so the token is never in a URL, in a command line or in
-git config on disk.
+git config on disk. The helper is scoped to the session repository's host, so
+git never gives the token to another host.
+
+The workspace volume outlives a turn, and Bob can change `.git/config`, `.git/hooks`
+and `~/.gitconfig` during one. The runtime's own git commands therefore read no
+system or global config, run no hooks, pager, editor, external diff or filter, and
+the repository config is reset to an allow-list of plain keys at the start and the
+end of every turn (`Workspace.reset_config`).
 """
 
 from __future__ import annotations
@@ -27,6 +34,60 @@ PATCH_LIMIT = 256 * 1024
 # the git protocol. Tests that serve a repository on a local http or git:// server set
 # BOBOS_TEST_INSECURE_GIT=1 in the runtime's environment; the server never accepts such a URL.
 INSECURE_GIT_ENV = "BOBOS_TEST_INSECURE_GIT"
+
+
+# A branch, tag or commit name: no leading `-`, no `..`, no control or refspec characters.
+_REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/+-]{0,254}$")
+
+
+def valid_ref(ref: Any) -> bool:
+    return (isinstance(ref, str) and _REF.match(ref) is not None and ".." not in ref and "//" not in ref
+            and not ref.endswith(("/", ".", ".lock")))
+
+
+# The only keys of `.git/config` the runtime keeps between turns. Everything else (url.*.insteadOf,
+# core.sshCommand, core.editor, core.pager, core.fsmonitor, core.hooksPath, core.worktree,
+# diff.*, filter.*, credential.*, include.*, remote.*.pushurl, ...) is dropped.
+_KEEP_CONFIG = re.compile(
+    r"^(core\.(repositoryformatversion|filemode|logallrefupdates|ignorecase|precomposeunicode|symlinks)"
+    r"|extensions\.objectformat|remote\.origin\.fetch|branch\..+\.(remote|merge))$"
+)
+
+# The environment of every git command the runtime runs: no system or global config (Bob can
+# write ~/.gitconfig), no pager, editor, ssh command or prompt.
+_SAFE_GIT_ENV = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_PAGER": "cat",
+    "PAGER": "cat",
+    "GIT_EDITOR": "true",
+    "GIT_SSH_COMMAND": "false",
+    "GIT_ASKPASS": "",
+    "SSH_ASKPASS": "",
+}
+# Options before every git command; command-line config wins over the repository's.
+SAFE_GIT_OPTIONS = (
+    "--no-pager",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.sshCommand=false",
+    "-c", "core.pager=cat",
+    "-c", "core.editor=true",
+    "-c", "core.askPass=",
+    "-c", "diff.external=",
+    "-c", "credential.helper=",
+    "-c", "protocol.allow=never",
+    "-c", "protocol.https.allow=always",
+    "-c", "protocol.file.allow=always",
+)
+
+
+def git_env() -> dict[str, str]:
+    """os.environ without git's own variables (other than the token), plus `_SAFE_GIT_ENV`."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in ("GIT_TOKEN", "GIT_USERNAME")}
+    env.update(_SAFE_GIT_ENV)
+    return env
 
 
 def allowed_schemes() -> tuple[str, ...]:
@@ -63,8 +124,8 @@ def validate_repository(repository: Any) -> dict[str, Optional[str]]:
     if parts.username or parts.password:
         raise WorkspaceError("bobos.repository.url must not contain credentials; use the GIT_TOKEN secret")
     ref = repository.get("ref")
-    if ref is not None and (not isinstance(ref, str) or not ref or ref.startswith("-")):
-        raise WorkspaceError("bobos.repository.ref must be a branch, tag or commit")
+    if ref is not None and not valid_ref(ref):
+        raise WorkspaceError("bobos.repository.ref must be a branch, tag or commit name")
     return {"url": url, "ref": ref}
 
 
@@ -112,9 +173,10 @@ class Workspace:
         stored = self.state.get("path")
         return Path(stored) if stored else self.root
 
-    def _git(self, *args: str, cwd: Optional[Path] = None, check: bool = True, remote: bool = False) -> str:
+    def _git(self, *args: str, cwd: Optional[Path] = None, check: bool = True, remote: bool = False,
+             url: Optional[str] = None) -> str:
         command = [
-            "git",
+            "git", *SAFE_GIT_OPTIONS,
             "-c", f"user.name={AUTHOR_NAME}",
             "-c", f"user.email={AUTHOR_EMAIL}",
             "-c", "commit.gpgsign=false",
@@ -122,13 +184,14 @@ class Workspace:
             "-c", "advice.detachedHead=false",
         ]
         if remote:
-            # Reset any configured helper, then use ours. Without GIT_TOKEN no helper is set.
-            command += ["-c", "credential.helper="]
-            if os.environ.get("GIT_TOKEN"):
-                command += ["-c", f"credential.helper={_CREDENTIAL_HELPER}"]
+            if "http" in allowed_schemes():
+                command += ["-c", "protocol.http.allow=always", "-c", "protocol.git.allow=always"]
+            # Our helper, for the session repository's host only. Without GIT_TOKEN no helper is set.
+            base = self._remote_base(url)
+            if os.environ.get("GIT_TOKEN") and base:
+                command += ["-c", f"credential.{base}.helper={_CREDENTIAL_HELPER}"]
         env = {
-            **os.environ,
-            "GIT_TERMINAL_PROMPT": "0",
+            **git_env(),
             "GIT_AUTHOR_NAME": AUTHOR_NAME,
             "GIT_AUTHOR_EMAIL": AUTHOR_EMAIL,
             "GIT_COMMITTER_NAME": AUTHOR_NAME,
@@ -145,6 +208,50 @@ class Workspace:
             raise WorkspaceError(f"git {args[0]} failed: {message[:1500]}")
         return result.stdout.strip()
 
+    def _remote_base(self, url: Optional[str]) -> Optional[str]:
+        """`scheme://host[:port]` of the session repository: the only place the token may go."""
+        url = url or (self.state.get("repository") or {}).get("url")
+        if not url:
+            return None
+        parts = urlsplit(url)
+        return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else None
+
+    def reset_config(self) -> None:
+        """Make the repository's git state one the runtime can run git in safely.
+
+        Bob can change `.git` during a turn. `.git` must be a real folder (not a link or a
+        `gitdir:` file), and `.git/config` is rewritten with only the keys of `_KEEP_CONFIG`,
+        plus `remote.origin.url` from the session record.
+        """
+        git = self.path / ".git"
+        if git.is_symlink() or not git.is_dir() or (git / "commondir").exists():
+            raise WorkspaceError("The session's .git is not a plain git folder; the runtime will not use it")
+        config = git / "config"
+        if config.is_symlink():
+            config.unlink()
+        (git / "config.worktree").unlink(missing_ok=True)
+        listed = ""
+        if config.is_file():
+            listed = subprocess.run(
+                ["git", "config", "--file", str(config), "--null", "--list"],
+                cwd=str(self.path), env=git_env(), capture_output=True, timeout=60,
+            ).stdout.decode("utf-8", "replace")
+        keep: list[tuple[str, str]] = []
+        for entry in filter(None, listed.split("\0")):
+            key, _, value = entry.partition("\n")
+            if _KEEP_CONFIG.match(key):
+                keep.append((key, value))
+        url = (self.state.get("repository") or {}).get("url")
+        if url:
+            keep.append(("remote.origin.url", url))
+        fresh = git / ".config.bobos.tmp"
+        fresh.unlink(missing_ok=True)
+        fresh.write_text("")
+        for key, value in keep:
+            subprocess.run(["git", "config", "--file", str(fresh), "--add", key, value],
+                           env=git_env(), capture_output=True, timeout=60, check=True)
+        os.replace(fresh, config)
+
     def _head(self) -> Optional[str]:
         out = self._git("rev-parse", "--verify", "-q", "HEAD", check=False)
         return out or None
@@ -160,6 +267,7 @@ class Workspace:
                     raise WorkspaceError("This session already has another repository; start a new session")
             if not (self.path / ".git").exists():
                 raise WorkspaceError("The session's git workspace is missing; its checkpoint was not restored")
+            self.reset_config()
             return
         self.root.mkdir(parents=True, exist_ok=True)
         branch = branch_name(self.session_id)
@@ -175,9 +283,10 @@ class Workspace:
                         shutil.rmtree(leftover)
                     else:
                         leftover.unlink()
-            self._git("clone", "--quiet", "--no-tags", repo["url"], str(partial), cwd=self.root, remote=True)
+            self._git("clone", "--quiet", "--no-tags", repo["url"], str(partial), cwd=self.root, remote=True,
+                      url=repo["url"])
             if repo["ref"]:
-                self._checkout_ref(partial, repo["ref"])
+                self._checkout_ref(partial, repo["ref"], repo["url"])
             self._git("checkout", "--quiet", "-B", branch, cwd=partial)
             # Only a complete clone on the session branch becomes the repository.
             os.replace(partial, target)
@@ -192,7 +301,7 @@ class Workspace:
             self.state.update(repository=None, path=str(self.root))
         self.state.update(branch=branch, base_commit=self._head())
 
-    def _checkout_ref(self, target: Path, ref: str) -> None:
+    def _checkout_ref(self, target: Path, ref: str, url: str) -> None:
         # A branch or tag the clone already has, else a commit or ref fetched from the remote.
         if self._git("rev-parse", "--verify", "-q", f"{ref}^{{commit}}", cwd=target, check=False):
             self._git("checkout", "--quiet", ref, cwd=target)
@@ -200,7 +309,7 @@ class Workspace:
         if self._git("rev-parse", "--verify", "-q", f"origin/{ref}^{{commit}}", cwd=target, check=False):
             self._git("checkout", "--quiet", f"origin/{ref}", cwd=target)
             return
-        self._git("fetch", "--quiet", "origin", ref, cwd=target, remote=True)
+        self._git("fetch", "--quiet", url, ref, cwd=target, remote=True, url=url)
         self._git("checkout", "--quiet", "FETCH_HEAD", cwd=target)
 
     def exclude(self, *patterns: str) -> None:
@@ -226,6 +335,7 @@ class Workspace:
         """Commit every change on the session branch. Returns the new commit, or None when clean."""
         if not (self.path / ".git").exists():
             return None
+        self.reset_config()
         self._git("add", "-A")
         if not self._git("status", "--porcelain"):
             return None
@@ -242,17 +352,18 @@ class Workspace:
         if current != self.state.get("branch"):
             self.warnings.append(f"HEAD is on {current!r}, not on the session branch")
         # -z: NUL-separated, unquoted paths, so non-ASCII names come through as they are.
+        safe = ["git", *SAFE_GIT_OPTIONS]
         names = subprocess.run(
-            ["git", "-c", "core.quotePath=false", "diff", "--name-status", "--no-renames", "-z", base, "HEAD"],
-            cwd=str(self.path), capture_output=True, timeout=600, check=True,
+            [*safe, "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", "-z", base, "HEAD"],
+            cwd=str(self.path), env=git_env(), capture_output=True, timeout=600, check=True,
         ).stdout.split(b"\0")
         changed = []
         for status, path in zip(names[0::2], names[1::2]):
             if path:
                 changed.append({"path": os.fsdecode(path), "status": status.decode()[:1]})
         raw = subprocess.run(
-            ["git", "diff", "--binary", "--no-color", base, "HEAD"],
-            cwd=str(self.path), capture_output=True, timeout=600,
+            [*safe, "diff", "--no-ext-diff", "--no-textconv", "--binary", "--no-color", base, "HEAD"],
+            cwd=str(self.path), env=git_env(), capture_output=True, timeout=600,
         ).stdout
         report: dict[str, Any] = {
             "branch": self.state.get("branch"),
@@ -269,7 +380,8 @@ class Workspace:
             raise WorkspaceError("This session has no repository, so there is nothing to push")
         branch = self.state["branch"]
         self.commit("Bob OS: changes before push")
-        self._git("push", "--quiet", "origin", f"HEAD:refs/heads/{branch}", remote=True)
-        head = self._head()
         url = self.state["repository"]["url"]
+        # The URL from the session record, not `origin`: the token goes only to the session's host.
+        self._git("push", "--quiet", url, f"HEAD:refs/heads/{branch}", remote=True, url=url)
+        head = self._head()
         return f"Pushed branch {branch} at {head} to {url}."
