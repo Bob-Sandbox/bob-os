@@ -12,8 +12,6 @@ export interface Theme {
   id: string;
   label: string;
   scheme: "dark" | "light";
-  /** Derived themes are not part of Bob's own sources. */
-  derived: boolean;
   tokens: Record<string, string>;
 }
 
@@ -21,7 +19,6 @@ export const bobDark: Theme = {
   id: "bob-dark",
   label: "Bob Dark",
   scheme: "dark",
-  derived: false,
   tokens: {
     "bg-page": "#141720", // editor.background
     "bg-panel": "#202432", // sideBar.background
@@ -75,7 +72,6 @@ export const bobLight: Theme = {
   id: "bob-light",
   label: "Bob Light",
   scheme: "light",
-  derived: true,
   tokens: {
     "bg-page": "#ffffff", // Carbon white
     "bg-panel": "#f4f4f4", // Carbon gray 10

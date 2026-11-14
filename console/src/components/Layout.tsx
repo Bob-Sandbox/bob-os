@@ -43,7 +43,7 @@ function ThemeSwitcher() {
         }}
         aria-label="Theme"
       >
-        {themes.map((t) => <option key={t.id} value={t.id}>{t.label}{t.derived ? " (derived)" : ""}</option>)}
+        {themes.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
       </select>
     </label>
   );
