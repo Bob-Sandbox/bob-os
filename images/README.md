@@ -62,7 +62,7 @@ Each image carries the OCI labels `org.opencontainers.image.source`, `.revision`
 - **Entrypoint.** With no arguments it runs the server. With arguments it runs them as a command, so `podman run --rm <image> bobos-admin token create` works.
 - **Engine.** The server reaches the engine through the socket mounted at `/var/run/docker.sock` (`CONTAINER_HOST` and `DOCKER_HOST` point there). Without `BOBOS_ENGINE`, it uses `podman-remote` if that answers on the socket, else `docker`. On a Docker host `podman-remote` does not answer, so `docker` is used.
 - **Environment images.** The server builds an environment image from a generated Containerfile that has only `FROM <sandbox image>` and package installs. The build needs the sandbox image (the engine pulls it when it is missing), not the Bob OS sources.
-- **Health check.** The image has a `HEALTHCHECK` on `/v1/health`. `deploy/compose.yaml` sets the same check.
+- **Health check.** The image has a `HEALTHCHECK` on `/v1/health` (Docker format only: Podman builds in OCI format drop it). `deploy/compose.yaml` sets the same check itself.
 - **Backup.** `postgresql-client` (version 17, from Debian trixie) is in the image, so `bobos-admin backup` and `restore` use `pg_dump`, `pg_restore` and `psql`.
 
 ### Why the server runs as root in its container
