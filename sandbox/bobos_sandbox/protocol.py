@@ -84,7 +84,7 @@ def turn(
     metadata: Optional[Dict[str, Any]] = None,
     session_data: Optional[Dict[str, Any]] = None,
     agent_id: Optional[str] = None,
-    heartbeat_timeout: float = 30.0,
+    heartbeat_timeout: float = 120.0,
     max_seconds: float = 7200.0,
     egress: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
@@ -160,6 +160,181 @@ def session_data(data: Dict[str, Any]) -> Dict[str, Any]:
 
 def approval_request(approval_id: str, tool: str, input: Any, native: Dict[str, Any]) -> Dict[str, Any]:
     return {"type": APPROVAL_REQUEST, "id": approval_id, "tool": tool, "input": input, "native": native}
+
+
+# ------------------------------------------------- the host's check of what the runner sends
+#
+# The runner shares the sandbox with the agent, so the host treats every runner message as
+# untrusted: `check_report` keeps only known fields of the right type, within these limits
+# (near what the runner itself applies), and raises ProtocolError for anything else.
+
+TEXT_LIMIT = 1024 * 1024             # one text chunk, an error, an answer
+NAME_LIMIT = 256                     # a tool name, a stop reason, a status
+ID_LIMIT = 8192                      # a model's tool call id can be long base64
+JSON_LIMIT = 512 * 1024              # a tool input (the runner cuts it at 64 KB)
+TOOL_OUTPUT_LIMIT = 128 * 1024       # the runner cuts tool output at 64 KB
+PATCH_LIMIT = 3 * 256 * 1024 + 1024  # 256 KB of diff; U+FFFD for bad bytes takes 3 bytes
+PATCH_BASE64_LIMIT = 4 * (256 * 1024 // 3 + 1) + 16
+CHANGED_FILES_LIMIT = 2000
+PATH_LIMIT = 4096
+PLAN_LIMIT = 500
+WARNINGS_LIMIT = 100
+
+
+def _text(value: Any, name: str, limit: int, optional: bool = False) -> Optional[str]:
+    if value is None and optional:
+        return None
+    if not isinstance(value, str):
+        raise ProtocolError(f"{name} must be text")
+    if len(value) > limit:
+        raise ProtocolError(f"{name} is {len(value)} characters; the limit is {limit}")
+    return value
+
+
+def _count(value: Any, name: str, optional: bool = True) -> Any:
+    """A finite number of 0 or more."""
+    import math
+
+    if value is None and optional:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise ProtocolError(f"{name} must be a finite number of 0 or more")
+    return value
+
+
+def _json(value: Any, name: str, limit: int) -> Any:
+    try:
+        size = len(json.dumps(value, allow_nan=False))
+    except (TypeError, ValueError) as error:
+        raise ProtocolError(f"{name} is not plain JSON") from error
+    if size > limit:
+        raise ProtocolError(f"{name} is {size} bytes; the limit is {limit}")
+    return value
+
+
+def _flag(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ProtocolError(f"{name} must be true or false")
+    return value
+
+
+def _object(value: Any, name: str) -> Dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ProtocolError(f"{name} must be an object")
+    return value
+
+
+def _workspace_record(value: Any) -> Dict[str, Any]:
+    record = _object(value, "session_data.bobos")
+    out: Dict[str, Any] = {}
+    for key in ("branch", "base_commit", "path"):
+        if record.get(key) is not None:
+            out[key] = _text(record[key], f"session_data.bobos.{key}", PATH_LIMIT)
+    repository = record.get("repository")
+    if repository is not None:
+        repository = _object(repository, "session_data.bobos.repository")
+        out["repository"] = {"url": _text(repository.get("url"), "repository.url", PATH_LIMIT),
+                             "ref": _text(repository.get("ref"), "repository.ref", NAME_LIMIT, optional=True)}
+    elif "repository" in record:
+        out["repository"] = None
+    return out
+
+
+def check_session_data(value: Any) -> Dict[str, Any]:
+    data = _object(value, "session_data")
+    out: Dict[str, Any] = {}
+    # Every session key but the workspace record is text or None (None clears it on the host).
+    # The sandbox's own usage totals are not kept: the server counts the limits.
+    for key in SESSION_KEYS:
+        if key in ("bobos", "bobos_usage") or key not in data:
+            continue
+        out[key] = None if data[key] is None else _text(data[key], f"session_data.{key}", PATH_LIMIT)
+    if data.get("bobos") is not None:
+        out["bobos"] = _workspace_record(data["bobos"])
+    return out
+
+
+def check_output(value: Any) -> Optional[Dict[str, Any]]:
+    """The per-run output (CONTRACTS section 2), checked and with unknown fields dropped."""
+    if value is None:
+        return None
+    output = _object(value, "output")
+    out: Dict[str, Any] = {"stop_reason": _text(output.get("stop_reason"), "stop_reason", NAME_LIMIT, optional=True)}
+    usage = _object(output.get("usage") or {}, "usage")
+    out["usage"] = {k: _count(usage.get(k), f"usage.{k}")
+                    for k in ("cost", "total_cost", "num_turns", "duration_ms", "num_tool_calls") if k in usage}
+    workspace = _object(output.get("workspace") or {}, "workspace")
+    checked: Dict[str, Any] = {}
+    for key in ("branch", "base_commit", "head_commit"):
+        if workspace.get(key) is not None:
+            checked[key] = _text(workspace[key], f"workspace.{key}", PATH_LIMIT)
+    if "changed_files" in workspace:
+        files = workspace["changed_files"]
+        if not isinstance(files, list) or len(files) > CHANGED_FILES_LIMIT:
+            raise ProtocolError(f"workspace.changed_files must be a list of at most {CHANGED_FILES_LIMIT}")
+        checked["changed_files"] = [
+            {"path": _text(_object(f, "changed file").get("path"), "changed file path", PATH_LIMIT),
+             "status": _text(f.get("status"), "changed file status", 2)} for f in files]
+    if "patch" in workspace:
+        checked["patch"] = _text(workspace["patch"], "workspace.patch", PATCH_LIMIT)
+    if "patch_base64" in workspace:
+        checked["patch_base64"] = _text(workspace["patch_base64"], "workspace.patch_base64", PATCH_BASE64_LIMIT)
+    for key in ("patch_truncated", "changed_files_truncated"):
+        if key in workspace:
+            checked[key] = _flag(workspace[key], f"workspace.{key}")
+    if "changed_files_total" in workspace:
+        checked["changed_files_total"] = _count(workspace["changed_files_total"], "workspace.changed_files_total")
+    out["workspace"] = checked
+    if "warnings" in output:
+        warnings = output["warnings"]
+        if not isinstance(warnings, list) or len(warnings) > WARNINGS_LIMIT:
+            raise ProtocolError(f"warnings must be a list of at most {WARNINGS_LIMIT}")
+        out["warnings"] = [_text(w, "warning", 8192) for w in warnings]
+    if "pushed" in output:
+        out["pushed"] = _flag(output["pushed"], "pushed")
+    return out
+
+
+def check_report(message: Dict[str, Any]) -> Dict[str, Any]:
+    """A runner message as the host may use it: known fields only, checked. Raises ProtocolError."""
+    kind = message.get("type")
+    if kind == TEXT:
+        return {"type": kind, "text": _text(message.get("text"), "text", TEXT_LIMIT)}
+    if kind == PLAN:
+        entries = message.get("entries")
+        if not isinstance(entries, list) or len(entries) > PLAN_LIMIT:
+            raise ProtocolError(f"plan.entries must be a list of at most {PLAN_LIMIT}")
+        return {"type": kind, "entries": [
+            {"content": _text(_object(e, "plan entry").get("content"), "plan entry", TEXT_LIMIT // 64),
+             "status": _text(e.get("status"), "plan status", NAME_LIMIT)} for e in entries]}
+    if kind == TOOL_CALL:
+        return {"type": kind, "tool_call_id": _text(message.get("tool_call_id"), "tool_call_id", ID_LIMIT),
+                "tool": _text(message.get("tool"), "tool", NAME_LIMIT),
+                "input": _json(message.get("input"), "tool input", JSON_LIMIT)}
+    if kind == TOOL_RESULT:
+        return {"type": kind, "tool_call_id": _text(message.get("tool_call_id"), "tool_call_id", ID_LIMIT),
+                "tool": _text(message.get("tool"), "tool", NAME_LIMIT),
+                "output": _text(message.get("output"), "tool output", TOOL_OUTPUT_LIMIT),
+                "is_error": _flag(message.get("is_error"), "is_error")}
+    if kind == USAGE:
+        return {"type": kind, "cost": _count(message.get("cost"), "usage.cost", optional=False)}
+    if kind == SESSION_DATA:
+        return {"type": kind, "data": check_session_data(message.get("data"))}
+    if kind == APPROVAL_REQUEST:
+        return {"type": kind, "id": _text(message.get("id"), "approval id", ID_LIMIT),
+                "tool": _text(message.get("tool"), "tool", NAME_LIMIT),
+                "input": _json(message.get("input"), "approval input", JSON_LIMIT)}
+    if kind == RESULT:
+        status = message.get("status")
+        if status not in STATUSES:
+            raise ProtocolError(f"Unknown result status {status!r}")
+        return {"type": kind, "status": status,
+                "error": _text(message.get("error"), "result error", TEXT_LIMIT, optional=True),
+                "output": check_output(message.get("output")),
+                "session_data": check_session_data(message.get("session_data") or {})}
+    if kind == READY:
+        return message
+    raise ProtocolError(f"Unexpected message type {kind!r}")
 
 
 def result(

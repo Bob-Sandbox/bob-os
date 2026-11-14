@@ -33,7 +33,7 @@ A container runs exactly one turn. The runner exits after it writes `result`.
 | `interrupt` | | Stop the turn now. The runner stops Bob, commits the work so far, and sends `result` with status `cancelled`. |
 | `ping` | | The host is alive. |
 
-`heartbeat_timeout` (seconds, 0 turns it off): when no message arrives for this long, the runner acts as if `interrupt` came and the host is gone. The host sends `ping` every 5 seconds and uses 30 seconds by default. `max_seconds` (0 turns it off): the runner stops the turn after this long, approvals included, with a warning in the output.
+`heartbeat_timeout` (seconds, 0 turns it off): when no message arrives for this long, the runner acts as if `interrupt` came and the host is gone. The host sends `ping` every 5 seconds and uses 120 seconds by default. `max_seconds` (0 turns it off): the runner stops the turn after this long, approvals included, with a warning in the output.
 
 `egress` (optional, added after the first version; a runner without it ignores it): `{"mode": "isolated" | "restricted"}`. The host sends it when it has set the container's firewall. Before it starts the turn, the runner checks from inside the container that the firewall drops packets to private addresses and to the default gateway, and in `restricted` mode also to a public address that is not allowed. The check sends one UDP datagram to each address; a drop by the container's own netfilter rules makes `sendto()` fail with EPERM, which nothing else causes. If any address is not dropped, the runner sends `result` with status `error`, does not start Bob, and exits with code 2.
 
@@ -51,7 +51,7 @@ When stdin closes (end of file) or the container gets SIGTERM, the runner also s
 | `usage` | `cost` | The cost of the turn, once, at the end. |
 | `session_data` | `data` | The session's record changed (the runner sends the whole record). |
 | `approval_request` | `id`, `tool`, `input`, `native` | Bob asks for approval of a tool call. The runner waits for `approval` with the same `id`. |
-| `result` | `status`, `error`, `output`, `session_data` | The end of the turn. `status` is `completed`, `cancelled` or `error`. `output` is the per-run output of CONTRACTS section 2 (`stop_reason`, `usage`, `workspace`, and `warnings` or `pushed` when they apply). `error` is the message when `status` is `error`. |
+| `result` | `status`, `error`, `output`, `session_data` | The end of the turn. `status` is `completed`, `cancelled` or `error`. `output` is the per-run output of CONTRACTS section 2 (`stop_reason`, `usage`, `workspace`, and `warnings` or `pushed` when they apply). `error` is the message when `status` is `error`. Only the host's `interrupt` gives `cancelled`: when the runner stops the turn itself (no message for `heartbeat_timeout`, `max_seconds`, SIGTERM, stdin closed), `status` is `error`, `error` says why, and `output.usage` still has Bob's usage. The host checks every field (`protocol.check_report`). |
 
 `text`, `plan`, `tool_call`, `tool_result` and `usage` are the event dicts that `bobos_agent.turn.Turn.events()` yields, unchanged.
 

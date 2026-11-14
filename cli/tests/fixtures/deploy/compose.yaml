@@ -87,6 +87,7 @@ services:
       # and VPN addresses (`bobos local up` fills it) and internal networks.
       BOBOS_EGRESS_BLOCK: ${BOBOS_EGRESS_BLOCK:-}
       BOBOS_SANDBOX_TMP_SIZE: ${BOBOS_SANDBOX_TMP_SIZE:-1g}
+      BOBOS_MAX_SANDBOXES: ${BOBOS_MAX_SANDBOXES:-8}
       BOBOS_ENV_REGISTRIES: ${BOBOS_ENV_REGISTRIES:-}
       BOBOS_ENV_ALLOW_URL_PACKAGES: ${BOBOS_ENV_ALLOW_URL_PACKAGES:-0}
     ports:

@@ -94,7 +94,9 @@ you> Repeat this text exactly: [secret:DEMO_TOKEN]
 
 Redaction is the reason for the 8-character minimum: a short value would also replace ordinary words.
 
-Redaction protects the log, not the sandbox. Inside the sandbox, Bob and every program it runs can read the values the sandbox gets. The environment's network rules are the main control on where a value can go. See [Security](../security.md).
+Redaction matches the exact value only. A changed form of the value, for example the value in base64, reversed, or split by other text, is not replaced and reaches the log.
+
+Redaction protects the log, not the sandbox. Inside the sandbox, Bob and every program it runs can read the values the sandbox gets. This includes the agent's own shell commands: they can read `BOB_API_KEY` and every secret that the agent declares. The environment's network rules are the main control on where a value can go. See [Security](../security.md).
 
 ## Where the values live
 

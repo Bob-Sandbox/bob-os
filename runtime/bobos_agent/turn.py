@@ -24,6 +24,12 @@ Events (each a dict with `type`):
 conversation that could not be resumed, see `Turn.bob`). The caller
 must store it after the turn, also after a failed turn.
 
+Limits: the definition's `max_turns` and `max_cost` are this turn's budget. The server
+keeps the session's totals and sends what is left. The sandbox keeps no totals, because
+the agent can write to everything in it; `bobos_usage` is no longer read or written.
+`turn.output["usage"]` carries Bob's usage on every way a turn ends, also when it is
+cancelled or fails after Bob started (`Turn._query`).
+
 `approve(tool, input, tool_call_id) -> bool` is awaited when Bob asks for
 approval and the definition says `approval: ask`. Without it, such requests
 are refused.
@@ -63,6 +69,11 @@ SESSION_DATA_KEYS = (SESSION_KEY, CWD_KEY, WORKSPACE_KEY, USAGE_KEY, LOST_KEY)
 # fails with "Task <id> is currently running". The turn waits this long and starts Bob again.
 BUSY_WAIT_SECONDS = 35.0
 _STOP_REASONS = {"max_turn_requests": "max_turns"}
+# Seconds to wait for Bob's final result after an interrupt, to read the turn's usage.
+SETTLE_SECONDS = 20.0
+# Built into the sandbox image (runtime/nodump/nodump.c): makes the Bob process non-dumpable,
+# so the commands Bob runs (same uid) cannot ptrace it or read its /proc entries.
+NODUMP_LIBRARY = "/usr/local/lib/bobos/nodump.so"
 
 Approve = Callable[[str, Dict[str, Any], str], Awaitable[bool]]
 
@@ -200,9 +211,9 @@ class Turn:
             "cwd": data.get(CWD_KEY) if earlier and data.get(CWD_KEY) else str(path),
             "mode": layout.mode,
             "auto_approve": definition.approval == "auto",
-            # The session's limits: each turn gets only what earlier turns left.
-            "max_turns": self.remaining()[0],
-            "max_cost": self.remaining()[1],
+            # What the server says the session's limits leave for this turn.
+            "max_turns": definition.max_turns,
+            "max_cost": definition.max_cost,
             "mcp_servers": layout.mcp_servers,
             # Always on: hooks also give Bob's tool names (execute_command) to events and approvals.
             "hooks": hooks,
@@ -213,6 +224,8 @@ class Turn:
             "accept_license": True,
             "include_partial_messages": True,
         }
+        if os.path.exists(NODUMP_LIBRARY):
+            options["env"] = {"LD_PRELOAD": NODUMP_LIBRARY}
         if earlier:
             options["resume"] = earlier
         if definition.approval == "ask" and self.approve is not None:
@@ -225,28 +238,52 @@ class Turn:
             options["can_use_tool"] = can_use_tool
         return sdk.BobAgentOptions(**options)
 
-    @property
-    def session_usage(self) -> Dict[str, Any]:
-        usage = self.session_data.setdefault(USAGE_KEY, {})
-        usage.setdefault("num_turns", 0)
-        usage.setdefault("cost", 0.0)
-        return usage
-
-    def remaining(self) -> tuple[Optional[int], Optional[float]]:
-        """What the session's `max_turns` (model requests) and `max_cost` leave for this turn."""
-        used = self.session_usage
-        turns = None if self.definition.max_turns is None else max(0, self.definition.max_turns - used["num_turns"])
-        cost = None if self.definition.max_cost is None else max(0.0, self.definition.max_cost - used["cost"])
-        return turns, cost
-
     def exhausted(self) -> Optional[str]:
-        """The stop reason when the session has used up a limit, else None."""
-        turns, cost = self.remaining()
-        if turns is not None and turns <= 0:
+        """The stop reason when nothing is left of this turn's budget, else None."""
+        if self.definition.max_turns is not None and self.definition.max_turns <= 0:
             return "max_turns"
-        if cost is not None and cost <= 0:
+        if self.definition.max_cost is not None and self.definition.max_cost <= 0:
             return "max_cost"
         return None
+
+    def _record(self, message: Any) -> None:
+        """The stop reason and the usage of Bob's result."""
+        # A limit or a refusal ends the turn normally: raising would make the sandbox
+        # discard the turn's work. The stop reason says why the turn ended.
+        self.output["stop_reason"] = _STOP_REASONS.get(message.stop_reason, message.stop_reason)
+        self.output["usage"] = {
+            "cost": message.cost or 0.0,
+            "total_cost": message.total_cost or 0.0,
+            "num_turns": message.num_turns or 0,
+            "duration_ms": message.duration_ms,
+            "num_tool_calls": message.num_tool_calls,
+        }
+
+    async def _query(self, *, prompt: str, options: sdk.BobAgentOptions) -> AsyncIterator[Any]:
+        """`bob_agent_sdk.query()` (or the fake's), which also reads Bob's usage when the turn is
+        cancelled or fails: it interrupts Bob and records Bob's final result before it closes."""
+        client_type = fake.Client if fake.enabled() else sdk.BobSDKClient
+        async with client_type(options) as client:
+            await client.query(prompt)
+            try:
+                async for message in client.receive_response():
+                    yield message
+            except (Exception, asyncio.CancelledError):
+                await self._settle(client)
+                raise
+
+    async def _settle(self, client: Any) -> None:
+        async def drain() -> None:
+            await client.interrupt()
+            async for message in client.receive_response():
+                if isinstance(message, sdk.ResultMessage):
+                    self._record(message)
+                    return
+
+        try:
+            await asyncio.wait_for(drain(), SETTLE_SECONDS)
+        except (Exception, asyncio.CancelledError) as error:  # Bob may be gone; the turn's own outcome stands.
+            self.warnings.append(f"Bob's usage for this turn could not be read: {type(error).__name__}")
 
     async def events(self) -> AsyncIterator[Dict[str, Any]]:
         started = time.monotonic()
@@ -263,18 +300,13 @@ class Turn:
             limit = self.exhausted()
             if limit is not None:
                 # Bob does not start: the session has nothing left of this limit.
-                used = self.session_usage
                 output["stop_reason"] = limit
-                yield {"type": "text", "text": (
-                    f"This session reached its limit of {self.definition.max_turns} model requests (max_turns)."
-                    if limit == "max_turns" else
-                    f"This session reached its cost limit of {self.definition.max_cost} Bobcoins (max_cost); "
-                    f"it has spent {used['cost']:.4f}."
-                ) + " Bob was not started. Start a new session to continue."}
+                yield {"type": "text", "text": f"This session reached its limit ({limit}). Bob was not started. "
+                                               "Start a new session to continue."}
                 return
             layout = materialize(self.definition, home=self.home, workspace=self.workspace)
             self.warnings += layout.warnings
-            query = fake.query if fake.enabled() else sdk.query
+            query = self._query
             names: Dict[str, str] = {}
             async for message in self.bob(query, layout):
                 if isinstance(message, sdk.StreamEvent):
@@ -303,19 +335,7 @@ class Turn:
                         "is_error": message.is_error,
                     }
                 elif isinstance(message, sdk.ResultMessage):
-                    # A limit or a refusal ends the turn normally: raising would make the sandbox
-                    # discard the turn's work. The stop reason says why the turn ended.
-                    output["stop_reason"] = _STOP_REASONS.get(message.stop_reason, message.stop_reason)
-                    used = self.session_usage
-                    used["num_turns"] += message.num_turns or 0
-                    used["cost"] += message.cost or 0.0
-                    output["usage"] = {
-                        "cost": message.cost or 0.0,
-                        "total_cost": message.total_cost or 0.0,
-                        "num_turns": message.num_turns or 0,
-                        "duration_ms": message.duration_ms,
-                        "num_tool_calls": message.num_tool_calls,
-                    }
+                    self._record(message)
                     if message.cost is not None:
                         yield {"type": "usage", "cost": message.cost}
         finally:

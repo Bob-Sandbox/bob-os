@@ -48,7 +48,7 @@ context="$(mktemp -d)"
 trap 'rm -rf "$context"' EXIT
 mkdir -p "$context/runtime"
 cp "$root/VERSION" "$context/"
-cp -R "$root/runtime/agno-patches" "$root/runtime/vendor" "$root/runtime/bobos_agent" "$context/runtime/"
+cp -R "$root/runtime/agno-patches" "$root/runtime/vendor" "$root/runtime/bobos_agent" "$root/runtime/nodump" "$context/runtime/"
 cp "$root/runtime/pyproject.toml" "$root/runtime/README.md" "$context/runtime/"
 mkdir -p "$context/sandbox"
 cp -R "$root/sandbox/bobos_sandbox" "$context/sandbox/"

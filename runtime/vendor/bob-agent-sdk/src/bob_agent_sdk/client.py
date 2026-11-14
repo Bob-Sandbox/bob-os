@@ -547,9 +547,11 @@ class BobSDKClient:
 
     def _on_hook_event(self, payload: dict[str, Any]) -> None:
         # PreToolUse arrives before the ACP tool call, and is the only place
-        # where Bob gives the tool's name.
+        # where Bob gives the tool's name. The first name for an id is kept: the
+        # commands Bob runs can also reach the hook server, and a later event must
+        # not change the name that a permission request shows.
         if payload.get("hook_event_name") == "PreToolUse" and payload.get("tool_use_id"):
-            self._tool_names[payload["tool_use_id"]] = payload.get("tool_name", "")
+            self._tool_names.setdefault(payload["tool_use_id"], payload.get("tool_name", ""))
 
     async def _decide_permission(
         self, session_id: str, tool_call: Any, options: list[schema.PermissionOption]

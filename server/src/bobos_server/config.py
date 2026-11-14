@@ -112,6 +112,8 @@ class Settings:
     env_registries: tuple[str, ...] = ()
     # Allow URL and VCS package forms in an environment's packages (BOBOS_ENV_ALLOW_URL_PACKAGES).
     env_allow_url_packages: bool = False
+    # Live sandboxes (running turns) at most; a turn beyond it is refused with HTTP 429.
+    max_sandboxes: int = 8
 
     @property
     def sandbox_prefix(self) -> str:
@@ -165,6 +167,10 @@ class Settings:
         tmp_size = env.get("BOBOS_SANDBOX_TMP_SIZE") or "1g"
         if not re.fullmatch(r"[0-9]+[kmg]?", tmp_size):
             problems.append(f"BOBOS_SANDBOX_TMP_SIZE must be a size such as 512m or 1g, not {tmp_size!r}")
+        sandboxes_text = env.get("BOBOS_MAX_SANDBOXES") or "8"
+        max_sandboxes = int(sandboxes_text) if sandboxes_text.isdigit() and int(sandboxes_text) > 0 else 0
+        if not max_sandboxes:
+            problems.append(f"BOBOS_MAX_SANDBOXES must be a positive number, not {sandboxes_text!r}")
         if problems:
             raise ConfigError("Bob OS cannot start. Fix these settings:\n" + "\n".join(f"  - {p}" for p in problems))
         return cls(
@@ -186,4 +192,5 @@ class Settings:
             sandbox_tmp_size=tmp_size,
             env_registries=tuple(_list(env.get("BOBOS_ENV_REGISTRIES"))),
             env_allow_url_packages=_bool(env.get("BOBOS_ENV_ALLOW_URL_PACKAGES")),
+            max_sandboxes=max_sandboxes,
         )
