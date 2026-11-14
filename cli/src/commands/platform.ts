@@ -186,6 +186,8 @@ async function up(cmd: Command, opts: { port: string; build?: boolean; rebuild?:
     socket: engineSocket(engine),
     dbPassword: config.db_password,
     fakeBob: opts.fakeBob,
+    serverEngine: engine === "podman" ? "podman-remote" : "docker",
+    sandboxRef: run(engine, commands.imageRef(sandboxImage(version))).stdout.trim() || undefined,
   };
   const hash = specHash(spec);
   const srv = containerState(engine, names.server);

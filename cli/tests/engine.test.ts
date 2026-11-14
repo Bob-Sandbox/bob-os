@@ -26,6 +26,8 @@ describe("engine commands", () => {
       socket: "/run/podman/podman.sock",
       dbPassword: "s3cret",
       fakeBob: true,
+      serverEngine: "podman-remote",
+      sandboxRef: "localhost/bobos-sandbox:0.1.0",
     });
     const line = args.join(" ");
     expect(args.slice(0, 2)).toEqual(["run", "-d"]);
@@ -35,7 +37,9 @@ describe("engine commands", () => {
     expect(line).toContain("-v /run/podman/podman.sock:/var/run/docker.sock");
     expect(line).toContain("-v bobos-cli-test-checkpoints:/var/lib/bobos/checkpoints");
     expect(line).toContain("-e DOCKER_HOST=unix:///var/run/docker.sock");
-    expect(line).toContain("-e BOBOS_SANDBOX_IMAGE=bobos-sandbox:0.1.0");
+    expect(line).toContain("-e BOBOS_SANDBOX_IMAGE=localhost/bobos-sandbox:0.1.0");
+    expect(line).toContain("-e BOBOS_ENGINE=podman-remote");
+    expect(line).toContain("-e CONTAINER_HOST=unix:///var/run/docker.sock");
     expect(line).toContain("-e BOBOS_FAKE_BOB=1");
     for (const v of SERVER_SECRET_VARS) {
       const i = args.indexOf(v);
@@ -48,7 +52,7 @@ describe("engine commands", () => {
 
   it("builds the Postgres command with the password from the environment", () => {
     const args = commands.postgresRun("bobos");
-    expect(args).toContain("postgres:17");
+    expect(args).toContain("docker.io/library/postgres:17");
     expect(args).toContain("bobos-pgdata:/var/lib/postgresql/data");
     expect(args).toContain("POSTGRES_PASSWORD");
     expect(args.join(" ")).not.toMatch(/-p /);

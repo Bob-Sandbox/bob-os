@@ -55,6 +55,17 @@ describe("Renderer", () => {
     expect(text).toBe("bob> Hello\nbob> Again\n");
   });
 
+  it("does not repeat a streamed message when another event comes between", () => {
+    const out = new PassThrough();
+    let text = "";
+    out.on("data", (d) => (text += d));
+    const r = new Renderer(out);
+    r.event({ type: "agent.message_delta", data: { text: "Working" } });
+    r.event({ type: "user.interrupt", data: {} });
+    r.event({ type: "agent.message", data: { text: "Working" } });
+    expect(text).toBe("bob> Working\n· you interrupted the turn\n");
+  });
+
   it("skips a delta that arrives after the turn went idle", () => {
     const out = new PassThrough();
     let text = "";

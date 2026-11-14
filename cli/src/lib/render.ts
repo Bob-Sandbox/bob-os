@@ -101,7 +101,11 @@ export class Renderer {
   constructor(private out: NodeJS.WritableStream = process.stdout) {}
 
   event(ev: SessionEvent): void {
-    if (ev.type === "session.state") this.running = ev.data?.state === "running";
+    if (ev.type === "session.state") {
+      this.running = ev.data?.state === "running";
+      // A new turn starts a new message.
+      if (this.running) this.streamed = "";
+    }
     if (ev.type === "agent.message_delta") {
       const text = String(ev.data?.text ?? "");
       if (!text || !this.running) return;
@@ -126,9 +130,9 @@ export class Renderer {
     this.line(line);
   }
 
+  /** Print a full line. Text streamed so far stays known, so the stored message is not repeated. */
   line(text: string): void {
     this.endLine();
-    this.streamed = "";
     this.out.write(text + "\n");
   }
 

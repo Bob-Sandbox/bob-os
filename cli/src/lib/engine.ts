@@ -107,7 +107,7 @@ export function stackNames(project: string): StackNames {
 
 export const SERVER_PORT_IN_CONTAINER = 7700;
 export const CHECKPOINT_DIR = "/var/lib/bobos/checkpoints";
-export const POSTGRES_IMAGE = "postgres:17";
+export const POSTGRES_IMAGE = "docker.io/library/postgres:17";
 
 export function serverImage(version: string): string {
   return `bobos-server:${version}`;
@@ -123,6 +123,13 @@ export interface ServerSpec {
   socket: string;
   dbPassword: string;
   fakeBob?: boolean;
+  /** The engine CLI that the server uses inside its container. */
+  serverEngine: "podman-remote" | "docker";
+  /**
+   * The sandbox image as the engine names it. Podman stores local builds as
+   * `localhost/<name>`, and the server must use that name.
+   */
+  sandboxRef?: string;
 }
 
 /**
@@ -147,6 +154,7 @@ export const commands = {
     "volume", "create", "--label", `bobos.project=${project}`, name,
   ],
   imageExists: (image: string) => ["image", "inspect", image],
+  imageRef: (image: string) => ["image", "inspect", "--format", "{{index .RepoTags 0}}", image],
   containerInspect: (name: string) => ["container", "inspect", name],
   start: (name: string) => ["start", name],
   stop: (name: string) => ["stop", "-t", "10", name],
@@ -192,7 +200,9 @@ export const commands = {
       "-v", `${n.checkpointVolume}:${CHECKPOINT_DIR}`,
       "--security-opt", "label=disable",
       "-e", "DOCKER_HOST=unix:///var/run/docker.sock",
-      "-e", `BOBOS_SANDBOX_IMAGE=${sandboxImage(s.version)}`,
+      "-e", "CONTAINER_HOST=unix:///var/run/docker.sock",
+      "-e", `BOBOS_ENGINE=${s.serverEngine}`,
+      "-e", `BOBOS_SANDBOX_IMAGE=${s.sandboxRef ?? sandboxImage(s.version)}`,
       "-e", `BOBOS_CHECKPOINT_DIR=${CHECKPOINT_DIR}`,
       "-e", `BOBOS_PROJECT=${s.project}`,
     ];
