@@ -13,7 +13,7 @@ import pytest
 
 from conftest import running_app
 from test_api import wait_idle
-from test_integration import backend, settings  # noqa: F401  (fixtures)
+from test_integration import _remove_shared_network, backend, settings  # noqa: F401  (fixtures)
 
 pytestmark = pytest.mark.paid
 
