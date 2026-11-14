@@ -1,0 +1,59 @@
+import { commands, databaseUrl, SERVER_SECRET_VARS, stackNames } from "../src/lib/engine.js";
+
+describe("engine commands", () => {
+  it("uses the CONTRACTS names for the default project", () => {
+    expect(stackNames("bobos")).toEqual({
+      network: "bobos",
+      pgVolume: "bobos-pgdata",
+      checkpointVolume: "bobos-checkpoints",
+      postgres: "bobos-postgres",
+      server: "bobos-server",
+      sandboxPrefix: "bobos-sbx-",
+    });
+  });
+
+  it("prefixes every resource with the project", () => {
+    const n = stackNames("bobos-cli-test");
+    expect(Object.values(n).every((v) => v.startsWith("bobos-cli-test"))).toBe(true);
+  });
+
+  it("builds the server command without secret values on the command line", () => {
+    const args = commands.serverRun({
+      project: "bobos-cli-test",
+      port: 7711,
+      version: "0.1.0",
+      socket: "/run/podman/podman.sock",
+      dbPassword: "s3cret",
+      fakeBob: true,
+    });
+    const line = args.join(" ");
+    expect(args.slice(0, 2)).toEqual(["run", "-d"]);
+    expect(line).toContain("--name bobos-cli-test-server");
+    expect(line).toContain("--network bobos-cli-test");
+    expect(line).toContain("-p 127.0.0.1:7711:7700");
+    expect(line).toContain("-v /run/podman/podman.sock:/var/run/docker.sock");
+    expect(line).toContain("-v bobos-cli-test-checkpoints:/var/lib/bobos/checkpoints");
+    expect(line).toContain("-e DOCKER_HOST=unix:///var/run/docker.sock");
+    expect(line).toContain("-e BOBOS_SANDBOX_IMAGE=bobos-sandbox:0.1.0");
+    expect(line).toContain("-e BOBOS_FAKE_BOB=1");
+    for (const v of SERVER_SECRET_VARS) {
+      const i = args.indexOf(v);
+      expect(i).toBeGreaterThan(0);
+      expect(args[i - 1]).toBe("-e");
+    }
+    expect(line).not.toContain("s3cret");
+    expect(args.at(-1)).toBe("bobos-server:0.1.0");
+  });
+
+  it("builds the Postgres command with the password from the environment", () => {
+    const args = commands.postgresRun("bobos");
+    expect(args).toContain("postgres:17");
+    expect(args).toContain("bobos-pgdata:/var/lib/postgresql/data");
+    expect(args).toContain("POSTGRES_PASSWORD");
+    expect(args.join(" ")).not.toMatch(/-p /);
+  });
+
+  it("points the database URL at the Postgres container", () => {
+    expect(databaseUrl("bobos", "pw")).toBe("postgresql://bobos:pw@bobos-postgres:5432/bobos");
+  });
+});
