@@ -3,16 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
+import subprocess
+from typing import Any
+
+# The OCI label with the release version; every Bob OS image carries it (images/README.md).
+VERSION_LABEL = "org.opencontainers.image.version"
 
 
 def detect(configured: str | None) -> str:
+    """The configured CLI, else the first installed one that answers. The server image has both
+    podman-remote and docker: on a Podman socket only podman-remote speaks the full API, on a
+    Docker socket only docker answers, so the one that answers wins."""
     if configured:
         return configured
-    for candidate in ("podman", "podman-remote", "docker"):
-        if shutil.which(candidate):
-            return candidate
-    return "podman"
+    found = [c for c in ("podman", "podman-remote", "docker") if shutil.which(c)]
+    for candidate in found:
+        try:
+            if subprocess.run([candidate, "version"], capture_output=True, timeout=15).returncode == 0:
+                return candidate
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return found[0] if found else "podman"
 
 
 async def run(binary: str, *args: str, stdin: bytes | None = None, timeout: float = 60) -> tuple[int, str]:
@@ -49,3 +62,41 @@ async def ok(binary: str) -> bool:
 async def image_exists(binary: str, image: str) -> bool:
     code, _ = await run(binary, "image", "inspect", image, timeout=30)
     return code == 0
+
+
+async def image_labels(binary: str, image: str) -> dict[str, str] | None:
+    """The labels of a local image; None when the engine does not have it."""
+    code, out = await run(binary, "image", "inspect", "--format", "{{json .Config.Labels}}", image, timeout=30)
+    if code != 0:
+        return None
+    try:
+        return json.loads(out.strip().splitlines()[-1]) or {}
+    except (ValueError, IndexError):
+        return {}
+
+
+def parse_ps(output: str) -> list[dict[str, Any]]:
+    """`ps --format json` of Podman (one JSON array, Labels a map, Names a list) or Docker (one
+    object per line, Labels a "k=v,k=v" string, Names a string), as {name, state, labels}."""
+    text = output.strip()
+    if not text:
+        return []
+    try:
+        items = json.loads(text) if text.startswith("[") else [json.loads(line) for line in text.splitlines() if line.strip()]
+    except ValueError:
+        return []
+    result = []
+    for item in items:
+        names = item.get("Names")
+        name = names[0] if isinstance(names, list) and names else names
+        labels = item.get("Labels") or {}
+        if isinstance(labels, str):
+            labels = dict(pair.split("=", 1) for pair in labels.split(",") if "=" in pair)
+        result.append({"name": name, "state": str(item.get("State", "")).lower(), "labels": labels})
+    return result
+
+
+async def containers(binary: str, label: str) -> list[dict[str, Any]]:
+    """Every container (running or not) that carries the label `key=value`."""
+    code, out = await run(binary, "ps", "-a", "--filter", f"label={label}", "--format", "json", timeout=30)
+    return parse_ps(out) if code == 0 else []

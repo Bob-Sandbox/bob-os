@@ -2,9 +2,9 @@
 Bob mode (no credits). Run with `uv run pytest -m integration`.
 
 Each test runs on both backends:
-- native: `NativeBobAgent`, image BOBOS_TEST_NATIVE_IMAGE (default localhost/bobos-sandbox-native:0.1.0),
+- native: `NativeBobAgent`, image BOBOS_TEST_NATIVE_IMAGE (default localhost/bobos-sandbox:<version>),
   works on unpatched Agno;
-- agno: `BobAgent` in Agno's sandbox, image BOBOS_TEST_IMAGE (default localhost/bobos-sandbox:0.1.0),
+- agno: `BobAgent` in Agno's sandbox, image BOBOS_TEST_IMAGE (default localhost/bobos-sandbox:<version>-agno),
   skipped unless the venv's Agno carries the patches (runtime/agno-patches/apply.sh).
 BOBOS_TEST_BACKENDS=native (or agno) limits the run. Sandbox resources are named bobos-dev-it-sbx-*.
 """
@@ -19,14 +19,15 @@ import tempfile
 
 import pytest
 
+from bobos_server import __version__
 from conftest import make_settings, running_app
 from test_api import types, wait_idle
 
 pytestmark = pytest.mark.integration
 
 IMAGES = {
-    "agno": os.environ.get("BOBOS_TEST_IMAGE", "localhost/bobos-sandbox:0.1.0"),
-    "native": os.environ.get("BOBOS_TEST_NATIVE_IMAGE", "localhost/bobos-sandbox-native:0.1.0"),
+    "agno": os.environ.get("BOBOS_TEST_IMAGE", f"localhost/bobos-sandbox:{__version__}-agno"),
+    "native": os.environ.get("BOBOS_TEST_NATIVE_IMAGE", f"localhost/bobos-sandbox:{__version__}"),
 }
 BACKENDS = [b for b in os.environ.get("BOBOS_TEST_BACKENDS", "native,agno").split(",") if b]
 ENGINE = os.environ.get("BOBOS_ENGINE") or shutil.which("podman") and "podman" or "docker"

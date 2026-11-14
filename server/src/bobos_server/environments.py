@@ -263,19 +263,21 @@ class EnvironmentStore:
         task = self._builds.get(name)
         return task is not None and not task.done()
 
-    def _start_build(self, spec, spec_hash, base, image) -> None:
+    def _start_build(self, spec, spec_hash, base, image, fresh: bool = False) -> None:
         previous = self._builds.get(spec["name"])
         if previous is not None and not previous.done():
             previous.cancel()
-        self._builds[spec["name"]] = asyncio.create_task(self._build(spec, spec_hash, base, image))
+        self._builds[spec["name"]] = asyncio.create_task(self._build(spec, spec_hash, base, image, fresh))
 
-    async def _build(self, spec, spec_hash, base, image) -> None:
-        log.info("building environment %s as %s", spec["name"], image)
+    async def _build(self, spec, spec_hash, base, image, fresh: bool = False) -> None:
+        log.info("building environment %s as %s%s", spec["name"], image, " (no cache)" if fresh else "")
         try:
+            # The context holds only the generated Containerfile: the build needs the base image
+            # (pulled when missing), not the Bob OS sources.
             with tempfile.TemporaryDirectory(prefix="bobos-env-") as context:
                 Path(context, "Containerfile").write_text(containerfile(base, spec["packages"]))
-                code, output = await eng.run(self.binary, "build", "-t", image, "-f",
-                                             str(Path(context, "Containerfile")), context, timeout=1800)
+                code, output = await eng.run(self.binary, "build", *(["--no-cache"] if fresh else []), "-t", image,
+                                             "-f", str(Path(context, "Containerfile")), context, timeout=1800)
         except asyncio.CancelledError:
             raise  # superseded by a newer apply, which owns the row now
         except Exception as error:  # a build that cannot even run must not stay `building`
@@ -285,6 +287,21 @@ class EnvironmentStore:
         status = "ready" if code == 0 else "failed"
         log.info("environment %s build %s", spec["name"], status)
         await db.off_loop(self._set_status, spec["name"], spec_hash, status, tail)
+
+    async def rebuild(self, name: str) -> dict[str, Any]:
+        """Build the environment image again without the build cache, so packages are fetched anew."""
+        row = await db.off_loop(self._row, name)
+        if row is None:
+            raise not_found("Environment", name)
+        if row["archived"]:
+            raise ApiError(409, "environment_archived", f"Environment {name!r} is archived")
+        spec = row["spec"]
+        if not spec.get("packages"):
+            raise ApiError(409, "nothing_to_build",
+                           f"Environment {name!r} has no packages: it uses the image {row['image']} as it is")
+        await db.off_loop(self._set_status, name, row["spec_hash"], "building", None)
+        self._start_build(spec, row["spec_hash"], self._base(spec), row["image"], fresh=True)
+        return await db.off_loop(self.get, name)
 
     async def resume_builds(self) -> None:
         """A build that a restart cut off starts again."""
