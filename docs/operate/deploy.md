@@ -1,0 +1,269 @@
+# Deploy Bob OS on a server
+
+This guide deploys Bob OS on one Linux server for a team: RHEL 9 with rootless Podman. At the end, the server runs Postgres and the Bob OS server, a user on another machine connects with `bobos login`, and `bobos-admin doctor` passes. The `bobos` CLI is not needed on the server.
+
+We do this in two parts. First the smallest setup that works, reachable only from the server itself. Then the hardening: TLS, start at boot and the firewall.
+
+## What you need
+
+| Item | Check |
+|---|---|
+| RHEL 9 (or another Linux with systemd) | `cat /etc/redhat-release` |
+| A normal user that will run Bob OS, with `sudo` | `id` |
+| Podman 4.9 or later and a compose provider | `podman --version`, `podman compose version` |
+| The GitHub CLI, signed in, with access to the `Bob-Sandbox/bob-os` releases | `gh release list --repo Bob-Sandbox/bob-os` lists `v0.2.0` |
+| A GitHub token with `read:packages`, for the private images | |
+| About 10 GB of free disk for images, the database and session volumes | `df -h ~` |
+
+Install Podman and a compose provider if they are missing:
+
+```bash
+sudo dnf install -y podman podman-compose
+```
+
+Run every command below as the Bob OS user, not as root, unless it starts with `sudo`.
+
+## Part 1: the smallest working setup
+
+### Start the Podman socket
+
+The server starts a sandbox container for each session turn through the Podman socket of your user:
+
+```bash
+systemctl --user enable --now podman.socket
+ls -l /run/user/$(id -u)/podman/podman.sock
+```
+
+The `ls` command shows the socket file.
+
+### Keep your containers running after you log out
+
+Without this, systemd stops your user's containers when you log out:
+
+```bash
+sudo loginctl enable-linger $USER
+```
+
+### Sign in to the registry
+
+The images are private. Sign in with your GitHub user name, and paste the token as the password:
+
+```bash
+podman login ghcr.io -u <your-github-user>
+```
+
+### Get the bundle
+
+Download the deployment bundle of the release and unpack it:
+
+```bash
+gh release download v0.2.0 --repo Bob-Sandbox/bob-os --pattern 'bobos-deploy-*.tar.gz'
+tar xzf bobos-deploy-0.2.0.tar.gz && cd bobos-deploy-0.2.0
+```
+
+The folder holds `compose.yaml` (Postgres, a one-time `migrate` step and the server), `compose.sandboxes.yaml` (pulls the sandbox image ahead of the first session), `.env.example` and `README.md`.
+
+### Create `.env`
+
+Copy the example and make it private:
+
+```bash
+cp .env.example .env && chmod 600 .env
+```
+
+Create the three secrets. Each command prints one value:
+
+```bash
+podman run --rm ghcr.io/bob-sandbox/bobos-server:0.2.0 bobos-admin token create
+podman run --rm ghcr.io/bob-sandbox/bobos-server:0.2.0 bobos-admin vault create-key
+openssl rand -base64 24
+```
+
+Put them in `.env`, together with the socket path of your user. Replace `1000` with the output of `id -u`:
+
+```bash
+BOBOS_API_TOKEN=<output of token create>
+BOBOS_VAULT_KEY=<output of vault create-key>
+POSTGRES_PASSWORD=<output of openssl>
+BOBOS_ENGINE_SOCKET=/run/user/1000/podman/podman.sock
+```
+
+Leave the other lines as they are. `BOBOS_VERSION=0.2.0` selects both images. Every setting is explained by a comment in `.env.example`.
+
+> **Warning:** Keep a copy of `BOBOS_VAULT_KEY` in a safe place, apart from the server. Without it, the stored secrets cannot be read, also not from a backup.
+
+### Start Bob OS
+
+```bash
+podman compose -f compose.yaml -f compose.sandboxes.yaml up -d
+```
+
+The first start pulls the images, which takes a few minutes. Postgres starts, `migrate` prepares the database and exits, then the server starts.
+
+### Check it works
+
+The server answers on `127.0.0.1:7700`:
+
+```bash
+curl -s http://127.0.0.1:7700/v1/health
+```
+
+```json
+{"status":"ok","version":"0.2.0","sandbox_image":"ghcr.io/bob-sandbox/bobos-sandbox:0.2.0","engine":"ok","database":"ok",...}
+```
+
+Run the full check:
+
+```bash
+podman compose exec -T server bobos-admin doctor
+```
+
+```text
+ok    configuration: stack bobos, backend native, sandbox image ghcr.io/bob-sandbox/bobos-sandbox:0.2.0
+ok    database: reachable, schema version 2
+ok    vault: 0 secrets open with BOBOS_VAULT_KEY
+ok    engine: podman-remote answers
+ok    sandbox image: ghcr.io/bob-sandbox/bobos-sandbox:0.2.0 present, version 0.2.0
+```
+
+Every line starts with `ok`, and the exit code is 0.
+
+### Give a user access
+
+A user needs the server's URL and the API token (`BOBOS_API_TOKEN` from `.env`). Give the token through a secure channel. On their own machine, the user installs the CLI from the release and logs in:
+
+```bash
+gh release download v0.2.0 --repo Bob-Sandbox/bob-os --pattern 'bobos-0.2.0.tgz'
+npm install -g ./bobos-0.2.0.tgz
+bobos login https://bobos.example.com --name team
+bobos secrets set BOB_API_KEY
+```
+
+`bobos login` asks for the token with a hidden prompt, checks it, and makes the server current. `--token-stdin` reads it from stdin instead. `bobos console` opens the web console at `<url>/console/`.
+
+Until you finish Part 2, the API listens only on `127.0.0.1` of the server. A user can test from the server itself with `bobos login http://127.0.0.1:7700`.
+
+One Bob OS installation has one API token and one vault. Everyone with the token sees every agent, session and secret name.
+
+## Part 2: hardening
+
+Read [Security](../security.md) first. It says what the sandbox isolates and what it does not.
+
+### TLS with a reverse proxy
+
+TLS is not part of the bundle. Keep `BOBOS_BIND=127.0.0.1` in `.env`, and put a proxy on the same host in front. The event stream (`/v1/sessions/{id}/events/stream`) uses server-sent events, so the proxy must not buffer it and must allow long reads.
+
+Caddy gets a certificate by itself:
+
+```text
+bobos.example.com {
+    reverse_proxy 127.0.0.1:7700 {
+        flush_interval -1
+    }
+}
+```
+
+nginx:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name bobos.example.com;
+    ssl_certificate     /etc/pki/tls/certs/bobos.crt;
+    ssl_certificate_key /etc/pki/tls/private/bobos.key;
+    client_max_body_size 10m;
+    location / {
+        proxy_pass http://127.0.0.1:7700;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+    }
+}
+```
+
+On RHEL, let nginx connect to the local port:
+
+```bash
+sudo setsebool -P httpd_can_network_connect 1
+```
+
+### Start at boot
+
+Rootless Podman does not start containers at boot by itself, even with `restart: unless-stopped`. Create a user unit, `~/.config/systemd/user/bobos.service`:
+
+```ini
+[Unit]
+Description=Bob OS
+Wants=network-online.target podman.socket
+After=network-online.target podman.socket
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=%h/bobos-deploy-0.2.0
+ExecStart=/usr/bin/podman compose -f compose.yaml -f compose.sandboxes.yaml up -d
+ExecStop=/usr/bin/podman compose -f compose.yaml -f compose.sandboxes.yaml stop
+
+[Install]
+WantedBy=default.target
+```
+
+Enable it:
+
+```bash
+systemctl --user daemon-reload && systemctl --user enable bobos.service
+```
+
+With linger on, your user's systemd starts at boot and runs the unit.
+
+### Firewall
+
+Open only the proxy's port. The API port stays on `127.0.0.1`:
+
+```bash
+sudo firewall-cmd --permanent --add-service=https
+sudo firewall-cmd --reload
+```
+
+Do not set `BOBOS_BIND=0.0.0.0` on an untrusted network: the API token would cross the network in plain text.
+
+### SELinux
+
+`compose.yaml` runs the server container with `security_opt: label=disable`, because a container with a normal SELinux label cannot open the host's Podman socket. Only the server gets this. If you mount more host files into the server, for example for `BOBOS_API_TOKEN_FILE`, add `:z` to those volume entries. Never relabel the socket itself with `:z` or `:Z`: that breaks Podman.
+
+## Docker
+
+The bundle works the same with Docker. Set `BOBOS_ENGINE_SOCKET=/var/run/docker.sock` in `.env`, and use `docker` in place of `podman`:
+
+```bash
+docker run --rm ghcr.io/bob-sandbox/bobos-server:0.2.0 bobos-admin token create
+docker compose -f compose.yaml -f compose.sandboxes.yaml up -d
+```
+
+The server finds out by itself whether the socket is Podman's or Docker's. Docker starts the containers at boot when the Docker service is enabled.
+
+## Remove Bob OS
+
+Stop and remove the containers. The data is kept:
+
+```bash
+podman compose -f compose.yaml -f compose.sandboxes.yaml down
+```
+
+To delete all data as well, remove the volumes, the session volumes and the environment images of the stack (`bobos` here):
+
+```bash
+podman compose -f compose.yaml -f compose.sandboxes.yaml down --volumes
+podman ps -a --filter name=^bobos-sbx- -q | xargs -r podman rm -f
+podman volume ls --filter name=^bobos-sbx- -q | xargs -r podman volume rm
+podman network ls --filter name=^bobos-sbx- -q | xargs -r podman network rm
+podman images --format '{{.Repository}}:{{.Tag}}' | grep -E '^(localhost/)?bobos-env-' | xargs -r podman rmi
+```
+
+## Next steps
+
+- [bobos-admin](admin.md): upgrade, back up and restore, rotate the vault key and the API token.
+- [Troubleshooting](../troubleshooting.md): the error messages and their fixes.
+- [Release and pipeline](release-and-pipeline.md): deploy a release with the `deploy.yml` workflow.

@@ -39,7 +39,7 @@ The folder `deploy/` is the bundle. A release ships it as `bobos-deploy-<version
 | `deploy/compose.yaml` | Postgres, a one-shot `migrate` service, and the server. |
 | `deploy/compose.sandboxes.yaml` | Reserved for the sandbox runner (phase 2, section 7). In phase 1 it holds only a one-shot service that pulls the sandbox image, so that the first session does not wait for a download. |
 | `deploy/.env.example` | Every setting, with a comment for each. Copied to `.env` by the operator. |
-| `deploy/README.md` | How to deploy, upgrade, back up and remove, on RHEL with Podman and on Docker. |
+| `deploy/README.md` | What the files are and the five commands. The full guide is `docs/operate/deploy.md`. |
 
 Services in `compose.yaml`:
 
@@ -67,7 +67,7 @@ Settings in `.env`:
 
 A secret may also be given as a file: `BOBOS_API_TOKEN_FILE` and `BOBOS_VAULT_KEY_FILE`.
 
-TLS is not part of the bundle. `deploy/README.md` shows a reverse proxy in front of the server.
+TLS is not part of the bundle. `docs/operate/deploy.md` shows a reverse proxy in front of the server.
 
 ## 4. `bobos-admin`
 
