@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { Badge, Button, Confirm, Empty, ErrorBox, Facts, Json, Loading, RawJson, StatePill, Tabs, downloadText } from "../components/ui";
+import { Logo } from "../components/Layout";
 import { DiffView, Markdown } from "../components/views";
 import type { PendingApproval, Session, SessionEvent, SessionResult } from "../lib/api";
 import { dateTime, duration, money, time } from "../lib/format";
@@ -174,7 +175,7 @@ function TranscriptPane({ session, transcript, onSession }: { session: Session; 
         {transcript.items.map((item) => <TranscriptItem key={item.key} item={item} session={session} pending={pending} onSession={onSession} />)}
         {transcript.live && (
           <div className="msg msg-agent">
-            <div className="msg-author">Bob</div>
+            <div className="msg-author"><Logo size={18} />Bob</div>
             <Markdown text={transcript.live} live />
           </div>
         )}
@@ -197,7 +198,7 @@ function TranscriptItem({ item, session, pending, onSession }: { item: Item; ses
     case "agent":
       return (
         <div className="msg msg-agent">
-          <div className="msg-author">Bob <span className="msg-time">{time(item.at)}</span></div>
+          <div className="msg-author"><Logo size={18} />Bob <span className="msg-time">{time(item.at)}</span></div>
           <Markdown text={item.text} />
         </div>
       );

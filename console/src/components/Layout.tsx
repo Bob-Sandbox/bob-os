@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { NavLink } from "react-router";
 import type { Health } from "../lib/api";
+import logoUrl from "../assets/bob-logo.png";
 import { applyTheme, findTheme, savedTheme, themes } from "../theme/themes";
 
 export const HealthContext = createContext<{ health?: Health; error?: Error }>({});
@@ -16,18 +17,15 @@ const NAV = [
   { to: "/platform", label: "Platform", icon: "M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01" },
 ];
 
-export function Logo() {
+/** The Bob logo, drawn through a mask in the theme's logo color (the file is white only). */
+export function Logo({ size = 30, className = "" }: { size?: number; className?: string }) {
   return (
-    <svg className="logo-mark" viewBox="0 0 32 32" aria-hidden>
-      <defs>
-        <linearGradient id="bob-grad" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="var(--accent-from)" />
-          <stop offset="1" stopColor="var(--accent-to)" />
-        </linearGradient>
-      </defs>
-      <path d="M9 6h8.5a5 5 0 0 1 3.2 8.8A5.3 5.3 0 0 1 18 25H9z" fill="url(#bob-grad)" />
-      <path d="M13 10v4h4a2 2 0 0 0 0-4zm0 7.5V21h4.6a1.9 1.9 0 0 0 0-3.8z" fill="var(--bg-panel)" />
-    </svg>
+    <span
+      className={`bob-mark ${className}`}
+      role="img"
+      aria-label="Bob"
+      style={{ width: size, height: size, WebkitMaskImage: `url(${logoUrl})`, maskImage: `url(${logoUrl})` }}
+    />
   );
 }
 

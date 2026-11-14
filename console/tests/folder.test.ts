@@ -135,7 +135,13 @@ describe("loadDefinitions", () => {
   });
 
   it("picks up child folders with an agent.md, as in examples/", () => {
-    const files = fromDisk(EXAMPLES, "examples");
+    // The examples folder, limited to the examples this test knows.
+    const files: FileTree = new Map([
+      ...fromDisk(join(EXAMPLES, "hello"), "examples/hello"),
+      ...fromDisk(join(EXAMPLES, "pr-reviewer"), "examples/pr-reviewer"),
+      ["examples/environments/python-dev.yaml", new Uint8Array(readFileSync(join(EXAMPLES, "environments", "python-dev.yaml")))],
+      ["examples/README.md", new TextEncoder().encode("readme")],
+    ]);
     expect(loadDefinitions(new Tree(files), pickedRoot(files)).map((x) => `${x.kind}:${x.name}`)).toEqual([
       "environment:python-dev", "agent:hello", "agent:pr-reviewer",
     ]);

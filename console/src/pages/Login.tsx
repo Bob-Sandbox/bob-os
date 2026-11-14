@@ -29,7 +29,7 @@ export function Login({ onToken, expired }: { onToken: (token: string) => void; 
     <div className="login">
       <form className="login-card" onSubmit={submit}>
         <div className="brand login-brand">
-          <Logo />
+          <Logo size={40} />
           <div className="brand-text">
             <span className="brand-name">Bob OS</span>
             <span className="brand-sub">Console</span>

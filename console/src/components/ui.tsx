@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { Logo } from "./Layout";
 import { ApiError } from "../lib/api";
 import { sessionStatus } from "../lib/format";
 import type { Session } from "../lib/api";
@@ -66,6 +67,7 @@ export function Loading({ label = "Loading" }: { label?: string }) {
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <div className="empty">
+      <Logo size={36} className="bob-mark-muted" />
       <div className="empty-title">{title}</div>
       {children && <div className="empty-text">{children}</div>}
     </div>

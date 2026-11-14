@@ -60,6 +60,7 @@ export const bobDark: Theme = {
     "user-bubble": "rgba(120, 169, 255, 0.2)", // Bob webview --user-request
     badge: "#4d4d4d", // badge.background
     shadow: "#0000005c", // widget.shadow
+    logo: "#ffffff", // the Bob logo is drawn white (activityBar.foreground)
   },
 };
 
@@ -106,6 +107,7 @@ export const bobLight: Theme = {
     "user-bubble": "#edf5ff", // Carbon blue 10
     badge: "#e0e0e0",
     shadow: "#00000029",
+    logo: "#161616", // the white Bob logo, drawn in the text color
   },
 };
 
