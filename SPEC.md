@@ -238,13 +238,15 @@ Because secrets are inside the sandbox, the network rules of the environment are
 
 A container can stop at any time: when the session is idle, when the machine restarts, or when something fails. A session must not be lost when its container stops.
 
-Bob keeps its own session data inside the sandbox. Bob OS builds on that data:
+Bob keeps its own session data in its home folder. Bob OS builds on that data:
 
-- Bob OS saves Bob's session data in its database as the session runs.
-- Bob OS keeps the workspace files on storage that outlives the container.
-- To continue a session, Bob OS starts a new sandbox, restores the workspace and Bob's session data, and Bob resumes the conversation.
+- Each session has two volumes that outlive every container: one for the workspace, and one for Bob's home folder with Bob's session data.
+- The database holds the event log, the session record, and the id of Bob's session.
+- To continue a session, Bob OS starts a new container on the same two volumes, and Bob resumes the conversation.
 
-This makes the database the durable record of a session, together with the event log. The sandbox can be replaced.
+The volumes and the event log are the durable record of a session. The container can be replaced. Archiving a session removes its volumes.
+
+**Changed in the MVP, to be confirmed by Adam.** The first version of this section said that Bob OS saves Bob's session data in its database. The sandbox that was built keeps it on a volume. On one machine this is as durable, and it avoids an archive and a restore on every turn. A deployment on several machines will need the data in shared storage.
 
 ### The life of a sandbox
 
@@ -253,13 +255,20 @@ This makes the database the durable record of a session, together with the event
 3. Bob OS prepares the workspace: it clones the attached repository and puts the agent's files into the `.bob` folder.
 4. Bob OS supplies the variables and secrets, and starts Bob with the task.
 5. The runner in the sandbox connects outward to the server and sends every event.
-6. When Bob finishes a turn, the session goes idle. After a short time the container stops. The session data and the workspace stay.
-7. When the user sends a new message, Bob OS starts a new container, restores the session, and Bob continues.
+6. When Bob finishes a turn, the session goes idle and the container is removed. The two volumes stay.
+7. When the user sends a new message, Bob OS starts a new container on the same volumes, and Bob continues.
+
+### Network
+
+- A sandbox can reach the internet. It cannot reach other sandboxes, the Bob OS server, the database, or the machine that it runs on.
+- An environment can be restricted to a list of hosts. Bob OS adds the hosts that Bob needs: the repository's host and Bob's own service hosts.
+- Before Bob starts, the sandbox checks that these rules are active. If the check fails, the turn ends and Bob does not run.
 
 ### In the MVP
 
-- Sandboxes are Docker or Podman containers on one machine.
-- The server starts the containers itself.
+- Sandboxes are Podman or Docker containers on one machine. Only Podman is tested.
+- The server starts the containers itself, one for each turn.
+- A restricted list works by IP address, resolved when a turn starts. DNS stays open.
 
 ## Sessions
 
@@ -319,7 +328,7 @@ When a turn is complete, the session has:
 - **The changes:** the files that Bob changed in the workspace. Bob works on a branch of its own for the session, so the changes are easy to see and to take.
 - **The usage:** cost, number of turns, and duration.
 
-**Open point:** how the changes leave the sandbox. The options are that Bob OS pushes the session's branch to the repository, or that the user downloads the changes as a patch. Pushing needs a git credential from the vault.
+The changes leave the sandbox in two ways. The user can download them as a patch at any time. The user can also ask Bob OS to push the session's branch to the repository, which needs a git credential in the vault under the name `GIT_TOKEN`.
 
 ## The `bobos` CLI
 
@@ -349,7 +358,7 @@ bobos sessions result <session>            # the answer and the changes
 | **Agents** | `agents list`, `get`, `versions`, `archive` | See and manage agents. |
 | **Environments** | `environments list`, `get`, `archive` | See and manage environments. |
 | **Secrets** | `secrets set`, `list`, `delete` | Manage the vault. A value can be set but not read back. |
-| **Sessions** | `sessions start`, `list`, `get`, `connect`, `send`, `interrupt`, `events`, `result`, `archive` | Run and follow sessions. |
+| **Sessions** | `sessions start`, `list`, `get`, `connect`, `send`, `interrupt`, `approve`, `deny`, `events`, `result`, `push`, `archive` | Run and follow sessions. |
 
 ### `sessions connect`
 
@@ -418,7 +427,7 @@ We extend Agno where Bob OS needs something that Agno does not have. We do not w
 | From | What |
 |---|---|
 | **AgentOS** | The API server, sessions and runs, approvals, the durable job queue, event streaming, and stored agent definitions with versions. |
-| **Agno's sandbox** | The pattern for running a whole external agent in one container for each session, with checkpoints of the workspace and of the agent's own session data. Agno has this for its Claude Code and Codex agents. It is the starting point, and we adapt it. |
+| **Agno's sandbox** | The pattern only: a whole external agent in a container, with the session carried from turn to turn. Bob OS has its own sandbox code and uses Agno exactly as released, with no patches. A second backend that runs on Agno's sandbox code, with patches to Agno, is kept as an option. |
 | **bob-agent-sdk** | The Bob harness, and `BobAgent`, which already serves Bob through the AgentOS API. |
 | **Ixora** | Manifest-based, dynamic agents: a manifest is compiled into a stored agent definition, with draft and published versions. Also the CLI patterns for running and driving a self-hosted stack. |
 
@@ -426,7 +435,7 @@ We extend Agno where Bob OS needs something that Agno does not have. We do not w
 
 | Piece | Why |
 |---|---|
-| **Bob as a sandboxed agent** | Agno's sandbox accepts only its Claude Code and Codex agents. We extend it to run Bob. |
+| **The sandbox** | A container manager, a runner that executes one turn of Bob inside the container, a firewall for each turn, and the AgentOS agent that drives them. Agno's own sandbox accepts only its Claude Code and Codex agents and needs changes for Podman. |
 | **The base image** | An image with Bob Shell and the runner. |
 | **The manifest compiler** | It turns `agent.md` and its folder into a stored agent definition. It follows the Ixora rule: the manifest is an input format, and only the compiled definition is stored. |
 | **Environments** | AgentOS has no environment resource. A sandbox is defined in server code. Bob OS makes it a resource that a user defines in a file. |
@@ -454,8 +463,9 @@ We extend Agno where Bob OS needs something that Agno does not have. We do not w
 
 ### Known risks
 
-- Agno's sandbox is new in version 3.2, and much of it is internal code. Upstream changes can affect us.
-- Agno's Docker sandbox is not yet tested with Podman.
+- Bob OS uses some internal Agno code for external agents and human approval. Upstream changes can affect us. It no longer depends on Agno's sandbox code.
+- Bob OS is tested on Podman only. Docker is not tested.
+- Bob drops an invalid subagent file without a message. Bob OS checks subagent files itself when an agent is applied. It has no such check for skills and modes yet.
 
 ## How we use this document
 
