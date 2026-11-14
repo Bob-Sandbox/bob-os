@@ -98,14 +98,15 @@ wait_healthy() {
     return 1
 }
 
+# Called in an `if`, where `set -e` does not apply: every step needs its own `|| return 1`.
 deploy() {
-    activate "$1"
-    log "pull"; compose pull
-    log "migrate"; compose run --rm -T migrate
-    log "start"; compose up -d
+    activate "$1" || return 1
+    log "pull"; compose pull || return 1
+    log "migrate"; compose run --rm -T migrate || return 1
+    log "start"; compose up -d || return 1
     log "wait for $health_url"; wait_healthy || { echo "the server did not become healthy" >&2; return 1; }
-    log "doctor"; compose exec -T server bobos-admin doctor
-    log "version"; compose exec -T server bobos-admin version
+    log "doctor"; compose exec -T server bobos-admin doctor || return 1
+    log "version"; compose exec -T server bobos-admin version || return 1
 }
 
 if deploy "$version"; then
