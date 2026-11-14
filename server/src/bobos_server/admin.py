@@ -56,11 +56,20 @@ def _db_error(error: OperationalError) -> Failure:
 
 
 def cmd_migrate(args: argparse.Namespace) -> int:
+    import time
+
     engine = _engine(_settings(need_secrets=False))
+    deadline = time.monotonic() + args.wait
     try:
-        done = migrations.migrate(engine)
-    except OperationalError as error:
-        raise _db_error(error) from None
+        while True:
+            try:
+                done = migrations.migrate(engine)
+                break
+            except OperationalError as error:
+                if time.monotonic() >= deadline:
+                    raise _db_error(error) from None
+                print("waiting for the database ...", file=sys.stderr)
+                time.sleep(2)
     except migrations.SchemaError as error:
         raise Failure(str(error)) from None
     finally:
@@ -270,7 +279,10 @@ def cmd_version(args: argparse.Namespace) -> int:
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="bobos-admin", description="Operate a Bob OS installation.")
     sub = p.add_subparsers(dest="command", required=True)
-    sub.add_parser("migrate", help="create or update the database schema (safe to run again)").set_defaults(fn=cmd_migrate)
+    migrate = sub.add_parser("migrate", help="create or update the database schema (safe to run again)")
+    migrate.add_argument("--wait", type=int, default=0, metavar="SECONDS",
+                         help="retry while the database does not answer, at most this long")
+    migrate.set_defaults(fn=cmd_migrate)
     token = sub.add_parser("token", help="API tokens").add_subparsers(dest="action", required=True)
     token.add_parser("create", help="print a new API token").set_defaults(fn=cmd_token_create)
     vault_p = sub.add_parser("vault", help="the vault key").add_subparsers(dest="action", required=True)

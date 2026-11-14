@@ -240,6 +240,8 @@ def test_admin_migrate_with_an_unreachable_database(monkeypatch, capsys):
     monkeypatch.setenv("BOBOS_DATABASE_URL", "postgresql://bobos:x@127.0.0.1:1/bobos")
     assert admin(["migrate"]) == 1
     assert "does not answer" in capsys.readouterr().err
+    assert admin(["migrate", "--wait", "3"]) == 1
+    assert "waiting for the database" in capsys.readouterr().err
 
 
 def _store(url: str, key: str, values: dict[str, str]) -> None:

@@ -40,18 +40,17 @@ services:
 
   # Runs once, then exits. Also the way to run bobos-admin while the server is down:
   #   podman compose run --rm -T migrate bobos-admin <command>
+  # It has no depends_on and waits for Postgres itself (--wait): Podman 5.2 cannot start a
+  # service that depends on an exited one-shot service with dependencies of its own.
   migrate:
     image: *server-image
-    command: ["bobos-admin", "migrate"]
+    command: ["bobos-admin", "migrate", "--wait", "120"]
     restart: "no"
     environment:
       <<: *database
       BOBOS_VAULT_KEY: ${BOBOS_VAULT_KEY:-}
       BOBOS_VAULT_KEY_FILE: ${BOBOS_VAULT_KEY_FILE:-}
     networks: [stack]
-    depends_on:
-      postgres:
-        condition: service_healthy
 
   server:
     image: *server-image
@@ -82,8 +81,8 @@ services:
     security_opt:
       - label=disable
     networks: [stack]
-    # Only migrate: it starts after Postgres is healthy. Naming postgres here as well makes a
-    # diamond that Podman 5.2 cannot start ("depends on container ... not found in input list").
+    # Only migrate, which succeeds only once Postgres answers. A dependency on postgres here as
+    # well is refused by Podman 5.2 ("depends on container ... not found in input list").
     depends_on:
       migrate:
         condition: service_completed_successfully
