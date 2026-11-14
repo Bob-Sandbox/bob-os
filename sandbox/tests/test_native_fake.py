@@ -36,8 +36,8 @@ class RecordingManager(SandboxManager):
         super().__init__(*args, **kwargs)
         self.started: List[str] = []
 
-    async def start_turn(self, session_id: str, turn: int, image: str, env: Any) -> Any:
-        handle = await super().start_turn(session_id, turn, image, env)
+    async def start_turn(self, session_id: str, turn: int, image: str, env: Any, **kwargs: Any) -> Any:
+        handle = await super().start_turn(session_id, turn, image, env, **kwargs)
         self.started.append(handle.name)
         return handle
 
@@ -81,7 +81,7 @@ async def test_two_turns_in_two_containers(db: Any, image: str, prefix: str) -> 
     assert output["workspace"]["branch"] == "bobos/" + session_id[5:13]
     assert output["workspace"]["changed_files"] == [{"path": "fake-1.txt", "status": "A"}]
     assert not names("container", prefix), "the turn's container must be gone"
-    assert not names("network", prefix), "the turn's network must be gone"
+    assert names("network", prefix) == [f"{prefix}-net"], "only the shared network stays"
 
     second, _ = await turn(agent, "turn two", session_id)
     assert second.status.value == "COMPLETED", second.content
@@ -223,21 +223,21 @@ SETUP = (
 
 @pytest.fixture
 def git_server(image: str, prefix: str):
-    """A git daemon serving a bare repository, published on a host port.
+    """A git daemon serving a bare repository on a network of its own.
 
-    The sandbox reaches it as `host.containers.internal`, because an isolated sandbox
-    network cannot reach other networks (which is the point of it).
+    The default sandbox firewall blocks every private address, so this test joins the
+    sandbox to that named network (no firewall), as a trusted setup would.
     """
-    name = f"{prefix}-gitd"
+    name, network = f"{prefix}-gitd", f"{prefix}-gitnet"
     volume = f"{name}-data"
-    port = free_port()
+    run("network", "create", network)
     run("volume", "create", volume)
     run("run", "--rm", "--user", "0", "-v", f"{volume}:/srv/git", image, "sh", "-c", SETUP)
-    run("run", "-d", "--name", name, "--user", "0", "-p", f"127.0.0.1:{port}:9418", "-v", f"{volume}:/srv/git", image,
+    run("run", "-d", "--name", name, "--user", "0", "--network", network, "-v", f"{volume}:/srv/git", image,
         "git", "daemon", "--reuseaddr", "--base-path=/srv/git", "--export-all", "--enable=receive-pack",
         "--informative-errors", "/srv/git")
     time.sleep(1)
-    yield f"git://host.containers.internal:{port}/repo.git", volume
+    yield f"git://{name}/repo.git", volume, network
 
 
 def bare(volume: str, image: str, command: str) -> str:
@@ -245,10 +245,11 @@ def bare(volume: str, image: str, command: str) -> str:
                f"git config --global --add safe.directory '*'; cd /srv/git/repo.git && {command}").stdout
 
 
-async def test_clone_patch_and_push(db: Any, image: str, prefix: str, git_server: Tuple[str, str]) -> None:
-    url, volume = git_server
+async def test_clone_patch_and_push(db: Any, image: str, prefix: str, git_server: Tuple[str, str, str]) -> None:
+    url, volume, network = git_server
     agent = make_agent(db, image, prefix, subagents=["helper"],
                        files={"agents/helper.md": "---\nname: helper\ndescription: Helps.\n---\nHelp.\n"})
+    agent.network = network
     session_id = "sesn_" + uuid.uuid4().hex
     metadata = {"bobos": {"repository": {"url": url, "ref": "main"}}}
 
@@ -347,13 +348,12 @@ async def test_killed_host_leaves_no_container_and_session_resumes(postgres_url:
 async def test_sweep_removes_orphans(image: str, prefix: str) -> None:
     manager = SandboxManager(prefix)
     handle = await manager.start_turn("sesn_orphan", 1, image, FAKE_ENV)
-    assert (await handle.receive())["type"] == "ready"
+    assert handle.ready["type"] == "ready"
     other = SandboxManager(prefix)  # Another process: it does not own the turn.
     swept = await other.sweep()
     assert swept["containers"] == [f"{prefix}-sesn_orphan-1"]
-    assert swept["networks"] == [f"{prefix}-sesn_orphan-1-net"]
     assert await handle.wait(30) is not None
-    assert not names("container", prefix) and not names("network", prefix)
+    assert not names("container", prefix)
 
 
 # ----------------------------------------------------------------- isolation
@@ -368,39 +368,82 @@ for url in sys.argv[1:]:
 """
 
 
-async def test_network_isolation(image: str, prefix: str) -> None:
-    """Sandboxes reach the internet and the host gateway, but not other sandboxes or the server network."""
-    manager = SandboxManager(prefix)
-    server_net = f"{prefix}-servernet"
+def ip_of(container: str, network: str) -> str:
+    return run("inspect", container, "--format", "{{(index .NetworkSettings.Networks \"%s\").IPAddress}}" % network).stdout.strip()
+
+
+def probe_from(sandbox: str, image: str, *urls: str) -> str:
+    """Run the probe in the sandbox's own network namespace, as the sandbox user with no capabilities."""
+    return run("run", "--rm", "--network", f"container:{sandbox}", "--user", "1000", "--cap-drop", "ALL",
+               image, "python", "-c", PROBE, *urls).stdout
+
+
+@pytest.fixture
+def targets(image: str, prefix: str):
+    """A web server on a normal network (as the server and Postgres are) and one published on the host's 127.0.0.1."""
+    server_net, port = f"{prefix}-servernet", free_port()
     run("network", "create", server_net)
     run("run", "-d", "--name", f"{prefix}-server", "--network", server_net, image, "python", "-m", "http.server", "8000")
-    peer = await manager.start_turn("sesn_peer", 1, image, {})
+    run("run", "-d", "--name", f"{prefix}-hostweb", "-p", f"127.0.0.1:{port}:8000", image, "python", "-m", "http.server", "8000")
+    time.sleep(1)
+    yield {"server": f"http://{ip_of(f'{prefix}-server', server_net)}:8000/",
+           "host": f"http://host.containers.internal:{port}/"}
+
+
+async def test_network_isolation(image: str, prefix: str, targets: Dict[str, str]) -> None:
+    """A sandbox reaches the internet, but not another sandbox, the server network or the host."""
+    manager = SandboxManager(prefix)
+    a = await manager.start_turn("sesn_a", 1, image, {})
+    b = await manager.start_turn("sesn_b", 1, image, {})
     try:
-        assert (await peer.receive())["type"] == "ready"
-        await asyncio.sleep(1)
-        peer_net = manager.network_name("sesn_peer", 1)
-        # The runner does not listen; a port on the peer's address that refuses or times out shows the route.
-        server_ip = run("inspect", f"{prefix}-server", "--format",
-                        "{{(index .NetworkSettings.Networks \"%s\").IPAddress}}" % server_net).stdout.strip()
-        run("run", "-d", "--name", f"{prefix}-peerweb", "--network", peer_net, image, "python", "-m", "http.server", "8000")
-        peer_ip = run("inspect", f"{prefix}-peerweb", "--format",
-                      "{{(index .NetworkSettings.Networks \"%s\").IPAddress}}" % peer_net).stdout.strip()
+        assert a.egress_report["ok"] and a.egress_check == {"mode": "isolated"}
+        # A web server inside sandbox B's namespace: the peer that A must not reach.
+        run("exec", "-d", b.name, "python", "-m", "http.server", "8000")
         time.sleep(1)
-        probe_net = f"{prefix}-probe-net"
-        run(*manager.network_create_args(probe_net, "sesn_probe"))
-        out = run("run", "--rm", "--network", probe_net, image, "python", "-c", PROBE,
-                  f"http://{server_ip}:8000/", f"http://{peer_ip}:8000/", "https://pypi.org/simple/").stdout
+        peer = f"http://{ip_of(b.name, manager.shared_network)}:8000/"
+        out = probe_from(a.name, image, peer, targets["server"], targets["host"], "https://pypi.org/simple/")
         print("\n" + out)
-        if "REACH http://" in out:
-            # Diagnostics for the engine's firewall (Podman machine only).
-            rules = subprocess.run(["podman", "machine", "ssh", "sudo iptables -S | grep -i isolation; ip -br link | grep podman"],
-                                   capture_output=True, text=True, timeout=60).stdout
-            bridges = {n: run("network", "inspect", n, "--format", "{{.NetworkInterface}}").stdout.strip()
-                       for n in (server_net, peer_net, probe_net)}
-            print("bridges:", bridges, "\n", rules)
-        assert f"BLOCK http://{server_ip}:8000/" in out, "a sandbox must not reach the server network"
-        assert f"BLOCK http://{peer_ip}:8000/" in out, "a sandbox must not reach another sandbox"
+        assert f"BLOCK {peer}" in out, "a sandbox must not reach another sandbox"
+        assert f"BLOCK {targets['server']}" in out, "a sandbox must not reach the server network"
+        assert f"BLOCK {targets['host']}" in out, "a sandbox must not reach the host"
         assert "REACH https://pypi.org/simple/" in out, "a sandbox must reach the internet"
+        # The sandbox user cannot change the rules.
+        flush = run("exec", a.name, "nft", "flush", "ruleset", check=False)
+        assert flush.returncode != 0
     finally:
-        peer.close_stdin()
-        await peer.finish()
+        for handle in (a, b):
+            await handle.finish(5)
+
+
+async def test_restricted_network(image: str, prefix: str, targets: Dict[str, str]) -> None:
+    manager = SandboxManager(prefix)
+    handle = await manager.start_turn("sesn_r", 1, image, {}, network={"mode": "restricted", "allow": ["pypi.org"]})
+    try:
+        assert handle.egress_report["allowed"], handle.egress_report
+        out = probe_from(handle.name, image, "https://pypi.org/simple/", "https://example.com/", targets["host"])
+        print("\n" + out)
+        assert "REACH https://pypi.org/simple/" in out
+        assert "BLOCK https://example.com/" in out
+        assert f"BLOCK {targets['host']}" in out
+    finally:
+        await handle.finish(5)
+
+
+class NoFirewallManager(RecordingManager):
+    """A broken setup: the firewall step does nothing."""
+
+    async def apply_egress(self, spec: Any, policy: Any) -> Dict[str, Any]:
+        return {"ok": True, "skipped": True}
+
+
+async def test_no_firewall_fails_closed(db: Any, image: str, prefix: str) -> None:
+    agent = make_agent(db, image, prefix, NoFirewallManager(prefix))
+    session_id = "sesn_" + uuid.uuid4().hex
+    failed, events = await turn(agent, "hello", session_id)
+    assert failed.status.value == "ERROR"
+    assert "network isolation could not be verified" in failed.content
+    assert not any(e.event == "RunContent" for e in events), "Bob must not have run"
+    # Bob never started: the fake's state file on the home volume does not exist.
+    home = f"{prefix}-{session_id}-home"
+    check = run("run", "--rm", "-v", f"{home}:/h", image, "test", "-e", "/h/.bobos/fake-bob.json", check=False)
+    assert check.returncode != 0

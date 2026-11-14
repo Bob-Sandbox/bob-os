@@ -82,8 +82,9 @@ def turn(
     agent_id: Optional[str] = None,
     heartbeat_timeout: float = 30.0,
     max_seconds: float = 7200.0,
+    egress: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    return {
+    message = {
         "type": TURN,
         "protocol": PROTOCOL_VERSION,
         "session_id": session_id,
@@ -96,6 +97,10 @@ def turn(
         "heartbeat_timeout": heartbeat_timeout,
         "max_seconds": max_seconds,
     }
+    if egress is not None:
+        # Optional: the runner checks this firewall from inside before Bob starts.
+        message["egress"] = egress
+    return message
 
 
 def check_turn(message: Dict[str, Any]) -> Dict[str, Any]:
@@ -112,6 +117,8 @@ def check_turn(message: Dict[str, Any]) -> Dict[str, Any]:
     for key in ("definition", "metadata", "session_data"):
         if not isinstance(message.get(key), dict):
             raise ProtocolError(f"turn.{key} must be an object")
+    if message.get("egress") is not None and not isinstance(message["egress"], dict):
+        raise ProtocolError("turn.egress must be an object")
     for key in ("heartbeat_timeout", "max_seconds"):
         value = message.get(key)
         if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:

@@ -48,14 +48,15 @@ async def test_real_bob_two_turns(db: Any, image: str, prefix: str) -> None:
         f"echo {token} > token.txt. Then reply with one short sentence.",
         session_id,
     )
-    assert first.status.value == "COMPLETED", first.content
     out = run_result(first)
+    print("\nturn 1:", first.status.value, repr(first.content[:500]), "| output:", {k: v for k, v in (out or {}).items() if k != "workspace"})
+    assert first.status.value == "COMPLETED", first.content
     assert out["stop_reason"] == "end_turn", out
     assert out["workspace"]["changed_files"] == [{"path": "token.txt", "status": "A"}]
     assert "BOBOS-RULE-OK" in first.content
     tools = [e.tool.tool_name for e in events if e.event == "ToolCallStarted"]
     assert tools, "Bob made no tool call"
-    print("\nturn 1:", first.content, "| tools:", tools, "| usage:", out["usage"])
+    print("tools:", tools)
 
     second, _ = await turn(
         agent, "What is the code word, and what does token.txt contain? Answer with the two values only.", session_id

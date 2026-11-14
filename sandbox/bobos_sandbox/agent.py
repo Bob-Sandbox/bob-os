@@ -62,7 +62,9 @@ _MANAGERS: Dict[Tuple[Any, ...], SandboxManager] = {}
 
 def shared_manager(prefix: str, *, engine: Optional[str] = None, network: str = "isolated", **limits: Any) -> SandboxManager:
     """One manager per process and setting, so that its volume cache and live turns are shared."""
-    key = (prefix, engine, network, tuple(sorted(limits.items())))
+    # One manager per prefix: its live turns and sweep must see each other. `network` is
+    # the default only; every NativeBobAgent passes its own network for each turn.
+    key = (prefix, engine, tuple(sorted(limits.items())))
     if key not in _MANAGERS:
         _MANAGERS[key] = SandboxManager(prefix, engine=engine, network=network, **limits)
     return _MANAGERS[key]
@@ -82,7 +84,8 @@ class NativeBobAgent(BobAgent):
             variables, `BOBOS_FAKE_BOB=1` for tests. Values reach the container through the
             engine CLI's own environment, not its command line.
         prefix: First part of the names of the session's containers, volumes and networks.
-        network: `isolated` (a strict network for each turn), `none`, or an existing network name.
+        network: `isolated` (the internet only; the default), `{"mode": "restricted", "allow": [...]}`,
+            `none`, or an existing network name (no firewall). See `bobos_sandbox.manager`.
         engine: Engine CLI (`podman`, `podman-remote`, `docker`); default detected.
         manager: A `SandboxManager` to use; default `shared_manager(prefix, engine=, network=)`.
         heartbeat_interval: Seconds between pings to the runner.
@@ -93,7 +96,7 @@ class NativeBobAgent(BobAgent):
     image: str = field(default_factory=lambda: os.environ.get("BOBOS_SANDBOX_IMAGE") or DEFAULT_IMAGE)
     env: Dict[str, str] = field(default_factory=dict, repr=False)
     prefix: str = "bobos-sbx"
-    network: str = "isolated"
+    network: Any = "isolated"
     engine: Optional[str] = None
     manager: Optional[SandboxManager] = field(default=None, repr=False)
     heartbeat_interval: float = 5.0
@@ -109,6 +112,9 @@ class NativeBobAgent(BobAgent):
             raise ValueError("NativeBobAgent runs its own sandbox; do not pass sandbox=")
         if not isinstance(self.env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in self.env.items()):
             raise ValueError("env must map names to text")
+        from bobos_sandbox.manager import parse_network
+
+        parse_network(self.network)  # Raises ValueError for a bad setting.
         if not 0 < self.heartbeat_interval < self.heartbeat_timeout or self.heartbeat_timeout <= 0:
             raise ValueError("heartbeat_interval must be positive and shorter than heartbeat_timeout")
         super().__post_init__()
@@ -181,15 +187,14 @@ class NativeBobAgent(BobAgent):
         native["turns"] = turn
         approve = self._approver() if self.approval == "ask" else None
 
-        handle = await self.manager.start_turn(session_id, turn, self.image, self.env)
+        # Starts the container and sets its firewall; raises before Bob can start if that fails.
+        handle = await self.manager.start_turn(session_id, turn, self.image, self.env, network=self.network)
         self._set_run_handle(run_id, handle)
         heartbeat: Optional[asyncio.Task] = None
         result: Optional[Dict[str, Any]] = None
         tools: Dict[str, ToolExecution] = {}
         try:
-            ready = await handle.receive()
-            if ready is None or ready["type"] != protocol.READY:
-                raise SandboxTurnError(f"The sandbox did not start: {self._tail(handle)}")
+            ready = handle.ready or {}
             if ready.get("protocol") != protocol.PROTOCOL_VERSION:
                 raise SandboxTurnError(f"The sandbox speaks protocol {ready.get('protocol')}, not {protocol.PROTOCOL_VERSION}")
             heartbeat = asyncio.create_task(self._heartbeat(handle))
@@ -197,6 +202,7 @@ class NativeBobAgent(BobAgent):
                 session_id=session_id, run_id=run_id, agent_id=self.get_id(), input=str(input),
                 definition=self.definition(), metadata=metadata, session_data=data,
                 heartbeat_timeout=self.heartbeat_timeout, max_seconds=self.max_turn_seconds,
+                egress=handle.egress_check,
             )
             if not await handle.send(request):
                 raise SandboxTurnError(f"The sandbox closed before the turn started: {self._tail(handle)}")

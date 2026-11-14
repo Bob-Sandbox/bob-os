@@ -8,27 +8,31 @@ socket: `docker` reads `DOCKER_HOST`, and for `podman` the manager adds
 not used because a turn needs a bidirectional stdin/stdout stream, which the CLI
 gives with `run -i` and the API only gives through a hijacked attach connection.
 
-Resources, all labelled `io.bobos.sandbox=<prefix>` and `io.bobos.session=<session>`:
+Resources, all labelled `io.bobos.sandbox=<prefix>`:
 
 | Resource | Name | Lifetime |
 |---|---|---|
 | Volume | `<prefix>-<session>-work`, mounted at `/workspace` | the session (removed by `archive`) |
 | Volume | `<prefix>-<session>-home`, mounted at the home folder | the session (removed by `archive`) |
-| Network | `<prefix>-<session>-<n>-net` (network mode `isolated`) | one turn |
+| Network | `<prefix>-net`, a plain bridge shared by all sandboxes of the prefix | kept |
 | Container | `<prefix>-<session>-<n>` | one turn (`--rm`) |
+| Container | `<prefix>-<session>-<n>-egress` | seconds: sets the turn's firewall, then exits |
 
-Network isolation (mode `isolated`, the default) gives every turn its own bridge
-network, so no two sandboxes share a network:
+The `network` setting:
 
-- Podman: `--opt isolate=strict`. Netavark then drops traffic between this network
-  and every other network, isolated or not, so a sandbox cannot reach other
-  sandboxes or the server and Postgres on the `bobos` network. Internet access works.
-- Docker: Docker already drops traffic between different bridge networks; the
-  option `com.docker.network.bridge.enable_icc=false` is set as well.
+| Value | Meaning |
+|---|---|
+| `isolated` (default; `open` is the same) | The internet, nothing private: not other sandboxes, not the server or Postgres, not the host. |
+| `{"mode": "restricted", "allow": [host or public CIDR, ...]}` | Only the allowed hosts (resolved when the turn starts) and DNS. |
+| `none` | No network at all. |
+| any other name | Join that existing network as it is, with no firewall (trusted setups and tests). |
 
-The host itself stays reachable through the gateway name (`host.containers.internal`
-on Podman, `host.docker.internal` on Docker Desktop), including ports the host
-publishes on 127.0.0.1. See `README.md` for what was verified.
+Isolation is not left to the engine's network options. On Podman (netavark 1.12), tearing
+down any isolated network deletes the global `FORWARD -j NETAVARK_ISOLATION_1` jump, which
+switches isolation off for every network on the machine. Instead every turn container gets
+its own nftables rules inside its network namespace (`bobos_sandbox.egress`), set by a
+helper container with `NET_ADMIN` before the turn request is sent, and the runner checks
+them from inside before Bob starts. See `README.md` for what was verified.
 """
 
 from __future__ import annotations
@@ -53,7 +57,9 @@ LABEL_HOST = "io.bobos.host"
 WORKSPACE = "/workspace"
 DEFAULT_HOME = "/home/bob"
 DEFAULT_USER = "1000:1000"
-NETWORK_MODES = ("isolated", "none")
+NETWORK_MODES = ("isolated", "open", "restricted", "none")
+FIREWALLED = ("isolated", "restricted")
+READY_TIMEOUT = 120.0
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Set by the manager for every container; callers cannot override them.
@@ -62,6 +68,30 @@ _RESERVED_ENV = ("HOME", "BOBOS_WORKSPACE")
 
 class EngineError(RuntimeError):
     """An engine command failed."""
+
+
+def parse_network(value: Any) -> Dict[str, Any]:
+    """The network setting as `{"mode", "allow", "name"}`; see the module docstring."""
+    from bobos_sandbox.egress import EgressError, check_policy
+
+    if isinstance(value, dict):
+        mode = value.get("mode")
+        if mode == "open":
+            value = {**value, "mode": "isolated"}
+        try:
+            policy = check_policy(value)
+        except EgressError as error:
+            raise ValueError(str(error)) from None
+        return {**policy, "name": None}
+    if value in ("isolated", "open"):
+        return {"mode": "isolated", "allow": [], "name": None}
+    if value == "none":
+        return {"mode": "none", "allow": [], "name": None}
+    if value == "restricted":
+        raise ValueError("network restricted needs an allow list: {'mode': 'restricted', 'allow': [...]}")
+    if not isinstance(value, str) or not _NAME.match(value) or value == "host":
+        raise ValueError("network must be 'isolated', 'none', {'mode': 'restricted', 'allow': [...]} or an existing network name")
+    return {"mode": "named", "allow": [], "name": value}
 
 
 def detect_engine(binary: Optional[str] = None) -> str:
@@ -184,6 +214,11 @@ class TurnProcess:
         self._stderr_task = asyncio.create_task(self._read_stderr())
         self._lock = asyncio.Lock()
         self.ready_at: Optional[float] = None
+        # The runner's `ready` message, read by `start_turn`.
+        self.ready: Optional[Dict[str, Any]] = None
+        # The turn request's `egress` field: what the runner must check before Bob starts.
+        self.egress_check: Optional[Dict[str, Any]] = None
+        self.egress_report: Optional[Dict[str, Any]] = None
 
     @property
     def name(self) -> str:
@@ -238,7 +273,7 @@ class TurnProcess:
             return None
 
     async def finish(self, timeout: float = 30) -> None:
-        """End the container: close stdin, wait for the runner to exit, else remove it by force; then its network."""
+        """End the container: close stdin, wait for the runner to exit, else remove it by force."""
         self.close_stdin()
         if await self.wait(timeout) is None:
             await self.manager.remove_container(self.name)
@@ -249,18 +284,16 @@ class TurnProcess:
             # `run --rm` removes the container when it exits, but not when the CLI loses its connection.
             await self.manager.remove_container(self.name)
         self._stderr_task.cancel()
-        if self.spec.network and self.manager.network_mode == "isolated":
-            await self.manager.remove_network(self.spec.network)
 
 
 class SandboxManager:
-    """Volumes per session, one container (and network) per turn, cleanup and sweep.
+    """Volumes per session, one firewalled container per turn, cleanup and sweep.
 
     Args:
         prefix: First part of every resource name, for example `bobos-sbx`.
         engine: Engine CLI (`podman`, `podman-remote`, `docker`); see `detect_engine`.
-        network: `isolated` (a strict network for each turn, the default), `none`
-            (no network), or the name of an existing network to join as it is.
+        network: The default network setting of a turn (see the module docstring);
+            `start_turn` can override it for one turn.
         user: The container user; must not be root.
         home: The home folder inside the container, where the home volume is mounted.
         cpus, memory_mb, pids_limit: Container limits.
@@ -272,7 +305,7 @@ class SandboxManager:
         prefix: str = "bobos-sbx",
         *,
         engine: Optional[str] = None,
-        network: str = "isolated",
+        network: Any = "isolated",
         user: str = DEFAULT_USER,
         home: str = DEFAULT_HOME,
         cpus: Optional[float] = 2.0,
@@ -283,14 +316,14 @@ class SandboxManager:
     ) -> None:
         if not _NAME.match(prefix) or len(prefix) > 30:
             raise ValueError("prefix must be letters, digits, '-', '_' or '.', start with a letter or digit, at most 30 long")
-        if not network or (network not in NETWORK_MODES and not _NAME.match(network)) or network == "host":
-            raise ValueError("network must be 'isolated', 'none' or the name of an existing network")
+        self.network = parse_network(network)
         if user.split(":")[0] in ("0", "root", ""):
             raise ValueError("The sandbox user must not be root")
         self.prefix = prefix
         self._engine_binary = engine
         self._engine = _engine
-        self.network_mode = network
+        self.network_mode = self.network["mode"]
+        self._network_ready = False
         self.user = user
         self.home = home
         self.cpus = cpus
@@ -318,12 +351,17 @@ class SandboxManager:
     def container_name(self, session_id: str, turn: int) -> str:
         return f"{self.prefix}-{self.session_part(session_id)}-{int(turn)}"
 
-    def network_name(self, session_id: str, turn: int) -> Optional[str]:
-        if self.network_mode == "none":
+    @property
+    def shared_network(self) -> str:
+        return f"{self.prefix}-net"
+
+    def network_name(self, session_id: str, turn: int, network: Optional[Dict[str, Any]] = None) -> Optional[str]:
+        policy = network or self.network
+        if policy["mode"] == "none":
             return None
-        if self.network_mode == "isolated":
-            return f"{self.container_name(session_id, turn)}-net"
-        return self.network_mode
+        if policy["mode"] == "named":
+            return policy["name"]
+        return self.shared_network
 
     def labels(self, session_id: str, turn: Optional[int] = None) -> Dict[str, str]:
         labels = {LABEL_SANDBOX: self.prefix, LABEL_SESSION: session_id}
@@ -338,11 +376,25 @@ class SandboxManager:
             args += ["--label", f"{key}={value}"]
         return args
 
-    def network_create_args(self, name: str, session_id: str) -> List[str]:
-        option = "isolate=strict" if self.engine.podman else "com.docker.network.bridge.enable_icc=false"
-        return ["network", "create", "--driver", "bridge", "--opt", option, *self._label_args(self.labels(session_id)), name]
+    def network_create_args(self, name: str) -> List[str]:
+        """A plain bridge. Isolation comes from each container's firewall, not from the network."""
+        return ["network", "create", "--driver", "bridge", "--label", f"{LABEL_SANDBOX}={self.prefix}", name]
 
-    def turn_spec(self, session_id: str, turn: int, image: str, env: Mapping[str, str]) -> TurnSpec:
+    def egress_args(self, spec: "TurnSpec", policy: Dict[str, Any]) -> List[str]:
+        """The helper container that sets the firewall in the turn container's network namespace."""
+        import json
+
+        rules = json.dumps({"mode": policy["mode"], "allow": policy["allow"]}, separators=(",", ":"))
+        return [
+            "run", "--rm", "--name", f"{spec.name}-egress", "--network", f"container:{spec.name}",
+            "--user", "0", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--read-only",
+            "--security-opt", "no-new-privileges", "--label", f"{LABEL_SANDBOX}={self.prefix}",
+            "--label", f"{LABEL_SESSION}={spec.session}", spec.image, "python", "-m", "bobos_sandbox.egress", rules,
+        ]
+
+    def turn_spec(
+        self, session_id: str, turn: int, image: str, env: Mapping[str, str], network: Optional[Dict[str, Any]] = None
+    ) -> TurnSpec:
         work, home = self.volume_names(session_id)
         names = []
         for key in env:
@@ -354,7 +406,7 @@ class SandboxManager:
         return TurnSpec(
             name=self.container_name(session_id, turn), image=image, session=session_id, turn=int(turn),
             work_volume=work, home_volume=home, env_names=sorted(names),
-            labels=self.labels(session_id, turn), network=self.network_name(session_id, turn),
+            labels=self.labels(session_id, turn), network=self.network_name(session_id, turn, network),
             user=self.user, home=self.home, cpus=self.cpus, memory_mb=self.memory_mb, pids_limit=self.pids_limit,
         )
 
@@ -373,16 +425,37 @@ class SandboxManager:
 
     # --------------------------------------------------------------- turn
 
-    async def start_turn(self, session_id: str, turn: int, image: str, env: Mapping[str, str]) -> TurnProcess:
-        """Create the session's volumes if needed, the turn's network, and start the turn's container."""
-        spec = self.turn_spec(session_id, turn, image, env)
+    async def ensure_network(self) -> str:
+        """Create the shared network once. An existing network of that name is used as it is."""
+        name = self.shared_network
+        if not self._network_ready:
+            code, _, _ = await self.engine.run("network", "inspect", name, check=False)
+            if code != 0:
+                code, _, err = await self.engine.run(*self.network_create_args(name), check=False)
+                if code != 0 and "exist" not in err.lower():
+                    raise EngineError(f"Could not create network {name}: {err.strip()[:500]}")
+            self._network_ready = True
+        return name
+
+    async def start_turn(
+        self, session_id: str, turn: int, image: str, env: Mapping[str, str], network: Any = None
+    ) -> TurnProcess:
+        """Start the turn's container and, before returning, set its firewall.
+
+        Creates the session's volumes and the shared network when needed, starts the
+        container, waits for the runner's `ready` (kept in `handle.ready`), and runs the
+        egress helper. If the firewall cannot be set, the container is removed and
+        `EngineError` is raised: the turn request is never sent, so Bob never starts.
+        `network` overrides the manager's setting for this turn.
+        """
+        policy = parse_network(network) if network is not None else self.network
+        spec = self.turn_spec(session_id, turn, image, env, policy)
         started = time.monotonic()
         await self.ensure_volumes(session_id)
-        # A container or network left with this name belongs to an earlier, lost attempt of this turn.
+        # A container left with this name belongs to an earlier, lost attempt of this turn.
         await self.remove_container(spec.name)
-        if spec.network and self.network_mode == "isolated":
-            await self.remove_network(spec.network)
-            await self.engine.run(*self.network_create_args(spec.network, session_id))
+        if policy["mode"] in FIREWALLED:
+            await self.ensure_network()
         process_env = {**self.engine.env, **{k: str(v) for k, v in env.items()}}
         process = await asyncio.create_subprocess_exec(
             *self.engine.command(*spec.run_args()), env=process_env,
@@ -391,7 +464,32 @@ class SandboxManager:
         )
         handle = TurnProcess(self, spec, process, started)
         self._active[spec.name] = handle
+        try:
+            ready = await asyncio.wait_for(handle.receive(), READY_TIMEOUT)
+            if ready is None or ready["type"] != protocol.READY:
+                raise EngineError(f"The sandbox did not start: {' | '.join(handle.stderr_tail[-8:]) or 'no output'}")
+            handle.ready = ready
+            if policy["mode"] in FIREWALLED:
+                handle.egress_report = await self.apply_egress(spec, policy)
+                handle.egress_check = {"mode": policy["mode"]}
+        except BaseException:
+            await handle.finish(5)
+            self.forget(handle)
+            raise
         return handle
+
+    async def apply_egress(self, spec: "TurnSpec", policy: Dict[str, Any]) -> Dict[str, Any]:
+        import json
+
+        code, out, err = await self.engine.run(*self.egress_args(spec, policy), check=False, timeout=60)
+        try:
+            report = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
+        except ValueError:
+            report = {}
+        if code != 0 or not report.get("ok"):
+            reason = report.get("error") or err.strip()[:500] or out.strip()[:500]
+            raise EngineError(f"Could not set the sandbox firewall: {reason}")
+        return report
 
     def forget(self, handle: TurnProcess) -> None:
         self._active.pop(handle.name, None)
@@ -448,7 +546,7 @@ class SandboxManager:
         return {"containers": containers, "networks": networks, "volumes": removed}
 
     async def sweep(self, keep: Sequence[str] = ()) -> Dict[str, List[str]]:
-        """Remove this prefix's turn containers and turn networks that no live turn of this process owns.
+        """Remove this prefix's containers (and old per-turn networks) that no live turn of this process owns.
 
         Call it when the server starts (no turn of a dead process is still useful) or on a timer.
         Session volumes are kept: they hold the sessions.
@@ -460,9 +558,9 @@ class SandboxManager:
                 await self.remove_container(name)
                 removed_containers.append(name)
         removed_networks = []
-        if self.network_mode == "isolated":
-            for name in await self.networks():
-                if name.removesuffix("-net") not in keep_set:
-                    await self.remove_network(name)
-                    removed_networks.append(name)
+        # Networks of a session are from older versions (one network per turn); the shared one is kept.
+        for name in await self._list("network", [f"label={LABEL_SANDBOX}={self.prefix}", f"label={LABEL_SESSION}"]):
+            if name.removesuffix("-net") not in keep_set:
+                await self.remove_network(name)
+                removed_networks.append(name)
         return {"containers": removed_containers, "networks": removed_networks}

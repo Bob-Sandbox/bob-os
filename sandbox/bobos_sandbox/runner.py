@@ -205,6 +205,16 @@ class Runner:
 
         from bobos_agent.turn import Definition, Turn, default_home
 
+        if request.get("egress"):
+            # Fail closed: a sandbox whose firewall is not in place must not run Bob.
+            from bobos_sandbox import egress
+
+            problems = await asyncio.to_thread(egress.verify, request["egress"])
+            if problems:
+                message = "The sandbox network isolation could not be verified: " + "; ".join(problems)
+                self.send(protocol.result(status="error", output=None, data=request["session_data"], error=message))
+                return 2
+
         data = merge_session_data(request["session_data"], load_volume_state())
         try:
             turn = Turn(

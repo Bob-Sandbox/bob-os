@@ -77,7 +77,7 @@ def test_names() -> None:
     m = manager()
     assert m.volume_names("sesn_abc") == ("bobos-sbx-sesn_abc-work", "bobos-sbx-sesn_abc-home")
     assert m.container_name("sesn_abc", 3) == "bobos-sbx-sesn_abc-3"
-    assert m.network_name("sesn_abc", 3) == "bobos-sbx-sesn_abc-3-net"
+    assert m.network_name("sesn_abc", 3) == "bobos-sbx-net"
     assert safe_name("sesn_abc") == "sesn_abc"
     odd = safe_name("weird id/with:chars")
     assert odd.startswith("weird-id-with-chars-") and len(odd) <= 40
@@ -94,7 +94,7 @@ def test_run_args_keep_secrets_off_the_command_line() -> None:
     assert args[:3] == ["run", "-i", "--rm"]
     pairs = list(zip(args, args[1:]))
     for pair in [
-        ("--name", "bobos-sbx-sesn_abc-2"), ("--user", "1000:1000"), ("--network", "bobos-sbx-sesn_abc-2-net"),
+        ("--name", "bobos-sbx-sesn_abc-2"), ("--user", "1000:1000"), ("--network", "bobos-sbx-net"),
         ("-v", "bobos-sbx-sesn_abc-work:/workspace"), ("-v", "bobos-sbx-sesn_abc-home:/home/bob"),
         ("-e", "BOB_API_KEY"), ("-e", "GIT_TOKEN"), ("-e", "HOME=/home/bob"), ("--cap-drop", "ALL"),
         ("--label", "io.bobos.sandbox=bobos-sbx"), ("--label", "io.bobos.session=sesn_abc"), ("--label", "io.bobos.turn=2"),
@@ -121,12 +121,64 @@ def test_env_and_settings_are_checked() -> None:
         SandboxManager("-bad")
 
 
-def test_network_options_per_engine() -> None:
-    podman = manager(podman=True).network_create_args("n", "s")
-    docker = manager(podman=False).network_create_args("n", "s")
-    assert ("--opt", "isolate=strict") in list(zip(podman, podman[1:]))
-    assert ("--opt", "com.docker.network.bridge.enable_icc=false") in list(zip(docker, docker[1:]))
-    assert podman[-1] == docker[-1] == "n"
+def test_network_settings() -> None:
+    from bobos_sandbox.manager import parse_network
+
+    assert parse_network("isolated") == parse_network("open") == {"mode": "isolated", "allow": [], "name": None}
+    assert parse_network({"mode": "open"})["mode"] == "isolated"
+    assert parse_network({"mode": "restricted", "allow": ["pypi.org"]})["allow"] == ["pypi.org"]
+    assert parse_network("none")["mode"] == "none"
+    assert parse_network("my-net") == {"mode": "named", "allow": [], "name": "my-net"}
+    for bad in ("restricted", "host", {"mode": "restricted", "allow": "x"}, {"mode": "isolated", "allow": ["a"]},
+                {"mode": "restricted", "allow": ["a;b"]}, {"mode": "weird"}):
+        with pytest.raises(ValueError):
+            parse_network(bad)
+    # A plain shared bridge: isolation comes from each container's firewall.
+    assert manager().network_create_args("bobos-sbx-net") == [
+        "network", "create", "--driver", "bridge", "--label", "io.bobos.sandbox=bobos-sbx", "bobos-sbx-net"]
+
+
+def test_egress_helper_args() -> None:
+    m = manager()
+    spec = m.turn_spec("sesn_abc", 2, "img:1", {"BOB_API_KEY": "sk-secret"})
+    args = m.egress_args(spec, {"mode": "restricted", "allow": ["pypi.org"]})
+    pairs = list(zip(args, args[1:]))
+    assert ("--network", "container:bobos-sbx-sesn_abc-2") in pairs
+    assert ("--cap-drop", "ALL") in pairs and ("--cap-add", "NET_ADMIN") in pairs
+    assert "-v" not in args and "BOB_API_KEY" not in " ".join(args)
+    assert args[-4:] == ["python", "-m", "bobos_sandbox.egress", '{"mode":"restricted","allow":["pypi.org"]}']
+    # The turn container itself never gets NET_ADMIN.
+    assert "NET_ADMIN" not in spec.run_args()
+
+
+def test_egress_ruleset() -> None:
+    from bobos_sandbox import egress
+
+    rules = egress.ruleset("isolated", ["10.89.0.1"], [])
+    assert "policy drop" in rules and 'oifname "lo" accept' in rules
+    assert "ip daddr { 10.89.0.1 } udp dport 53 accept" in rules
+    assert "192.168.0.0/16" in rules and "10.0.0.0/8" in rules and "meta nfproto ipv6 drop" in rules
+    assert rules.index("udp dport 53") < rules.index("10.0.0.0/8, ") < rules.rindex("    accept")
+    restricted = egress.ruleset("restricted", [], ["151.101.0.223"])
+    assert "ip daddr { 151.101.0.223 } accept" in restricted
+    assert "\n    accept\n" not in restricted
+    assert egress.nameservers("nameserver 10.89.0.1\nnameserver ::1\nsearch x\n") == ["10.89.0.1"]
+
+
+def test_egress_allow_list_never_allows_private() -> None:
+    from bobos_sandbox import egress
+
+    def fake_resolver(host: str, *args: Any) -> List[Any]:
+        table = {"pypi.org": ["151.101.0.223"], "bobos-server": ["10.89.0.5"], "both": ["8.8.8.8", "192.168.1.2"]}
+        if host not in table:
+            raise OSError("no such host")
+        return [(None, None, None, None, (a, 0)) for a in table[host]]
+
+    allowed, warnings = egress.resolve_allow(
+        ["pypi.org", "bobos-server", "both", "nowhere", "1.2.3.0/24", "10.0.0.0/8"], resolver=fake_resolver)
+    assert allowed == ["151.101.0.223", "8.8.8.8", "1.2.3.0/24"]
+    assert len(warnings) == 4
+    assert egress.default_gateway("Iface\tDestination\tGateway\neth0\t00000000\t0159590A\n") == "10.89.89.1"
 
 
 def test_engine_uses_the_mounted_socket(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -257,6 +309,18 @@ async def test_runner_stops_when_stdin_closes(tmp_path: Path) -> None:
     assert await asyncio.wait_for(runner.process.wait(), 15) == 0
     state = json.loads((runner.home / ".bobos" / "native-session.json").read_text())
     assert state["bob_session_id"].startswith("fake-")
+
+
+async def test_runner_fails_closed_without_a_firewall(tmp_path: Path) -> None:
+    # On this machine nothing drops packets to private addresses, so the check must fail.
+    runner = LocalRunner(tmp_path)
+    await runner.start()
+    await runner.send({**runner.request("hello"), "egress": {"mode": "isolated"}})
+    result = await runner.receive()
+    assert result["type"] == "result" and result["status"] == "error"
+    assert "network isolation could not be verified" in result["error"]
+    assert await runner.process.wait() == 2
+    assert not (runner.home / ".bobos" / "fake-bob.json").exists(), "Bob must not have run"
 
 
 async def test_runner_refuses_a_bad_request(tmp_path: Path) -> None:

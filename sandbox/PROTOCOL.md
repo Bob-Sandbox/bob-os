@@ -10,7 +10,8 @@ The runner's stdout carries protocol lines only. The runner moves its own stdout
 host                                   runner (container)
   | start the container (run -i --rm)      |
   |  <------------------------------------ | ready
-  | turn ------------------------------->  |
+  | set its firewall (egress helper)       |
+  | turn ------------------------------->  | checks the firewall, then starts the turn
   | ping (every 5 s) ------------------->  |
   |  <------------------------------------ | session_data, text, plan, tool_call, tool_result, usage ...
   |  <------------------------------------ | approval_request        (approval: ask)
@@ -26,12 +27,14 @@ A container runs exactly one turn. The runner exits after it writes `result`.
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `turn` | `protocol` (1), `session_id`, `run_id`, `agent_id`, `input`, `definition`, `metadata`, `session_data`, `heartbeat_timeout`, `max_seconds` | The first message, sent once. `definition` is the compiled agent definition of CONTRACTS section 2. `metadata` is the run metadata; its `bobos` key holds the per-session input (`repository`). `session_data` is the host's copy of the session's own record (see below). |
+| `turn` | `protocol` (1), `session_id`, `run_id`, `agent_id`, `input`, `definition`, `metadata`, `session_data`, `heartbeat_timeout`, `max_seconds`, and optionally `egress` | The first message, sent once. `definition` is the compiled agent definition of CONTRACTS section 2. `metadata` is the run metadata; its `bobos` key holds the per-session input (`repository`). `session_data` is the host's copy of the session's own record (see below). |
 | `approval` | `id`, `allow` (bool) | The decision for the `approval_request` with that `id`. |
 | `interrupt` | | Stop the turn now. The runner stops Bob, commits the work so far, and sends `result` with status `cancelled`. |
 | `ping` | | The host is alive. |
 
 `heartbeat_timeout` (seconds, 0 turns it off): when no message arrives for this long, the runner acts as if `interrupt` came and the host is gone. The host sends `ping` every 5 seconds and uses 30 seconds by default. `max_seconds` (0 turns it off): the runner stops the turn after this long, approvals included, with a warning in the output.
+
+`egress` (optional, added after the first version; a runner without it ignores it): `{"mode": "isolated" | "restricted"}`. The host sends it when it has set the container's firewall. Before it starts the turn, the runner checks from inside the container that the firewall drops packets to private addresses and to the default gateway, and in `restricted` mode also to a public address that is not allowed. The check sends one UDP datagram to each address; a drop by the container's own netfilter rules makes `sendto()` fail with EPERM, which nothing else causes. If any address is not dropped, the runner sends `result` with status `error`, does not start Bob, and exits with code 2.
 
 When stdin closes (end of file) or the container gets SIGTERM, the runner also stops the turn the same way. This is how a dead host, `stop` and `rm -f` end a turn.
 
@@ -69,6 +72,7 @@ The runner also writes the record to the home volume, in `$HOME/.bobos/native-se
 
 - A first line that is not a valid `turn` gives `result` with status `error`, and the runner exits with code 2.
 - A definition that `bobos_agent` refuses gives `result` with status `error`, and exit code 2.
+- A firewall that the `egress` check cannot confirm gives `result` with status `error` ("The sandbox network isolation could not be verified: ..."), and exit code 2. Bob does not start.
 - A failed turn (Bob, git, the fake's `FAIL`) gives `result` with status `error`. The output still holds the workspace report.
 - A bad control line after the turn request is written to stderr and ignored.
 - If the runner ends without `result`, the host fails the run with the last lines of the container's stderr.

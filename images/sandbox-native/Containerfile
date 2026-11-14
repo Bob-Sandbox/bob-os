@@ -15,6 +15,10 @@ USER root
 # Agno-sandbox track's patches; reinstalling the wheel removes them in this image.
 RUN pip install --no-cache-dir --force-reinstall --no-deps "agno==3.2.0"
 
+# nft sets each sandbox's egress firewall (bobos_sandbox.egress), from a helper container
+# that has NET_ADMIN. The turn container itself never has it.
+RUN apt-get update && apt-get install -y --no-install-recommends nftables && rm -rf /var/lib/apt/lists/*
+
 # The turn logic, always from the checkout, so the runner and bobos_agent match.
 COPY --from=runtime vendor/bob-agent-sdk /tmp/src/bob-agent-sdk
 COPY --from=runtime pyproject.toml README.m[d] /tmp/src/runtime/
