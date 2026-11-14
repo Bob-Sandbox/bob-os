@@ -1,0 +1,39 @@
+# The Bob OS server image: AgentOS + the Bob OS /v1 API, the Bob runtime package (host side),
+# Agno 3.2.0 with the Bob OS patches, and podman-remote to drive the engine through its socket.
+#
+# Build from the repository root with images/server/build.sh.
+FROM docker.io/library/python:3.12-slim-trixie
+
+# podman-remote (Podman hosts, CONTAINER_HOST) or docker-cli (Docker hosts, DOCKER_HOST) talks to the
+# engine socket mounted into the container.
+# patch applies the Agno change set.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends podman-remote docker-cli patch ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Dependencies first (bob-agent-sdk and the runtime are local packages, not on PyPI).
+COPY runtime/vendor/bob-agent-sdk /src/runtime/vendor/bob-agent-sdk
+RUN pip install --no-cache-dir /src/runtime/vendor/bob-agent-sdk
+COPY runtime/pyproject.toml runtime/README.md /src/runtime/
+COPY runtime/bobos_agent /src/runtime/bobos_agent
+RUN pip install --no-cache-dir /src/runtime
+COPY server/pyproject.toml server/README.md /src/server/
+COPY server/src /src/server/src
+RUN pip install --no-cache-dir /src/server
+
+# The same Agno patches as the sandbox image and every dev venv; fails loudly if one does not apply.
+COPY runtime/agno-patches /src/agno-patches
+RUN sh /src/agno-patches/apply.sh /usr/local/lib/python3.12/site-packages \
+    && python -c "import bobos_server.app, bobos_agent.sandbox; from bobos_agent import BobAgent" \
+    && podman-remote --version
+
+COPY images/server/entrypoint.sh /usr/local/bin/bobos-entrypoint
+RUN chmod 0755 /usr/local/bin/bobos-entrypoint && mkdir -p /var/lib/bobos/checkpoints
+
+ENV BOBOS_ENGINE=podman-remote \
+    BOBOS_PORT=7700 \
+    BOBOS_CHECKPOINT_DIR=/var/lib/bobos/checkpoints \
+    PYTHONUNBUFFERED=1
+EXPOSE 7700
+# Root, because the engine socket of a rootful engine belongs to root.
+ENTRYPOINT ["/usr/local/bin/bobos-entrypoint"]
