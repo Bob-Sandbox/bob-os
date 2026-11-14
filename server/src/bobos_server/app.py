@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agno.db.postgres import PostgresDb
-from agno.os import AgentOS
+from agno.os import AgentOS, CORSConfig
 from agno.os.settings import AgnoAPISettings
 from fastapi import FastAPI
 from sqlalchemy.engine import Engine
@@ -98,6 +98,9 @@ def create_app(settings: Settings | None = None, runner: TurnRunner | None = Non
         telemetry=False,
         # BearerAuth on the base app guards the standard AgentOS routes too.
         settings=AgnoAPISettings(docs_enabled=True),
+        # The console is same-origin and the CLI is not a browser: no other origin is allowed
+        # (the AgentOS default allows agno.com sites and http://localhost:3000).
+        cors=CORSConfig(origins=[]),
     )
     app = agent_os.get_app()
     app.state.bobos = state

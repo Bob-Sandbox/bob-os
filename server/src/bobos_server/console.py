@@ -16,16 +16,21 @@ from bobos_server.errors import error_body
 
 PREFIX = "/console"
 
-# The console talks only to this server. Inline styles are React style attributes.
+# The console talks only to this server. React sets style props through the CSSOM, which the
+# policy does not block, so style-src needs no 'unsafe-inline': injected <style> elements and
+# style attributes in injected HTML do nothing.
 HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
         "font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
         "form-action 'none'"
     ),
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
 }
+
+# Types that the mimetypes table of some systems (the server image) does not know.
+MEDIA_TYPES = {".woff2": "font/woff2", ".woff": "font/woff"}
 
 
 def is_console_path(path: str) -> bool:
@@ -50,11 +55,16 @@ def install(app: FastAPI, directory: str | None) -> None:
     async def console_file(path: str) -> Response:
         if root is None or not (root / "index.html").is_file():
             return missing()
-        target = (root / path).resolve() if path else root
-        if path and target.is_file() and target.is_relative_to(root):
+        not_found = JSONResponse(error_body("not_found", "Not found"), status_code=404, headers=HEADERS)
+        try:  # a null byte or a name that is too long makes resolve or is_file raise
+            target = (root / path).resolve() if path else root
+            is_file = bool(path) and target.is_file()
+        except (ValueError, OSError):
+            return not_found
+        if is_file and target.is_relative_to(root):
             # Built assets have a content hash in their name; they never change.
             cache = "public, max-age=31536000, immutable" if path.startswith("assets/") else "no-cache"
-            return FileResponse(target, headers={**HEADERS, "Cache-Control": cache})
+            return FileResponse(target, media_type=MEDIA_TYPES.get(target.suffix), headers={**HEADERS, "Cache-Control": cache})
         if path.startswith("assets/") or not target.is_relative_to(root):
-            return JSONResponse(error_body("not_found", "Not found"), status_code=404)
+            return not_found
         return FileResponse(root / "index.html", media_type="text/html", headers={**HEADERS, "Cache-Control": "no-cache"})

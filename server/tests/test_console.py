@@ -78,3 +78,38 @@ async def test_console_on_the_full_server(database_url, dist):
             assert r.status_code == 200 and "id=root" in r.text, path
         assert (await anon.get("/v1/sessions")).status_code == 401
         assert (await client.get("/v1/sessions")).status_code == 200
+
+
+async def test_bad_paths_are_404_with_the_headers(dist):
+    async with small_app(dist) as anon:
+        for path in ("/console/x%00.html", "/console/assets/%00", "/console/index.html%00.js", "/console/" + "a" * 5000):
+            r = await anon.get(path)
+            assert r.status_code == 404 and r.json()["error"]["code"] == "not_found", path
+            assert "default-src 'self'" in r.headers["content-security-policy"], path
+
+
+async def test_csp_allows_no_inline_styles_or_scripts(dist):
+    async with small_app(dist) as anon:
+        csp = (await anon.get("/console/")).headers["content-security-policy"]
+        directives = dict(d.strip().split(" ", 1) for d in csp.split(";"))
+        assert directives["style-src"] == "'self'"
+        assert directives["script-src"] == "'self'"
+        assert "unsafe-inline" not in csp
+
+
+async def test_fonts_have_a_font_type(dist):
+    (dist / "assets" / "plex-abc.woff2").write_bytes(b"wOF2")
+    async with small_app(dist) as anon:
+        r = await anon.get("/console/assets/plex-abc.woff2")
+        assert r.status_code == 200 and r.headers["content-type"] == "font/woff2"
+
+
+async def test_no_cors_for_other_origins(database_url, dist):
+    async with running_app(make_settings(database_url, console_dir=str(dist))) as client:
+        for origin in ("https://os.agno.com", "https://app.agno.com", "http://localhost:3000", "https://evil.example"):
+            r = await client.get("/v1/health", headers={"Origin": origin})
+            assert "access-control-allow-origin" not in r.headers, origin
+            r = await client.options("/v1/sessions", headers={
+                "Origin": origin, "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type"})
+            assert "access-control-allow-origin" not in r.headers, origin
