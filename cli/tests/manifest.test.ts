@@ -232,12 +232,12 @@ describe("loadDefinitions", () => {
   });
 
   it("picks up child folders with an agent.md, as in examples/", () => {
-    const defs = loadDefinitions(EXAMPLES);
-    expect(defs.map((x) => `${x.kind}:${x.name}`)).toEqual([
-      "environment:python-dev",
-      "agent:hello",
-      "agent:pr-reviewer",
-    ]);
+    // Adding an example must not break this test: check these three, environments first.
+    const found = loadDefinitions(EXAMPLES).map((x) => `${x.kind}:${x.name}`);
+    expect(found).toEqual(expect.arrayContaining(["environment:python-dev", "agent:hello", "agent:pr-reviewer"]));
+    const lastEnv = found.map((x) => x.startsWith("environment:")).lastIndexOf(true);
+    const firstAgent = found.findIndex((x) => x.startsWith("agent:"));
+    expect(lastEnv).toBeLessThan(firstAgent);
   });
 
   it("rejects two agents with the same name", () => {
