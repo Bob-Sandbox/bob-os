@@ -36,10 +36,10 @@ export function Login({ onToken, expired }: { onToken: (token: string) => void; 
           </div>
         </div>
         {expired && <div className="notice notice-warning">The API token was refused. Open the console again.</div>}
-        <p>Open the console from the machine that runs Bob OS:</p>
+        <p>Open the console with the CLI, on any machine where the CLI is logged in to this server:</p>
         <pre className="code-block">bobos console</pre>
         <p className="muted">
-          This opens your browser with the API token. The token stays in this browser tab only. To use another stack, add <code>--project &lt;name&gt;</code>.
+          This opens your browser with the API token. The token stays in this browser tab only. For another local stack, add <code>--stack &lt;name&gt;</code>; for another server, add <code>--server &lt;name&gt;</code>.
         </p>
         <label className="field">
           <span className="field-label">Or paste the API token</span>

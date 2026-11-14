@@ -38,14 +38,31 @@ export function clearToken(): void {
   }
 }
 
-/** Take the token from the address bar (if any), store it, and remove it from the address bar. */
-export function captureToken(): string | undefined {
+/** The token in the address bar, if any: stored, and removed from the address bar. */
+function takeTokenFromHash(): string | undefined {
   const fromHash = tokenFromHash(window.location.hash);
   if (fromHash) {
     storeToken(fromHash);
     const { pathname, search } = window.location;
     window.history.replaceState(window.history.state, "", pathname + search);
-    return fromHash;
   }
-  return readToken();
+  return fromHash;
+}
+
+/** Take the token from the address bar (if any), store it, and remove it from the address bar. */
+export function captureToken(): string | undefined {
+  return takeTokenFromHash() ?? readToken();
+}
+
+/**
+ * Sign in when a URL with `#token=...` is loaded into an open console tab: the browser changes
+ * only the fragment and does not reload the page. Returns the function that stops listening.
+ */
+export function watchTokenHash(onToken: (token: string) => void): () => void {
+  const listener = () => {
+    const token = takeTokenFromHash();
+    if (token) onToken(token);
+  };
+  window.addEventListener("hashchange", listener);
+  return () => window.removeEventListener("hashchange", listener);
 }
