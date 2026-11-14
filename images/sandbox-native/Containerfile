@@ -1,0 +1,43 @@
+# The native sandbox image: the Bob OS sandbox base image plus the native runner.
+#
+# Built by build.sh. Build contexts:
+#   runtime  -> runtime/            (bobos_agent and its vendored bob-agent-sdk)
+#   sandbox  -> sandbox/            (bobos_sandbox, the runner)
+#
+# The container's process is `python -m bobos_sandbox.runner` (CONTRACTS section 5).
+# No credentials are built in.
+ARG BASE_IMAGE=bobos-sandbox:0.1.0
+FROM ${BASE_IMAGE}
+
+USER root
+
+# Agno exactly as released: this backend needs no patches. The base image may carry the
+# Agno-sandbox track's patches; reinstalling the wheel removes them in this image.
+RUN pip install --no-cache-dir --force-reinstall --no-deps "agno==3.2.0"
+
+# The turn logic, always from the checkout, so the runner and bobos_agent match.
+COPY --from=runtime vendor/bob-agent-sdk /tmp/src/bob-agent-sdk
+COPY --from=runtime pyproject.toml README.m[d] /tmp/src/runtime/
+COPY --from=runtime bobos_agent /tmp/src/runtime/bobos_agent
+COPY --from=sandbox pyproject.toml /tmp/src/sandbox/
+COPY --from=sandbox bobos_sandbox /tmp/src/sandbox/bobos_sandbox
+RUN SITE=$(python -c "import sysconfig; print(sysconfig.get_paths()['purelib'])") \
+    && rm -rf "$SITE/bobos_agent" \
+    && pip install --no-cache-dir /tmp/src/bob-agent-sdk "pyyaml>=6" \
+    && pip install --no-cache-dir --no-deps /tmp/src/runtime /tmp/src/sandbox \
+    && rm -rf /tmp/src
+
+# Mount points of the session volumes. A new named volume copies this ownership, so the
+# non-root sandbox user can write to both.
+RUN mkdir -p /workspace /home/bob && chown 1000:1000 /workspace /home/bob
+
+USER 1000:1000
+ENV HOME=/home/bob BOBOS_WORKSPACE=/workspace PYTHONUNBUFFERED=1
+WORKDIR /workspace
+
+# Fails the build if the runner cannot import, or if Agno still carries a patch.
+RUN python -c "import bobos_sandbox.runner, bobos_agent.turn, inspect, agno.sandbox.protocol as p; \
+assert '\"bob\"' not in inspect.getsource(p), 'agno is patched'" \
+    && git --version && bob --version
+
+CMD ["python", "-m", "bobos_sandbox.runner"]

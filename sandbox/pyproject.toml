@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bobos-sandbox"
+version = "0.1.0"
+description = "Bob OS native sandbox: one container per turn, driven by Bob OS, with unpatched Agno 3.2.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "agno==3.2.0",
+    "bobos-runtime",
+    "bob-agent-sdk",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["bobos_sandbox"]
+
+[tool.uv.sources]
+bobos-runtime = { path = "../runtime", editable = true }
+bob-agent-sdk = { path = "../runtime/vendor/bob-agent-sdk" }
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "sqlalchemy[asyncio]", "aiosqlite"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+markers = [
+    "integration: needs Podman or Docker and the native sandbox image",
+    "paid: runs real Bob and costs credits; needs BOB_API_KEY",
+]
