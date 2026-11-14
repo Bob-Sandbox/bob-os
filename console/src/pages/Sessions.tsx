@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { Button, Empty, ErrorBox, Field, Loading, Modal, Notice, PageHeader, RawJson, StatePill } from "../components/ui";
 import type { NewSession, Session } from "../lib/api";
@@ -136,13 +136,20 @@ export function NewSessionDialog({ defaultAgent, onClose }: { defaultAgent?: str
   const chosen = agent || live[0]?.id || "";
   const versions = useAsync(() => (chosen ? api.agentVersions(chosen) : Promise.resolve([])), [chosen]);
 
+  // A ref, not action.busy: repeated key presses can arrive before React re-renders.
+  const starting = useRef(false);
+  const canStart = !action.busy && !!chosen && !!message.trim();
+
   const start = async () => {
+    if (starting.current || !canStart) return;
+    starting.current = true;
     const body: NewSession = { agent: chosen, message: message.trim() };
     if (environment && environment !== "default") body.environment = environment;
     if (repo.trim()) body.repository = ref.trim() ? { url: repo.trim(), ref: ref.trim() } : { url: repo.trim() };
     if (title.trim()) body.title = title.trim();
     if (agentVersion) body.agent_version = Number(agentVersion);
     const s = await action.run(() => api.startSession(body));
+    starting.current = false;
     if (s) {
       if (connect) navigate(`/sessions/${encodeURIComponent(s.id)}`);
       else onClose();
@@ -157,7 +164,7 @@ export function NewSessionDialog({ defaultAgent, onClose }: { defaultAgent?: str
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" onClick={start} disabled={action.busy || !chosen || !message.trim()}>{action.busy ? "Starting…" : "Start session"}</Button>
+          <Button variant="primary" onClick={start} disabled={!canStart}>{action.busy ? "Starting…" : "Start session"}</Button>
         </>
       }
     >
@@ -193,7 +200,7 @@ export function NewSessionDialog({ defaultAgent, onClose }: { defaultAgent?: str
       </Field>
       <Field label="First message">
         <textarea rows={5} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="What should Bob do?"
-          onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) start(); }} />
+          onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); start(); } }} />
       </Field>
       <label className="check"><input type="checkbox" checked={connect} onChange={(e) => setConnect(e.target.checked)} /> Open the session at once (<code>--connect</code>)</label>
       <ErrorBox error={action.error} title="The session did not start" />
