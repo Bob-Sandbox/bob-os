@@ -70,3 +70,40 @@ describe("markdown", () => {
     expect(safeHref("mailto:a@b.c")).toBe("mailto:a@b.c");
   });
 });
+
+describe("live text after the stream opens mid-message", () => {
+  const at = (type: string, time: string, data: Record<string, unknown> = {}, stored = true): SessionEvent => ({
+    ...(stored ? { seq: ++n } : {}), session_id: "s", type, created_at: time, data,
+  });
+
+  it("marks the text as partial when the message started before the stream opened", () => {
+    let t = applyEvent(emptyTranscript, at("user.message", "2026-11-14T10:00:00Z", { text: "SLOW" }));
+    t = applyEvent(t, at("session.state", "2026-11-14T10:00:01Z", { state: "running" }));
+    t = applyEvent(t, at("stream.connect", "2026-11-14T10:00:06Z", {}, false));
+    t = applyEvent(t, at("agent.message_delta", "2026-11-14T10:00:07Z", { text: "[slow 7/30]" }, false));
+    t = applyEvent(t, at("agent.message_delta", "2026-11-14T10:00:08Z", { text: " [slow 8/30]" }, false));
+    expect(t.livePartial).toBe(true);
+    expect(t.live).toBe("… [slow 7/30] [slow 8/30]");
+    t = applyEvent(t, at("agent.message", "2026-11-14T10:00:09Z", { text: "full text" }));
+    expect(t.livePartial).toBe(false);
+    expect(t.items.at(-1)).toMatchObject({ kind: "agent", text: "full text" });
+  });
+
+  it("does not mark a message that started after the stream opened", () => {
+    let t = applyEvent(emptyTranscript, at("stream.connect", "2026-11-14T10:00:00Z", {}, false));
+    t = applyEvent(t, at("user.message", "2026-11-14T10:00:05Z", { text: "hi" }));
+    t = applyEvent(t, at("agent.message_delta", "2026-11-14T10:00:06Z", { text: "Hello" }, false));
+    expect(t.livePartial).toBe(false);
+    expect(t.live).toBe("Hello");
+  });
+
+  it("marks the gap after a reconnect in the middle of a message", () => {
+    let t = applyEvent(emptyTranscript, at("stream.connect", "2026-11-14T10:00:00Z", {}, false));
+    t = applyEvent(t, at("user.message", "2026-11-14T10:00:01Z", { text: "hi" }));
+    t = applyEvent(t, at("agent.message_delta", "2026-11-14T10:00:02Z", { text: "one" }, false));
+    t = applyEvent(t, at("stream.connect", "2026-11-14T10:00:05Z", {}, false));
+    t = applyEvent(t, at("agent.message_delta", "2026-11-14T10:00:06Z", { text: "four" }, false));
+    expect(t.live).toBe("one … four");
+    expect(t.livePartial).toBe(true);
+  });
+});

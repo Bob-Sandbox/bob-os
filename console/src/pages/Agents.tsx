@@ -33,10 +33,10 @@ export function Agents() {
             <tbody>
               {rows.map((a) => (
                 <tr key={a.id}>
-                  <td><Link className="row-title mono" to={`/agents/${encodeURIComponent(a.id)}`}>{a.id}</Link> {a.archived && <Badge>archived</Badge>}</td>
-                  <td className="muted">{a.description}</td>
+                  <td className="nowrap"><Link className="row-title mono" to={`/agents/${encodeURIComponent(a.id)}`}>{a.id}</Link> {a.archived && <Badge>archived</Badge>}</td>
+                  <td className="muted cell-text">{a.description}</td>
                   <td className="num mono">v{a.version}</td>
-                  <td title={a.updated_at ?? ""}>{ago(a.updated_at)}</td>
+                  <td className="nowrap" title={a.updated_at ?? ""}>{ago(a.updated_at)}</td>
                 </tr>
               ))}
             </tbody>

@@ -3,6 +3,11 @@
  * plans, approval requests with their answers, state changes, turn summaries and errors.
  * `agent.message_delta` events (stream only) build the live text of the message that Bob is
  * writing; the stored `agent.message` that follows replaces it.
+ *
+ * Deltas are not stored, so a stream that opens (or reopens) while Bob writes a message misses
+ * its start. The stream code sends a `stream.connect` event (not from the server) at each
+ * connection; when the first delta after it follows only stored events from before the
+ * connection, the live text is marked as partial.
  */
 
 import type { ChangedFile, SessionEvent, Usage } from "./api";
@@ -27,11 +32,17 @@ export interface Transcript {
   items: Item[];
   /** The text of the message Bob is writing now, from deltas. */
   live: string;
+  /** The start of the live message may be missing: it was written before the stream opened. */
+  livePartial: boolean;
+  /** When the stream opened, until the first delta after it. */
+  connectedAt?: string;
+  /** The time of the newest stored event. */
+  lastStoredAt?: string;
   plan: PlanEntry[] | null;
   lastSeq: number;
 }
 
-export const emptyTranscript: Transcript = { items: [], live: "", plan: null, lastSeq: 0 };
+export const emptyTranscript: Transcript = { items: [], live: "", livePartial: false, plan: null, lastSeq: 0 };
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v == null ? "" : String(v));
 
@@ -48,6 +59,15 @@ function replaceLast<T extends Item>(items: Item[], match: (i: Item) => i is T, 
 }
 
 export function applyEvent(t: Transcript, e: SessionEvent): Transcript {
+  const next = applyOne(t, e);
+  if (e.seq != null && e.created_at) next.lastStoredAt = e.created_at;
+  if (next.live === "") next.livePartial = false;
+  return next;
+}
+
+const time = (iso: string | undefined) => (iso ? Date.parse(iso) : NaN);
+
+function applyOne(t: Transcript, e: SessionEvent): Transcript {
   const d = e.data ?? {};
   const at = e.created_at;
   const key = e.seq != null ? `e${e.seq}` : `x${t.items.length}`;
@@ -55,8 +75,15 @@ export function applyEvent(t: Transcript, e: SessionEvent): Transcript {
   const push = (item: Item, extra: Partial<Transcript> = {}): Transcript => ({ ...t, items: [...t.items, item], lastSeq, ...extra });
 
   switch (e.type) {
-    case "agent.message_delta":
-      return { ...t, live: t.live + str(d.text) };
+    case "stream.connect":
+      return { ...t, connectedAt: at };
+    case "agent.message_delta": {
+      if (t.connectedAt === undefined) return { ...t, live: t.live + str(d.text) };
+      // The first delta since the stream opened: did the message start before that?
+      const before = !(time(t.lastStoredAt) >= time(t.connectedAt));
+      const live = before ? `${t.live ? `${t.live} ` : ""}… ${str(d.text)}` : t.live + str(d.text);
+      return { ...t, live, livePartial: t.livePartial || before, connectedAt: undefined };
+    }
     case "agent.message":
       return push({ kind: "agent", key, text: str(d.text), at }, { live: "" });
     case "user.message":

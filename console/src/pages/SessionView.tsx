@@ -30,6 +30,9 @@ function useSessionStream(id: string, onChange: (e: SessionEvent) => void) {
     // Batch events into one render per frame: the backlog can be hundreds of events.
     let queue: SessionEvent[] = [];
     let scheduled = 0;
+    const schedule = () => {
+      if (!scheduled) scheduled = window.setTimeout(flush, 30);
+    };
     const flush = () => {
       scheduled = 0;
       const batch = queue;
@@ -43,11 +46,16 @@ function useSessionStream(id: string, onChange: (e: SessionEvent) => void) {
       signal: ctrl.signal,
       onEvent: (e) => {
         queue.push(e);
-        if (!scheduled) scheduled = window.setTimeout(flush, 30);
+        schedule();
         if (REFRESH.has(e.type)) onChangeRef.current(e);
       },
       onStatus: (s, err) => {
         if (ctrl.signal.aborted) return;
+        if (s === "connecting" || s === "reconnecting") {
+          // Deltas sent before this connection are lost (see lib/transcript).
+          queue.push({ type: "stream.connect", session_id: id, created_at: new Date().toISOString(), data: {} });
+          schedule();
+        }
         setStatus(s);
         setError(s === "failed" || s === "reconnecting" ? err : undefined);
       },
@@ -154,7 +162,8 @@ function StreamBadge({ status, ended }: { status: StreamStatus; ended: boolean }
 
 // -- transcript --------------------------------------------------------------
 
-function TranscriptPane({ session, transcript, onSession }: { session: Session; transcript: Transcript; onSession: (s: Session) => void }) {
+/** Keep a scroll box at its bottom when `content` changes, unless the user scrolled up. */
+function useStickToBottom(content: unknown, enabled = true) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const onScroll = () => {
@@ -163,8 +172,13 @@ function TranscriptPane({ session, transcript, onSession }: { session: Session; 
   };
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [transcript]);
+    if (el && enabled && stick.current) el.scrollTop = el.scrollHeight;
+  }, [content, enabled]);
+  return { scroller, onScroll };
+}
+
+function TranscriptPane({ session, transcript, onSession }: { session: Session; transcript: Transcript; onSession: (s: Session) => void }) {
+  const { scroller, onScroll } = useStickToBottom(transcript);
 
   const pending = new Map(session.pending_approvals.map((a) => [a.id, a]));
   const working = session.state === "running";
@@ -177,6 +191,7 @@ function TranscriptPane({ session, transcript, onSession }: { session: Session; 
           <div className="msg msg-agent">
             <div className="msg-author"><Logo size={18} />Bob</div>
             <Markdown text={transcript.live} live />
+            {transcript.livePartial && <div className="muted small">You opened the stream while Bob was writing this message, so some of its text is missing here. The full text appears when Bob finishes the message.</div>}
           </div>
         )}
         {working && !transcript.live && <div className="working"><span className="spinner" aria-hidden /> Bob is working…</div>}
@@ -391,6 +406,7 @@ function EventLog({ events }: { events: SessionEvent[] }) {
   const afterSeq = Number(after) || 0;
   // Without follow, the list stops at the last event seen when follow was turned off.
   const shown = events.filter((e) => (e.seq ?? 0) > afterSeq && (follow || frozen === undefined || (e.seq ?? 0) <= frozen));
+  const { scroller, onScroll } = useStickToBottom(shown.length, follow);
   const jsonl = shown.map((e) => JSON.stringify(e)).join("\n") + (shown.length ? "\n" : "");
   const toggle = (seq: number) => setOpen((s) => {
     const next = new Set(s);
@@ -402,14 +418,14 @@ function EventLog({ events }: { events: SessionEvent[] }) {
     <div className="eventlog-wrap">
       <div className="toolbar">
         <label className="inline-field">After seq <input className="mono small-input" inputMode="numeric" value={after} onChange={(e) => setAfter(e.target.value.replace(/\D/g, ""))} placeholder="0" /></label>
-        <label className="check"><input type="checkbox" checked={follow} onChange={(e) => { setFollow(e.target.checked); setFrozen(e.target.checked ? undefined : events.at(-1)?.seq ?? 0); }} /> Follow new events</label>
+        <label className="check"><input type="checkbox" checked={follow} onChange={(e) => { setFollow(e.target.checked); setFrozen(e.target.checked ? undefined : events.at(-1)?.seq ?? 0); }} /><span>Follow new events</span></label>
         <span className="toolbar-spacer" />
         <span className="muted small">{shown.length} events</span>
         <Button small disabled={!shown.length} onClick={() => navigator.clipboard?.writeText(jsonl).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); })}>{copied ? "Copied" : "Copy as JSON lines"}</Button>
         <Button small disabled={!shown.length} onClick={() => downloadText(jsonl, `${events[0]?.session_id ?? "session"}.events.jsonl`, "application/x-ndjson")}>Download</Button>
       </div>
       {!shown.length ? <Empty title="No events" /> : (
-        <div className="eventlog mono">
+        <div className="eventlog mono" ref={scroller} onScroll={onScroll}>
           {shown.map((e) => {
             const seq = e.seq ?? 0;
             const isOpen = open.has(seq);
@@ -442,7 +458,7 @@ function RawPane({ session, id }: { session: Session; id: string }) {
   return (
     <div className="stack">
       <RawJson value={session} label={`bobos sessions get ${id}`} filename={`${id}.json`} />
-      <label className="check"><input type="checkbox" checked={withPatch} onChange={(e) => setWithPatch(e.target.checked)} /> Include the patch (<code>--patch</code>)</label>
+      <label className="check"><input type="checkbox" checked={withPatch} onChange={(e) => setWithPatch(e.target.checked)} /><span>Include the patch (<code>--patch</code>)</span></label>
       <ErrorBox error={error} title="Cannot load the result" />
       {result && <RawJson value={result} label={`bobos sessions result ${id}${withPatch ? " --patch" : ""}`} filename={`${id}.result.json`} />}
     </div>

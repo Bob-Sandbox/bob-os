@@ -75,7 +75,14 @@ export function Secrets() {
       ) : !secrets.error && <Empty title="No secrets yet">Set BOB_API_KEY first.</Empty>}
       {secrets.data && <RawJson value={{ secrets: list }} label="bobos secrets list" />}
       {deleting && (
-        <Confirm title={`Delete ${deleting}`} confirmLabel="Delete" danger onClose={() => setDeleting(undefined)} onConfirm={async () => { await api.deleteSecret(deleting); secrets.reload(); }}>
+        <Confirm title={`Delete ${deleting}`} confirmLabel="Delete" danger onClose={() => setDeleting(undefined)} onConfirm={async () => {
+          if (saved === deleting) setSaved(undefined);
+          try {
+            await api.deleteSecret(deleting);
+          } finally {
+            secrets.reload(); // also after a failure, such as a secret that is already gone
+          }
+        }}>
           The value is deleted from the vault and cannot be restored. New sandboxes do not get it.
         </Confirm>
       )}

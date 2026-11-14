@@ -30,20 +30,20 @@ export function SessionTable({ sessions, showAgent = true }: { sessions: Session
         <tbody>
           {sessions.map((s) => (
             <tr key={s.id}>
-              <td>
+              <td className="cell-text">
                 <Link to={`/sessions/${encodeURIComponent(s.id)}`} className="row-title">{s.title || "Untitled session"}</Link>
                 <div className="row-sub mono">{shortId(s.id)}</div>
               </td>
-              <td><StatePill session={s} /></td>
+              <td className="nowrap"><StatePill session={s} /></td>
               {showAgent && (
-                <td>
+                <td className="nowrap">
                   <Link to={`/agents/${encodeURIComponent(s.agent)}`}>{s.agent}</Link>
                   <span className="muted"> v{s.agent_version}</span>
                 </td>
               )}
               <td className="num">{s.turns}</td>
               <td className="num mono">{money(s.usage?.total_cost)}</td>
-              <td title={s.updated_at}>{ago(s.updated_at)}</td>
+              <td className="nowrap" title={s.updated_at}>{ago(s.updated_at)}</td>
             </tr>
           ))}
         </tbody>
@@ -56,11 +56,16 @@ export function Sessions() {
   const api = useApi();
   const [params, setParams] = useSearchParams();
   const agent = params.get("agent") ?? "";
-  const state = params.get("state") ?? "";
+  const rawState = params.get("state") ?? "";
+  const state = STATES.some((s) => s.id === rawState) ? rawState : ""; // an unknown state in the URL is ignored
   const limit = Number(params.get("limit") ?? 100) || 100;
   const [creating, setCreating] = useState(params.get("new") === "1");
-  const serverState = state === "awaiting" ? "idle" : state;
-  const sessions = useAsync(() => api.sessions({ agent: agent || undefined, state: serverState || undefined, limit }), [agent, serverState, limit], { pollMs: 3000 });
+  // The server has no filter for "awaiting approval": ask for the most idle sessions it gives
+  // (500) and apply the limit after the filter, so older waiting sessions are not cut off.
+  const awaiting = state === "awaiting";
+  const serverState = awaiting ? "idle" : state;
+  const serverLimit = awaiting ? 500 : limit;
+  const sessions = useAsync(() => api.sessions({ agent: agent || undefined, state: serverState || undefined, limit: serverLimit }), [agent, serverState, serverLimit], { pollMs: 3000 });
   const agents = useAsync(() => api.agents(), []);
   const secrets = useAsync(() => api.secrets(), []);
   const noKey = secrets.data && !secrets.data.some((s) => s.name === "BOB_API_KEY");
@@ -73,7 +78,7 @@ export function Sessions() {
     setParams(next, { replace: true });
   };
 
-  const rows = (sessions.data ?? []).filter((s) => state !== "awaiting" || sessionStatus(s).tone === "waiting");
+  const rows = (sessions.data ?? []).filter((s) => !awaiting || sessionStatus(s).tone === "waiting").slice(0, limit);
 
   return (
     <div className="page">
@@ -118,7 +123,7 @@ export function Sessions() {
   );
 }
 
-export function NewSessionDialog({ defaultAgent, onClose }: { defaultAgent?: string; onClose: () => void }) {
+export function NewSessionDialog({ defaultAgent, defaultVersion, onClose }: { defaultAgent?: string; defaultVersion?: number; onClose: () => void }) {
   const api = useApi();
   const navigate = useNavigate();
   const agents = useAsync(() => api.agents(), []);
@@ -130,7 +135,7 @@ export function NewSessionDialog({ defaultAgent, onClose }: { defaultAgent?: str
   const [ref, setRef] = useState("");
   const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
-  const [agentVersion, setAgentVersion] = useState("");
+  const [agentVersion, setAgentVersion] = useState(defaultVersion ? String(defaultVersion) : "");
   const [connect, setConnect] = useState(true);
   const action = useAction();
   const chosen = agent || live[0]?.id || "";
@@ -202,7 +207,7 @@ export function NewSessionDialog({ defaultAgent, onClose }: { defaultAgent?: str
         <textarea rows={5} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="What should Bob do?"
           onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); start(); } }} />
       </Field>
-      <label className="check"><input type="checkbox" checked={connect} onChange={(e) => setConnect(e.target.checked)} /> Open the session at once (<code>--connect</code>)</label>
+      <label className="check"><input type="checkbox" checked={connect} onChange={(e) => setConnect(e.target.checked)} /><span>Open the session at once (<code>--connect</code>)</span></label>
       <ErrorBox error={action.error} title="The session did not start" />
     </Modal>
   );

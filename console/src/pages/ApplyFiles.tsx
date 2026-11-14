@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { Badge, Button, ErrorBox, Json, Notice, PageHeader } from "../components/ui";
 import type { Api, Environment } from "../lib/api";
-import { Tree, countChanges, loadDefinitions, pickedRoot, planLine, type FileTree, type LoadedDefinition, type PlanItem } from "../lib/folder";
+import { countChanges, loadPicked, looseFiles, pickedRoot, planLine, type FileTree, type LoadedDefinition, type PlanItem } from "../lib/folder";
 import { useApi } from "../lib/hooks";
 
 type Result = { action: string; changes?: string[]; version?: number; warnings?: string[]; status?: string; id?: string; name?: string };
@@ -97,10 +97,10 @@ export function ApplyFiles() {
   const load = async (files: FileTree) => {
     reset();
     const root = pickedRoot(files);
-    setPicked({ label: root || "the dropped files", count: files.size });
+    setPicked({ label: root || (looseFiles(files) ? "the selected files" : "the dropped files"), count: files.size });
     let found: LoadedDefinition[];
     try {
-      found = loadDefinitions(new Tree(files), root);
+      found = loadPicked(files);
     } catch (e) {
       setLoadError(e);
       return;
@@ -185,7 +185,7 @@ export function ApplyFiles() {
           {changes === 0 ? <div className="muted">Nothing to change.</div> : !applied && (
             <div className="apply-actions">
               {defs?.some((d) => d.kind === "environment") && (
-                <label className="check"><input type="checkbox" checked={wait} onChange={(e) => setWait(e.target.checked)} /> Wait until every environment image is built (<code>--wait</code>)</label>
+                <label className="check"><input type="checkbox" checked={wait} onChange={(e) => setWait(e.target.checked)} /><span>Wait until every environment image is built (<code>--wait</code>)</span></label>
               )}
               <Button variant="primary" onClick={run} disabled={busy}>{busy ? "Applying…" : `Apply ${changes} change${changes === 1 ? "" : "s"}`}</Button>
               <Button onClick={reset} disabled={busy}>Cancel</Button>

@@ -13,6 +13,7 @@ export function AgentEditor() {
   const api = useApi();
   const navigate = useNavigate();
   const [files, setFiles] = useState<Record<string, string>>();
+  const [loaded, setLoaded] = useState<Record<string, string>>();
   const [loadError, setLoadError] = useState<Error>();
   const [current, setCurrent] = useState(MANIFEST);
   const [plan, setPlan] = useState<ApplyResult>();
@@ -23,12 +24,14 @@ export function AgentEditor() {
   useEffect(() => {
     if (!id) {
       setFiles({ [MANIFEST]: NEW_AGENT });
+      setLoaded({ [MANIFEST]: NEW_AGENT });
       return;
     }
     api.agent(id, version).then(
       (a) => {
         const src = sourceFromDefinition(a.definition);
         setFiles({ [MANIFEST]: src.agentMd, ...src.files });
+        setLoaded({ [MANIFEST]: src.agentMd, ...src.files });
       },
       (e: Error) => setLoadError(e),
     );
@@ -44,13 +47,29 @@ export function AgentEditor() {
     }
   }, [files]);
 
+  // Warn before a reload or a closed tab drops unsaved edits. (A warning on in-app navigation
+  // needs react-router's useBlocker, which works only with a data router.)
+  const dirty = files !== loaded && JSON.stringify(files) !== JSON.stringify(loaded);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
   if (loadError) return <div className="page"><ErrorBox error={loadError} title="Cannot load the agent" /><Link to="/agents">Back to agents</Link></div>;
   if (!files) return <div className="page"><Loading label="Loading the agent" /></div>;
 
   const paths = [MANIFEST, ...Object.keys(files).filter((p) => p !== MANIFEST).sort()];
+  // A change of the text makes the last plan and the errors of earlier requests out of date.
+  const changed = () => {
+    setPlan(undefined);
+    preview.setError(undefined);
+    apply.setError(undefined);
+  };
   const edit = (text: string) => {
     setFiles({ ...files, [current]: text });
-    setPlan(undefined);
+    changed();
   };
   const name = parsed.payload?.manifest.name as string | undefined;
   const renamed = Boolean(id && name && name !== id);
@@ -59,7 +78,10 @@ export function AgentEditor() {
     if (!parsed.payload) return;
     setPlan(undefined);
     const r = await preview.run(() => api.applyAgent(parsed.payload!, true));
-    if (r) setPlan(r);
+    if (r) {
+      setPlan(r);
+      apply.setError(undefined);
+    }
   };
   const runApply = async () => {
     if (!parsed.payload) return;
@@ -82,7 +104,7 @@ export function AgentEditor() {
         }
       />
       {renamed && <Notice tone="warning">The name in agent.md is <span className="mono">{name}</span>. Apply creates or updates the agent <span className="mono">{name}</span>, not <span className="mono">{id}</span>.</Notice>}
-      {parsed.error && <Notice tone="error">{parsed.error.message}</Notice>}
+      {parsed.error && <Notice tone="error"><div className="notice-text mono">{parsed.error.message}</div></Notice>}
       <ErrorBox error={preview.error} title="The preview failed" />
       <ErrorBox error={apply.error} title="Apply failed" />
       {plan && <PlanBox plan={plan} />}
@@ -96,7 +118,7 @@ export function AgentEditor() {
                   const { [p]: _gone, ...rest } = files;
                   void _gone;
                   setFiles(rest);
-                  setPlan(undefined);
+                  changed();
                   if (current === p) setCurrent(MANIFEST);
                 }}>×</button>
               )}
@@ -131,7 +153,7 @@ export function AgentEditor() {
           onAdd={(p) => {
             setFiles({ ...files, [p]: templateFor(p) });
             setCurrent(p);
-            setPlan(undefined);
+            changed();
             setAdding(false);
           }}
         />

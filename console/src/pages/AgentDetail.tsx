@@ -141,6 +141,7 @@ export function AgentDetail() {
       {tab === "files" && <FilesView files={a.definition.files ?? {}} />}
       {tab === "versions" && (
         versions.error ? <ErrorBox error={versions.error} /> : !versions.data ? <Loading /> : (
+          <>
           <div className="table-wrap">
             <table className="table">
               <thead><tr><th>Version</th><th>Created</th><th /></tr></thead>
@@ -158,8 +159,9 @@ export function AgentDetail() {
                 ))}
               </tbody>
             </table>
-            <RawJson value={{ versions: versions.data }} label={`bobos agents versions ${a.id}`} />
           </div>
+          <RawJson value={{ versions: versions.data }} label={`bobos agents versions ${a.id}`} />
+          </>
         )
       )}
       {tab === "sessions" && (
@@ -175,7 +177,7 @@ export function AgentDetail() {
           New sessions cannot use an archived agent. Its versions and sessions stay readable. Applying the agent again restores it.
         </Confirm>
       )}
-      {starting && <NewSessionDialog defaultAgent={a.id} onClose={() => setStarting(false)} />}
+      {starting && <NewSessionDialog defaultAgent={a.id} defaultVersion={isLatest ? undefined : a.version} onClose={() => setStarting(false)} />}
     </div>
   );
 }

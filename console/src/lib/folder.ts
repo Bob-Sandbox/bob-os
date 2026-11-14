@@ -276,6 +276,19 @@ export function loadDefinitions(tree: Tree, path = ""): LoadedDefinition[] {
  * What the user picked: one file is the path itself; files that all sit in one top folder are
  * that folder; anything else is a project at the top.
  */
+/** Several files picked without a folder: each one is a definition of its own. */
+export function looseFiles(files: FileTree): string[] | undefined {
+  const keys = [...files.keys()];
+  return keys.length > 1 && keys.every((k) => !k.includes("/")) ? keys.sort() : undefined;
+}
+
+/** The definitions in what was picked or dropped: loose files one by one, else the folder. */
+export function loadPicked(files: FileTree): LoadedDefinition[] {
+  const tree = new Tree(files);
+  const loose = looseFiles(files);
+  return loose ? loose.flatMap((k) => loadDefinitions(tree, k)) : loadDefinitions(tree, pickedRoot(files));
+}
+
 export function pickedRoot(files: FileTree): string {
   const keys = [...files.keys()];
   if (keys.length === 1 && !keys[0].includes("/")) return keys[0];

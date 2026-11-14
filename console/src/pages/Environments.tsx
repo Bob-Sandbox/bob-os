@@ -40,8 +40,8 @@ export function Environments() {
                     {e.description && <div className="row-sub">{e.description}</div>}
                   </td>
                   <td><EnvStatus status={e.status} /></td>
-                  <td className="mono small break">{e.image}</td>
-                  <td>{ago(e.updated_at)}</td>
+                  <td className="mono small cell-text">{e.image}</td>
+                  <td className="nowrap">{ago(e.updated_at)}</td>
                 </tr>
               ))}
             </tbody>
@@ -126,7 +126,7 @@ export function EnvironmentEditor() {
   const { name } = useParams();
   const api = useApi();
   const navigate = useNavigate();
-  const { health } = useHealth();
+  const { health, error: healthError } = useHealth();
   const [text, setText] = useState<string>();
   const [loadError, setLoadError] = useState<Error>();
   const [plan, setPlan] = useState<EnvApplyResult>();
@@ -152,13 +152,17 @@ export function EnvironmentEditor() {
   }, [text]);
 
   if (loadError) return <div className="page"><ErrorBox error={loadError} title="Cannot load the environment" /></div>;
+  if (text === undefined && healthError) return <div className="page"><ErrorBox error={healthError} title="Cannot load the environment" /></div>;
   if (text === undefined) return <div className="page"><Loading label="Loading the environment" /></div>;
 
   const runPreview = async () => {
     if (!parsed.body) return;
     setPlan(undefined);
     const r = await preview.run(() => api.applyEnvironment(parsed.body!, true));
-    if (r) setPlan(r);
+    if (r) {
+      setPlan(r);
+      apply.setError(undefined);
+    }
   };
   const runApply = async () => {
     if (!parsed.body) return;
@@ -180,7 +184,7 @@ export function EnvironmentEditor() {
           </>
         }
       />
-      {parsed.error && <Notice tone="error">{parsed.error.message}</Notice>}
+      {parsed.error && <Notice tone="error"><div className="notice-text mono">{parsed.error.message}</div></Notice>}
       <ErrorBox error={preview.error} title="The preview failed" />
       <ErrorBox error={apply.error} title="Apply failed" />
       {plan && (
@@ -198,7 +202,7 @@ export function EnvironmentEditor() {
         </Notice>
       )}
       <div className="editor">
-        <textarea className="editor-text mono" value={text} spellCheck={false} aria-label="Environment YAML" onChange={(e) => { setText(e.target.value); setPlan(undefined); }} />
+        <textarea className="editor-text mono" value={text} spellCheck={false} aria-label="Environment YAML" onChange={(e) => { setText(e.target.value); setPlan(undefined); preview.setError(undefined); apply.setError(undefined); }} />
       </div>
       <p className="muted small">Keys: name, description, image, packages (apt, pip, npm), env, secrets, network (mode: open or restricted, allow).</p>
     </div>

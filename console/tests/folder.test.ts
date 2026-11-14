@@ -5,7 +5,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { MAX_PAYLOAD_BYTES, Tree, countChanges, hookScript, loadAgent, loadDefinitions, pickedRoot, planLine, type FileTree } from "../src/lib/folder";
+import { MAX_PAYLOAD_BYTES, Tree, countChanges, hookScript, loadAgent, loadDefinitions, loadPicked, pickedRoot, planLine, type FileTree } from "../src/lib/folder";
 
 const EXAMPLES = resolve(import.meta.dirname, "..", "..", "examples");
 
@@ -173,5 +173,25 @@ describe("plan lines", () => {
     ];
     expect(items.map(planLine)).toEqual(["+ environment e (create)", "~ agent a (update: instructions, skills)", "= agent b (unchanged)"]);
     expect(countChanges(items)).toBe(2);
+  });
+});
+
+
+describe("loose picked files", () => {
+  const enc = new TextEncoder();
+  const picked = (files: Record<string, string>): FileTree => new Map(Object.entries(files).map(([k, v]) => [k, enc.encode(v)]));
+
+  it("loads each loose file on its own", () => {
+    const files = picked({
+      "python-dev.yaml": "name: python-dev\n",
+      "node-gh.yaml": "name: node-gh\n",
+      "agent.md": "---\nname: hello\n---\nSay hello.\n",
+    });
+    expect(loadPicked(files).map((x) => `${x.kind}:${x.name}`)).toEqual(["agent:hello", "environment:node-gh", "environment:python-dev"]);
+  });
+
+  it("still loads a folder from its root", () => {
+    const files = picked({ "proj/environments/e.yaml": "name: e\n", "proj/a/agent.md": "---\nname: a\n---\nx\n" });
+    expect(loadPicked(files).map((x) => `${x.kind}:${x.name}`)).toEqual(["environment:e", "agent:a"]);
   });
 });

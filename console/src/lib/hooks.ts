@@ -65,7 +65,8 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], opts: { pollM
     return () => clearInterval(id);
   }, [opts.pollMs, opts.poll, reload]);
 
-  return { data, error, loading: loading && data === undefined, reload };
+  // After a failed load the error shows alone: no spinner on every retry of the poll.
+  return { data, error, loading: loading && data === undefined && error === undefined, reload };
 }
 
 /** Run an action; keep its error and whether it runs. */
