@@ -47,6 +47,8 @@ class TurnRequest:
     input: str
     metadata: dict[str, Any]
     reattach: bool = False
+    # The native sandbox's network: "isolated" or {"mode": "restricted", "allow": [...]}.
+    network: Any = "isolated"
 
 
 class TurnRunner(Protocol):
@@ -197,7 +199,7 @@ class NativeRunner(SandboxRunner):
             image=request.image,
             env=request.env,
             prefix=self.settings.sandbox_prefix,
-            network="isolated",
+            network=request.network,
             engine=self.binary,
         )
 

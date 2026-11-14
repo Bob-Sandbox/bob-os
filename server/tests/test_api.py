@@ -111,7 +111,10 @@ async def test_environments(database_url):
             "name": "py", "env": {"A": "1"}, "secrets": ["GIT_TOKEN"],
             "network": {"mode": "restricted", "allow": ["github.com"]}})).json()
         assert r["action"] == "create" and r["status"] == "ready" and r["image"] == "bobos-sandbox:test"
-        assert any("not enforced" in w for w in r["warnings"])
+        assert any("resolved to IP addresses" in w for w in r["warnings"])  # native: enforced, with limits
+        bad = await client.post("/v1/environments/apply", json={
+            "name": "bad-net", "network": {"mode": "restricted", "allow": ["not a host!"]}})
+        assert bad.status_code == 422 and "network" in bad.json()["error"]["message"]
         r = (await client.post("/v1/environments/apply", json={
             "name": "py", "env": {"A": "1"}, "secrets": ["GIT_TOKEN"],
             "network": {"mode": "restricted", "allow": ["github.com"]}})).json()
@@ -310,3 +313,10 @@ async def test_session_create_validation(database_url, body):
         await setup_agent(client)
         r = await client.post("/v1/sessions", json=body)
         assert r.status_code in (404, 422) and "error" in r.json()
+
+
+async def test_restricted_warning_on_agno_backend(database_url):
+    async with running_app(make_settings(database_url, sandbox_backend="agno")) as client:
+        r = (await client.post("/v1/environments/apply", json={
+            "name": "py", "network": {"mode": "restricted", "allow": ["github.com"]}})).json()
+        assert any("not enforced" in w for w in r["warnings"])

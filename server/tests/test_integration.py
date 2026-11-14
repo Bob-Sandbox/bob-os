@@ -49,6 +49,12 @@ def _engine_list(kind: str) -> list[str]:
     return [n for n in out if n.startswith(f"{PROJECT}-sbx")]
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _remove_shared_network():
+    yield
+    subprocess.run([ENGINE, "network", "rm", "-f", f"{PROJECT}-sbx-net"], capture_output=True)
+
+
 @pytest.fixture(params=BACKENDS)
 def backend(request):
     return request.param
@@ -70,8 +76,11 @@ def settings(database_url, backend):
     leftovers = _engine_list("container")
     if leftovers:
         subprocess.run([ENGINE, "rm", "-f", "-v", *leftovers], capture_output=True)
+    # The shared sandbox network stays for the next test (the native manager caches it); it is
+    # removed once at the end of the run.
     nets = [n for n in _engine_list("network") if n != f"{PROJECT}-sbx-net"]
-    subprocess.run([ENGINE, "network", "rm", "-f", *nets, f"{PROJECT}-sbx-net"], capture_output=True)
+    if nets:
+        subprocess.run([ENGINE, "network", "rm", "-f", *nets], capture_output=True)
     vols = _engine_list("volume")
     if vols:
         subprocess.run([ENGINE, "volume", "rm", "-f", *vols], capture_output=True)
@@ -205,3 +214,43 @@ async def test_repository_clone_and_patch(settings):
         assert ws["branch"].startswith("bobos/") and ws["base_commit"] != ws["head_commit"]
         assert any(f["path"] == "fake-1.txt" for f in ws["changed_files"])
         assert "fake-1.txt" in ws["patch"]
+
+
+PROBE = """
+import socket, sys
+def reach(host):
+    try:
+        socket.create_connection((host, 443), timeout=5).close()
+        return "open"
+    except OSError as error:
+        return "blocked:" + type(error).__name__
+print(reach(sys.argv[1]), reach(sys.argv[2]))
+"""
+
+
+async def test_restricted_environment_allows_only_listed_hosts(settings, backend):
+    if backend != "native":
+        pytest.skip("only the native backend enforces network.mode restricted")
+    async with running_app(settings) as client:
+        r = await client.post("/v1/environments/apply", json={
+            "name": "locked", "network": {"mode": "restricted", "allow": ["pypi.org"]}})
+        assert r.status_code == 200 and r.json()["status"] == "ready"
+        s = await start(client, "SLOW", environment="locked")
+        name = None
+        for _ in range(30):
+            names = [n for n in sandboxes() if s["id"] in n]
+            if names:
+                name = names[0]
+                break
+            await asyncio.sleep(1)
+        assert name, "no turn container"
+        await asyncio.sleep(3)  # the firewall is in place before the runner starts the turn
+        # pypi.org is in the allow list; example.org is a public host that is not.
+        out = subprocess.run([ENGINE, "exec", name, "python", "-c", PROBE, "pypi.org", "example.org"],
+                             capture_output=True, text=True, timeout=60)
+        assert out.returncode == 0, out.stderr
+        allowed, other = out.stdout.split()
+        assert allowed == "open" and other.startswith("blocked"), out.stdout
+        await client.post(f"/v1/sessions/{s['id']}/interrupt")
+        await wait_idle(client, s["id"], timeout=60)
+        await client.post(f"/v1/sessions/{s['id']}/archive")

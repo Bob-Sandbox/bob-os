@@ -92,3 +92,15 @@ def test_environment_normalize_and_containerfile():
         with pytest.raises(ApiError) as error:
             normalize(bad)
         assert error.value.status == 422
+
+
+def test_sandbox_network_adds_repository_and_bob_hosts():
+    from bobos_server.environments import BOB_HOSTS, sandbox_network
+
+    assert sandbox_network({"network": {"mode": "open", "allow": []}}, None, {}) == "isolated"
+    net = sandbox_network({"network": {"mode": "restricted", "allow": ["pypi.org"]}},
+                          {"url": "https://github.com/octocat/Hello-World"},
+                          {"BOB_GATEWAY_URL": "https://gw.example.com/x"})
+    assert net["mode"] == "restricted"
+    assert net["allow"][0] == "pypi.org" and "github.com" in net["allow"] and "gw.example.com" in net["allow"]
+    assert set(BOB_HOSTS) <= set(net["allow"]) and len(net["allow"]) == len(set(net["allow"]))

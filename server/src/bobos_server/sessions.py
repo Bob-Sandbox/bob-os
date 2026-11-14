@@ -27,7 +27,7 @@ from sqlalchemy.engine import Engine
 
 from bobos_server import db
 from bobos_server.agents import AgentStore
-from bobos_server.environments import DEFAULT, EnvironmentStore
+from bobos_server.environments import DEFAULT, EnvironmentStore, sandbox_network
 from bobos_server.errors import ApiError, not_found
 from bobos_server.eventmap import Out, Outcome, Translator, approval_from_paused
 from bobos_server.runner import TurnRequest, TurnRunner, is_run_output
@@ -232,6 +232,7 @@ class SessionManager:
             session_id=row["id"], run_id=run_id, agent_id=row["agent"], agent_version=row["agent_version"],
             definition=definition, image=environment["image"], env=env, input=text,
             metadata=metadata, reattach=reattach,
+            network=sandbox_network(environment["spec"], row["repository"], env),
         )
 
     def _extra_env(self) -> dict[str, str]:

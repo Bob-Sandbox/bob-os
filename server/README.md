@@ -28,7 +28,7 @@ BOBOS_PROJECT=bobos-dev e2e/dev-down.sh --volumes                  # --volumes a
 | Network | `<project>` (server and Postgres) |
 | Volumes | `<project>-pgdata`, `<project>-checkpoints` |
 | Containers | `<project>-postgres`, `<project>-server` (published on `127.0.0.1:<port>`) |
-| Sandboxes (native) | `<project>-sbx-<session>-<n>` per turn, on network `<project>-sbx-<session>-<n>-net`; volumes `<project>-sbx-<session>-work` and `-home` per session, which archive removes |
+| Sandboxes (native) | `<project>-sbx-<session>-<n>` per turn, on the shared bridge `<project>-sbx-net` with a firewall in each container; volumes `<project>-sbx-<session>-work` and `-home` per session, which archive removes |
 | Sandboxes (agno) | `<project>-sbx-<hash>` per turn, with volumes `-workspace` and `-runtime`, on network `<project>-sbx-net` |
 
 ### How the server reaches the engine
@@ -97,7 +97,8 @@ Agno's tables are in the Postgres schema `agno`, and the Bob OS tables are in th
 - **Archive, native** also removes the session's two volumes.
 - **Redaction.** Every vault value of 4 characters or more is replaced with `[secret:NAME]` in stored events, live deltas, the session title, the answer and the workspace patch.
 - **Archiving an agent** sets `archived: true` in the component metadata. It does not use Agno's soft delete, because Agno cannot read the versions of a soft-deleted component. Applying the agent again un-archives it. Sessions with an explicit `agent_version` can still use an archived agent.
-- **`network.mode: restricted`** is stored, and apply returns a warning, because the network rule is not enforced.
+- **Network, native.** `open` (the default) means `isolated`: the sandbox reaches the public internet, but not private addresses, the host, the server, Postgres or other sandboxes. `restricted` reaches only the `allow` hosts. To that list the server adds the session repository's host and the hosts Bob Shell needs (`BOB_HOSTS` in `environments.py`, plus the hosts of `BOB_GATEWAY_URL` and `BOB_WEB_LOGIN_URL` when they are set). The limits, which apply also returns as a warning: each allowed host is resolved to IP addresses once, when the turn starts, so a host whose addresses change during the turn can become unreachable, and another host that shares an address is reachable. DNS queries stay open.
+- **Network, agno.** `restricted` is stored but not enforced, and apply returns a warning that says so.
 
 ## Tests
 

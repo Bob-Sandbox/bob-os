@@ -30,8 +30,34 @@ SECRET = re.compile(r"^[A-Z][A-Z0-9_]*$")
 # Package names and version specs only: no shell syntax reaches the build.
 PACKAGE = re.compile(r"^[A-Za-z0-9@][A-Za-z0-9@._+:/=<>~^!*-]*$")
 RESTRICTED_WARNING = (
-    "network.mode 'restricted' is stored but not enforced in this version: the sandbox can reach any host"
+    "network.mode 'restricted' is stored but not enforced by the agno sandbox backend: the sandbox can reach any host"
 )
+RESTRICTED_NATIVE_NOTE = (
+    "network.mode 'restricted': allowed hosts are resolved to IP addresses when each turn starts, and DNS "
+    "queries stay open; Bob OS adds the repository host and Bob's own service hosts to the list"
+)
+# The hosts Bob Shell 2.1.0 needs, added to every restricted allow list. Found by reading the
+# @ibm/bob bundle in the sandbox image: the gateway default `https://api.us-east.bob.ibm.com`
+# (inference, admin and metrics, overridable with BOB_GATEWAY_URL), the web and login host
+# `https://bob.ibm.com` (overridable with BOB_WEB_LOGIN_URL), and the IAM hosts its API-key
+# token exchange uses. A paid turn in a restricted environment confirmed they are enough.
+BOB_HOSTS = ("api.us-east.bob.ibm.com", "bob.ibm.com", "iam.platform.saas.ibm.com", "iam.cloud.ibm.com")
+
+
+def sandbox_network(spec: dict[str, Any], repository: dict | None, env: dict[str, str]) -> Any:
+    """The native sandbox network for a session in this environment."""
+    from urllib.parse import urlparse
+
+    network = spec.get("network") or {}
+    if network.get("mode") != "restricted":
+        return "isolated"
+    allow = list(network.get("allow") or [])
+    extra = list(BOB_HOSTS)
+    for url in (env.get("BOB_GATEWAY_URL"), env.get("BOB_WEB_LOGIN_URL"), (repository or {}).get("url")):
+        host = urlparse(url).hostname if url else None
+        if host:
+            extra.append(host)
+    return {"mode": "restricted", "allow": list(dict.fromkeys(allow + extra))}
 DEFAULT = "default"
 
 
@@ -182,7 +208,18 @@ class EnvironmentStore:
         base = self._base(spec)
         spec_hash = _hash(spec, base)
         current = await db.off_loop(self._row, spec["name"])
-        warnings = [RESTRICTED_WARNING] if spec["network"]["mode"] == "restricted" else []
+        warnings = []
+        if spec["network"]["mode"] == "restricted":
+            if self.settings.sandbox_backend == "native":
+                try:
+                    from bobos_sandbox.manager import parse_network  # type: ignore
+
+                    parse_network({"mode": "restricted", "allow": spec["network"]["allow"] or list(BOB_HOSTS)})
+                except ValueError as error:
+                    raise _invalid(f"network: {error}") from error
+                warnings = [RESTRICTED_NATIVE_NOTE]
+            else:
+                warnings = [RESTRICTED_WARNING]
         image = self._target_image(spec, spec_hash)
         if current is not None and current["spec_hash"] == spec_hash and not current["archived"] and current["status"] != "failed":
             return {"name": spec["name"], "action": "unchanged", "changes": [], "image": current["image"],
