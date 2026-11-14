@@ -1,3 +1,4 @@
+# Documentation: docs/operate/release-and-pipeline.md
 # Builds ghcr.io/bob-sandbox/bobos-server and ghcr.io/bob-sandbox/bobos-sandbox for linux/amd64 and
 # linux/arm64, scans them, and pushes them with the tags of docs/DISTRIBUTION.md section 2.
 #

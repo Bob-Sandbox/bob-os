@@ -1,3 +1,4 @@
+# Documentation: docs/operate/release-and-pipeline.md
 # Deploys a released version to a host over SSH (docs/DISTRIBUTION.md section 6): copies the
 # release bundle, pulls the images, runs migrate, restarts, waits for health and runs
 # `bobos-admin doctor`; on failure it restores the previous version. The remote steps are in

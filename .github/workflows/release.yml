@@ -1,3 +1,4 @@
+# Documentation: docs/operate/release-and-pipeline.md
 # On a tag v*: checks the tag against VERSION, builds and pushes the images (images.yml, which
 # also moves `latest`), runs the end-to-end test on them (e2e.yml), and publishes a GitHub release
 # with the deployment bundle, the CLI package, SHA256SUMS and generated notes

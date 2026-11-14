@@ -1,3 +1,4 @@
+# Documentation: docs/operate/release-and-pipeline.md
 # Starts the deployment bundle (deploy/) on the runner's Docker with the images just built and fake
 # Bob, then runs e2e/api-smoke.sh and the acceptance script e2e/run.sh against it
 # (docs/DISTRIBUTION.md section 6). Runs after images.yml on main, by hand with an image tag, and

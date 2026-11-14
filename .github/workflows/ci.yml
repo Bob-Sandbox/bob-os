@@ -1,3 +1,4 @@
+# Documentation: docs/operate/release-and-pipeline.md
 # Lint and tests for cli, console, server, runtime and sandbox (docs/DISTRIBUTION.md section 6).
 name: ci
 
