@@ -198,7 +198,7 @@ An environment named `default` always exists and uses `BOBOS_SANDBOX_IMAGE`. Wit
 | `GET /v1/secrets` | | `{"secrets": [{"name", "updated_at"}]}` |
 | `DELETE /v1/secrets/{name}` | | 204 |
 
-Names match `[A-Z][A-Z0-9_]*`. Values are encrypted at rest and never returned. A sandbox gets `BOB_API_KEY`, the secrets that its agent names, and the secrets that its environment names. Starting a turn whose image has another version than the server is a 409 `sandbox_version_mismatch` (section 1). Starting a session without a `BOB_API_KEY` secret is a 409 with a message that tells the user to run `bobos secrets set BOB_API_KEY`. The server removes secret values from event payloads before it stores them.
+Names match `[A-Z][A-Z0-9_]*`. Values are encrypted at rest and never returned. A value must be at least 8 characters and at most 64 KB: a shorter one is a 422 `invalid_value`, because every stored value is replaced with `[secret:NAME]` wherever it appears. Identifiers that the server matches on (the approval id, and the runner's tool call id that it uses to deliver a decision) are never changed by redaction; only their copies in events and in `pending_approvals` are redacted. A sandbox gets `BOB_API_KEY`, the secrets that its agent names, and the secrets that its environment names. Starting a turn whose image has another version than the server is a 409 `sandbox_version_mismatch` (section 1). Starting a session without a `BOB_API_KEY` secret is a 409 with a message that tells the user to run `bobos secrets set BOB_API_KEY`. The server removes secret values from event payloads before it stores them.
 
 ### Sessions
 

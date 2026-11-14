@@ -252,8 +252,10 @@ class FakeRunner:
 
     name = "fake"
 
-    def __init__(self, slow_seconds: float = 30.0) -> None:
+    def __init__(self, slow_seconds: float = 30.0, approval_call_id: str | None = None) -> None:
         self.slow_seconds = slow_seconds
+        # The tool call id of every approval request, for tests (default: a new random one)
+        self.approval_call_id = approval_call_id
         self.turns: dict[str, int] = {}
         self._live: dict[str, _FakeTurn] = {}
 
@@ -277,7 +279,7 @@ class FakeRunner:
                 yield self._output(request, RunStatus.error, "Fake Bob failed as asked", n=n)
                 return
             if "APPROVAL" in text:
-                approval_id = "call_" + uuid4().hex[:8]
+                approval_id = self.approval_call_id or "call_" + uuid4().hex[:8]
                 if "LONG_ID" in text:  # a tool call id like a real model's: long base64 with / + =
                     approval_id = "call_12970940985302238883__thought__AY89a1/xP/7yp1H5S+" + "Qk9C/T1M+" * 40 + "=="
                 tool = ToolExecution(tool_call_id=approval_id, tool_name="execute_command",
