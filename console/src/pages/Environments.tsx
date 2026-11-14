@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useHealth } from "../components/Layout";
-import { Badge, Button, Chips, Confirm, Empty, EnvStatus, ErrorBox, Facts, Loading, Notice, PageHeader, RawJson } from "../components/ui";
+import { useUnsavedGuard } from "../components/UnsavedGuard";
+import { Badge, Button, Chips, Confirm, Empty, EnvStatus, ErrorBox, Facts, Loading, Notice, PageHeader, RawJson, Token } from "../components/ui";
 import type { EnvApplyResult } from "../lib/api";
 import { ago, dateTime } from "../lib/format";
 import { NEW_ENVIRONMENT, environmentYaml, parseEnvironmentYaml } from "../lib/environment";
@@ -40,7 +41,7 @@ export function Environments() {
                     {e.description && <div className="row-sub">{e.description}</div>}
                   </td>
                   <td><EnvStatus status={e.status} /></td>
-                  <td className="mono small cell-text">{e.image}</td>
+                  <td className="mono small cell-token"><Token text={e.image} /></td>
                   <td className="nowrap">{ago(e.updated_at)}</td>
                 </tr>
               ))}
@@ -86,8 +87,8 @@ export function EnvironmentDetail() {
         <div className="card">
           <div className="card-title">Image</div>
           <Facts rows={[
-            ["Sessions run", <span className="mono break">{e.image}</span>],
-            ["Base image", <span className="mono break">{e.base_image}</span>],
+            ["Sessions run", <Token className="mono" text={e.image} />],
+            ["Base image", <Token className="mono" text={e.base_image ?? ""} />],
           ]} />
         </div>
         <div className="card">
@@ -97,7 +98,7 @@ export function EnvironmentDetail() {
         <div className="card">
           <div className="card-title">Variables and secrets</div>
           <Facts rows={[
-            ["Variables", e.env && Object.keys(e.env).length ? <span className="mono">{Object.entries(e.env).map(([k, v]) => <div key={k}>{k}={v}</div>)}</span> : <span className="muted">none</span>],
+            ["Variables", e.env && Object.keys(e.env).length ? <span className="mono">{Object.entries(e.env).map(([k, v]) => <div key={k}><Token text={`${k}=${v}`} /></div>)}</span> : <span className="muted">none</span>],
             ["Secrets", <Chips items={e.secrets} mono />],
           ]} />
         </div>
@@ -128,19 +129,34 @@ export function EnvironmentEditor() {
   const navigate = useNavigate();
   const { health, error: healthError } = useHealth();
   const [text, setText] = useState<string>();
+  const [loaded, setLoaded] = useState<string>();
   const [loadError, setLoadError] = useState<Error>();
   const [plan, setPlan] = useState<EnvApplyResult>();
   const preview = useAction();
   const apply = useAction();
+  const guard = useUnsavedGuard(text !== undefined && text !== loaded, "the edits to the environment");
+  const sandboxImage = health?.sandbox_image;
 
+  // Load once per environment. The health check refreshes every few seconds; that must not
+  // reload the text over the user's edits.
   useEffect(() => {
     if (!name) {
       setText(NEW_ENVIRONMENT);
+      setLoaded(NEW_ENVIRONMENT);
       return;
     }
-    if (!health) return; // the default image decides whether `image` is written
-    api.environment(name).then((e) => setText(environmentYaml(e, health.sandbox_image)), (e: Error) => setLoadError(e));
-  }, [api, name, health]);
+    if (!sandboxImage) return; // the default image decides whether `image` is written
+    let live = true;
+    api.environment(name).then((e) => {
+      if (!live) return;
+      const yaml = environmentYaml(e, sandboxImage);
+      setText(yaml);
+      setLoaded(yaml);
+    }, (e: Error) => live && setLoadError(e));
+    return () => {
+      live = false;
+    };
+  }, [api, name, sandboxImage]);
 
   const parsed = useMemo(() => {
     if (text === undefined) return {};
@@ -167,6 +183,7 @@ export function EnvironmentEditor() {
   const runApply = async () => {
     if (!parsed.body) return;
     const r = await apply.run(() => api.applyEnvironment(parsed.body!, false));
+    if (r) guard.allowNext();
     if (r) navigate(`/environments/${encodeURIComponent(r.name)}`);
   };
 
@@ -205,6 +222,7 @@ export function EnvironmentEditor() {
         <textarea className="editor-text mono" value={text} spellCheck={false} aria-label="Environment YAML" onChange={(e) => { setText(e.target.value); setPlan(undefined); preview.setError(undefined); apply.setError(undefined); }} />
       </div>
       <p className="muted small">Keys: name, description, image, packages (apt, pip, npm), env, secrets, network (mode: open or restricted, allow).</p>
+      {guard.dialog}
     </div>
   );
 }

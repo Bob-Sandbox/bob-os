@@ -164,7 +164,7 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 .facts { margin: 0; display: flex; flex-direction: column; gap: 6px; }
 .fact { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; }
 .fact dt { color: var(--text-muted); }
-.fact dd { margin: 0; min-width: 0; word-break: break-word; }
+.fact dd { margin: 0; min-width: 0; overflow-wrap: break-word; }
 .chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .chip { font-size: 12px; padding: 0 7px; border-radius: 3px; background: var(--bg-code); }
 .plain-list { margin: 0; padding-left: 18px; }
@@ -177,6 +177,9 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 .table tbody tr:hover a:not(.row-title) { color: var(--link-strong); }
 /* Free text in a table wraps inside a bounded column, so the short columns stay in view. */
 .table .cell-text { overflow-wrap: anywhere; min-width: 14em; }
+/* Names, ids and image names wrap only after separators (see Token), never pushing the short columns out. */
+.table .cell-token { min-width: 12em; }
+.token { word-break: normal; overflow-wrap: break-word; }
 .table .num { text-align: right; white-space: nowrap; }
 .row-active { background: var(--bg-selection); }
 .row-title { color: var(--text-strong); font-weight: 500; }
@@ -233,7 +236,8 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 /* A wide table scrolls inside the message, like a code block; words in cells do not break. */
 .markdown table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; }
 .markdown th, .markdown td { border: 1px solid var(--border); padding: 4px 8px; word-break: normal; overflow-wrap: normal; }
-.markdown th { text-align: left; }
+/* Headers follow their column's alignment (marked writes align="..."); unaligned ones start left. */
+.markdown th:not([align]) { text-align: left; }
 .markdown-live > :last-child::after { content: "▍"; color: var(--accent); animation: pulse 1s infinite; margin-left: 2px; }
 
 /* -- session view ------------------------------------------------------------------------ */

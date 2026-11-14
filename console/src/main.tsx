@@ -8,7 +8,7 @@ import "./styles.css";
 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router";
+import { RouterProvider, createBrowserRouter } from "react-router";
 import { App } from "./App";
 import { captureToken } from "./lib/auth";
 import { applyTheme, savedTheme } from "./theme/themes";
@@ -16,10 +16,12 @@ import { applyTheme, savedTheme } from "./theme/themes";
 applyTheme(savedTheme(), false);
 const token = captureToken();
 
+// A data router, so that pages can block a navigation (useBlocker) while they hold unsaved edits.
+// The app's own routes are descendant <Routes> under this one catch-all route.
+const router = createBrowserRouter([{ path: "*", element: <App initialToken={token} /> }], { basename: "/console" });
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <BrowserRouter basename="/console">
-      <App initialToken={token} />
-    </BrowserRouter>
+    <RouterProvider router={router} />
   </StrictMode>,
 );

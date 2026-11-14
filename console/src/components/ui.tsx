@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { Logo } from "./Layout";
 import { ApiError } from "../lib/api";
 import { sessionStatus } from "../lib/format";
@@ -190,7 +190,7 @@ export function Chips({ items, mono }: { items: string[] | null | undefined; mon
   if (!items || !items.length) return <span className="muted">none</span>;
   return (
     <span className="chips">
-      {items.map((i) => <span key={i} className={`chip${mono ? " mono" : ""}`}>{i}</span>)}
+      {items.map((i) => <span key={i} className={`chip${mono ? " mono" : ""}`}><Token text={i} /></span>)}
     </span>
   );
 }
@@ -218,4 +218,18 @@ export function downloadText(text: string, filename: string, type = "text/plain"
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/**
+ * A token such as an image name, a path or NAME=value. It may break after / : . - = @ , and
+ * not inside a name such as PIP_DISABLE_PIP_VERSION_CHECK, unless one part alone is wider
+ * than its box.
+ */
+export function Token({ text, className }: { text: string; className?: string }) {
+  const parts = text.split(/(?<=[/:.=@,-])/);
+  return (
+    <span className={`token${className ? ` ${className}` : ""}`}>
+      {parts.map((p, i) => <Fragment key={i}>{p}{i < parts.length - 1 && <wbr />}</Fragment>)}
+    </span>
+  );
 }

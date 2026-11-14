@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Badge, Button, ErrorBox, Field, Loading, Modal, Notice, PageHeader } from "../components/ui";
 import type { ApplyResult } from "../lib/api";
 import { useAction, useApi } from "../lib/hooks";
+import { useUnsavedGuard } from "../components/UnsavedGuard";
 import { MANIFEST, NEW_AGENT, buildPayload, cleanPath, sourceFromDefinition, templateFor } from "../lib/manifest";
 
 /** The manifest editor: agent.md plus the agent's files as text tabs, with a dry run and apply. */
@@ -47,15 +48,10 @@ export function AgentEditor() {
     }
   }, [files]);
 
-  // Warn before a reload or a closed tab drops unsaved edits. (A warning on in-app navigation
-  // needs react-router's useBlocker, which works only with a data router.)
+  // Unsaved edits: leaving the page asks first; a reload gets the browser's warning.
   const dirty = files !== loaded && JSON.stringify(files) !== JSON.stringify(loaded);
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  const guard = useUnsavedGuard(dirty, "the edits to the agent");
+  const [renaming, setRenaming] = useState<string>();
 
   if (loadError) return <div className="page"><ErrorBox error={loadError} title="Cannot load the agent" /><Link to="/agents">Back to agents</Link></div>;
   if (!files) return <div className="page"><Loading label="Loading the agent" /></div>;
@@ -86,6 +82,7 @@ export function AgentEditor() {
   const runApply = async () => {
     if (!parsed.payload) return;
     const r = await apply.run(() => api.applyAgent(parsed.payload!, false));
+    if (r) guard.allowNext();
     if (r) navigate(`/agents/${encodeURIComponent(r.id)}`);
   };
 
@@ -113,6 +110,11 @@ export function AgentEditor() {
           {paths.map((p) => (
             <div key={p} className={`editor-tab${p === current ? " active" : ""}`}>
               <button type="button" role="tab" aria-selected={p === current} className="mono" onClick={() => setCurrent(p)}>{p}</button>
+              {p !== MANIFEST && (
+                <button type="button" className="icon-btn" aria-label={`Rename ${p}`} title="Rename this file" onClick={() => setRenaming(p)}>
+                  <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden><path d="M11 2.5l2.5 2.5L6 12.5H3.5V10z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /></svg>
+                </button>
+              )}
               {p !== MANIFEST && (
                 <button type="button" className="icon-btn" aria-label={`Remove ${p}`} title="Remove this file" onClick={() => {
                   const { [p]: _gone, ...rest } = files;
@@ -146,6 +148,26 @@ export function AgentEditor() {
       <p className="muted small">
         Paths are relative to the agent folder: <span className="mono">skills/&lt;name&gt;/SKILL.md</span>, <span className="mono">agents/&lt;name&gt;.md</span>, <span className="mono">rules/*.md</span>, <span className="mono">hooks/*</span>, <span className="mono">modes.yaml</span>. A skill or subagent is used only when the header names it.
       </p>
+      {renaming && (
+        <AddFile
+          title={`Rename ${renaming}`}
+          action="Rename"
+          initial={renaming}
+          existing={paths.filter((p) => p !== renaming)}
+          onClose={() => setRenaming(undefined)}
+          onAdd={(p) => {
+            if (p !== renaming) {
+              const next: Record<string, string> = {};
+              for (const [k, v] of Object.entries(files)) next[k === renaming ? p : k] = v;
+              setFiles(next);
+              if (current === renaming) setCurrent(p);
+              changed();
+            }
+            setRenaming(undefined);
+          }}
+        />
+      )}
+      {guard.dialog}
       {adding && (
         <AddFile
           existing={paths}
@@ -179,8 +201,10 @@ function PlanBox({ plan }: { plan: ApplyResult }) {
   );
 }
 
-function AddFile({ existing, onAdd, onClose }: { existing: string[]; onAdd: (path: string) => void; onClose: () => void }) {
-  const [path, setPath] = useState("skills/my-skill/SKILL.md");
+function AddFile({ existing, onAdd, onClose, title = "Add a file", action = "Add", initial = "skills/my-skill/SKILL.md" }: {
+  existing: string[]; onAdd: (path: string) => void; onClose: () => void; title?: string; action?: string; initial?: string;
+}) {
+  const [path, setPath] = useState(initial);
   let error = "";
   let clean = "";
   try {
@@ -191,7 +215,7 @@ function AddFile({ existing, onAdd, onClose }: { existing: string[]; onAdd: (pat
     error = (e as Error).message;
   }
   return (
-    <Modal title="Add a file" onClose={onClose} footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!!error} onClick={() => onAdd(clean)}>Add</Button></>}>
+    <Modal title={title} onClose={onClose} footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!!error} onClick={() => onAdd(clean)}>{action}</Button></>}>
       <Field label="Path in the agent folder" hint={error || "For example rules/style.md, agents/test-runner.md or hooks/check.sh."}>
         <input className="mono" value={path} onChange={(e) => setPath(e.target.value)} spellCheck={false}
           onKeyDown={(e) => { if (e.key === "Enter" && !error) onAdd(clean); }} />

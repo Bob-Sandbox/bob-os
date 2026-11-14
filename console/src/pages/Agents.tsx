@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { Badge, Button, Empty, ErrorBox, Loading, PageHeader, RawJson } from "../components/ui";
+import { Badge, Button, Empty, ErrorBox, Loading, PageHeader, RawJson, Token } from "../components/ui";
 import { ago } from "../lib/format";
 import { useApi, useAsync } from "../lib/hooks";
 
@@ -33,7 +33,7 @@ export function Agents() {
             <tbody>
               {rows.map((a) => (
                 <tr key={a.id}>
-                  <td className="nowrap"><Link className="row-title mono" to={`/agents/${encodeURIComponent(a.id)}`}>{a.id}</Link> {a.archived && <Badge>archived</Badge>}</td>
+                  <td className="cell-token"><Link className="row-title mono" to={`/agents/${encodeURIComponent(a.id)}`}><Token text={a.id} /></Link> {a.archived && <Badge>archived</Badge>}</td>
                   <td className="muted cell-text">{a.description}</td>
                   <td className="num mono">v{a.version}</td>
                   <td className="nowrap" title={a.updated_at ?? ""}>{ago(a.updated_at)}</td>
