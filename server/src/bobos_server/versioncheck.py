@@ -20,8 +20,14 @@ PULL_SECONDS = 900
 
 def mismatch(labels: dict[str, str] | None, version: str) -> str | None:
     """The image's version when it is labelled with another one than `version`."""
-    found = (labels or {}).get(eng.VERSION_LABEL)
+    found = image_version(labels)
     return found if found and found != version else None
+
+
+def image_version(labels: dict[str, str] | None) -> str | None:
+    """The OCI version label, else `io.bobos.version` (the only one on images before 0.2)."""
+    labels = labels or {}
+    return labels.get(eng.VERSION_LABEL) or labels.get("io.bobos.version")
 
 
 def message(image: str, found: str, version: str) -> str:
@@ -61,7 +67,7 @@ class ImageGuard:
     def _judge(self, image: str, labels: dict[str, str] | None, error: type | None) -> None:
         found = mismatch(labels, self.version)
         if found is None:
-            if not (labels or {}).get(eng.VERSION_LABEL) and image not in self._unlabelled:
+            if not image_version(labels) and image not in self._unlabelled:
                 self._unlabelled.add(image)
                 log.warning("sandbox image %s has no %s label; its version is not checked", image, eng.VERSION_LABEL)
             return

@@ -94,6 +94,7 @@ def test_version_guard(monkeypatch):
     assert mismatch({eng.VERSION_LABEL: "0.1.0"}, "0.2.0") == "0.1.0"
     assert mismatch({eng.VERSION_LABEL: "0.2.0"}, "0.2.0") is None
     assert mismatch({}, "0.2.0") is None and mismatch(None, "0.2.0") is None
+    assert mismatch({"io.bobos.version": "0.1.0"}, "0.2.0") == "0.1.0"  # images before 0.2
     labels = {"old:1": {eng.VERSION_LABEL: "0.1.0"}, "new:1": {eng.VERSION_LABEL: "0.2.0"}, "own:1": {}}
 
     async def fake_labels(binary, image):

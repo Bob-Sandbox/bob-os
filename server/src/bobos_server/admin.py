@@ -30,6 +30,7 @@ from sqlalchemy.exc import OperationalError
 
 from bobos_server import __version__, db, engine as eng, migrations, vault
 from bobos_server.config import ConfigError, Settings
+from bobos_server.versioncheck import image_version
 
 # The schemas whose content Bob OS owns: its own tables and Agno's (agents, sessions, runs).
 BACKUP_SCHEMAS = ("bobos", "agno")
@@ -170,7 +171,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             labels = asyncio.run(eng.image_labels(binary, settings.sandbox_image))
             if labels is None:
                 raise RuntimeError(f"{settings.sandbox_image} is not present; pull it (compose.sandboxes.yaml does)")
-            found = labels.get(eng.VERSION_LABEL)
+            found = image_version(labels)
             if found is None:
                 return f"{settings.sandbox_image} present, without a version label"
             if found != __version__ and not settings.allow_version_mismatch:
