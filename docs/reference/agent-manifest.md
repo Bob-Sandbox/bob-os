@@ -122,7 +122,7 @@ The hook gets the event as JSON on stdin, with `tool_name` and `tool_input`. Wha
 | `max_turns` | Model requests | The turn stops with stop reason `max_turns`, and the session becomes `idle` with reason `limit`. |
 | `max_cost` | Bobcoins | The turn stops with stop reason `max_cost`, and the session becomes `idle` with reason `limit`. |
 
-With the default `native` sandbox, each limit applies to one turn: the next message starts a new count.
+Each limit is for the whole session: every turn adds to the session's totals, and a turn gets only what the earlier turns left. When the session has used up a limit, a new message does not start Bob: the turn ends at once with the stop reason of that limit, the session becomes `idle` with reason `limit`, and Bob's answer says that the session reached its limit. Start a new session to go on. `bobos sessions get <id>` shows the totals under `usage` (`num_turns`, `total_cost`).
 
 ## Validation errors
 

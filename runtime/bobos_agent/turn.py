@@ -19,7 +19,8 @@ Events (each a dict with `type`):
 
 `session_data` is the session's own record and is updated in place:
 `bob_session_id` and `bob_session_cwd` (Bob's conversation, for resume) and
-`bobos` (the workspace: repository, branch, base commit, path). The caller
+`bobos` (the workspace: repository, branch, base commit, path) and `bobos_usage`
+(the session's running totals for its limits). The caller
 must store it after the turn, also after a failed turn.
 
 `approve(tool, input, tool_call_id) -> bool` is awaited when Bob asks for
@@ -49,6 +50,9 @@ CWD_KEY = "bob_session_cwd"
 WORKSPACE_KEY = "bobos"
 # The session's running totals for its limits: {"num_turns": model requests, "cost": Bobcoins}.
 USAGE_KEY = "bobos_usage"
+# Every session data key a turn reads and updates. A caller that stores session data between
+# turns (the native sandbox protocol) must keep all of them, or the session's limits reset.
+SESSION_DATA_KEYS = (SESSION_KEY, CWD_KEY, WORKSPACE_KEY, USAGE_KEY)
 _STOP_REASONS = {"max_turn_requests": "max_turns"}
 
 Approve = Callable[[str, Dict[str, Any], str], Awaitable[bool]]

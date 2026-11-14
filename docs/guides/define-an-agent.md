@@ -182,7 +182,7 @@ limits:
 ```
 
 - `approval: ask` (the default) makes Bob wait for a person when it needs approval. `approval: auto` lets Bob decide by its own rules.
-- `max_turns` counts model requests and `max_cost` counts Bobcoins, Bob's unit of cost. When a limit is reached, the turn stops and the session becomes idle with the reason `limit`.
+- `max_turns` counts model requests and `max_cost` counts Bobcoins, Bob's unit of cost. Both are limits for the whole session, over all its turns. When a limit is reached, the turn stops and the session becomes idle with the reason `limit`.
 
 ```bash
 bobos apply my-reviewer --yes

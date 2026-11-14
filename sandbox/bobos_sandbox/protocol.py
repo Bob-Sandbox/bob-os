@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
+from bobos_agent.turn import SESSION_DATA_KEYS
+
 PROTOCOL_VERSION = 1
 MAX_LINE_BYTES = 16 * 1024 * 1024
 
@@ -32,8 +34,9 @@ APPROVAL_REQUEST = "approval_request"
 RESULT = "result"
 RUNNER_TYPES = (READY, TEXT, PLAN, TOOL_CALL, TOOL_RESULT, USAGE, SESSION_DATA, APPROVAL_REQUEST, RESULT)
 
-# The session data keys the runner reads and returns (they are `BobAgent`'s).
-SESSION_KEYS = ("bob_session_id", "bob_session_cwd", "bobos")
+# The session data keys the runner reads and returns: all that the turn keeps, so that
+# Bob's conversation, the workspace and the session's usage totals (its limits) carry over.
+SESSION_KEYS = SESSION_DATA_KEYS
 
 STATUSES = ("completed", "cancelled", "error")
 

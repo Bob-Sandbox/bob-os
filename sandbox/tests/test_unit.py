@@ -263,6 +263,39 @@ async def test_runner_turn_and_resume_from_the_volume(tmp_path: Path) -> None:
     assert any("Fake Bob turn 2" in m.get("text", "") for m in _)
 
 
+def test_session_keys_are_all_that_the_turn_keeps() -> None:
+    from bobos_agent.turn import SESSION_DATA_KEYS, USAGE_KEY
+
+    assert protocol.SESSION_KEYS == SESSION_DATA_KEYS and USAGE_KEY in protocol.SESSION_KEYS
+    usage = {"num_turns": 2, "cost": 0.5}
+    assert protocol.turn(session_id="s", run_id="r", input="x", definition={},
+                         session_data={USAGE_KEY: usage})["session_data"] == {USAGE_KEY: usage}
+    assert protocol.result(status="completed", output=None, data={USAGE_KEY: usage})["session_data"] == {USAGE_KEY: usage}
+
+
+@pytest.mark.parametrize("limit", [{"max_turns": 2}, {"max_cost": 0.2}])
+async def test_runner_session_limits_carry_over_turns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: Dict[str, Any]) -> None:
+    """A limit is for the session: what turn 1 used is gone for turn 2 (regression: it reset every turn)."""
+    monkeypatch.setenv("BOBOS_FAKE_COST", "0.1")
+    definition = {"name": "unit", "instructions": "x", "approval": "auto", **limit}
+    stop = next(iter(limit))
+    data: Dict[str, Any] = {}
+    for text, expected in (("MANY", stop), ("hi", stop)):
+        # A fresh home each turn: the session data must come from the host, as after a lost volume copy.
+        (tmp_path / text).mkdir()
+        runner = LocalRunner(tmp_path / text)
+        await runner.start()
+        await runner.send(protocol.turn(session_id="sesn_unit1234", run_id="r", input=text, definition=definition,
+                                        session_data=data, heartbeat_timeout=0))
+        result, seen = await runner.until(protocol.RESULT)
+        assert result["status"] == "completed", result
+        assert result["output"]["stop_reason"] == expected, result
+        data = result["session_data"]
+        assert data["bobos_usage"]["num_turns"] == 2
+    answer = "".join(m.get("text", "") for m in seen)
+    assert "reached its" in answer and "Bob was not started" in answer
+
+
 @pytest.mark.parametrize("allow", [True, False])
 async def test_runner_approval(tmp_path: Path, allow: bool) -> None:
     runner = LocalRunner(tmp_path)
