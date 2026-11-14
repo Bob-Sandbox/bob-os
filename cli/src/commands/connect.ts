@@ -144,6 +144,8 @@ export async function connect(client: ApiClient, cmd: Command, id: string): Prom
         }
         return;
       }
+      // Ask once the session is idle, so that the state line does not cut the question.
+      if (state !== "idle") return;
       clearPrompt();
       renderer.endLine();
       asking = a.id;
