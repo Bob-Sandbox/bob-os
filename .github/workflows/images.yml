@@ -218,6 +218,7 @@ jobs:
         env:
           TRIVY_USERNAME: ${{ github.actor }}
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          TRIVY_PLATFORM: ${{ matrix.platform }} # else a pushed index is scanned as linux/amd64
         with:
           image-ref: ${{ steps.scan.outputs.ref }}
           severity: HIGH,CRITICAL
@@ -228,6 +229,7 @@ jobs:
         env:
           TRIVY_USERNAME: ${{ github.actor }}
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          TRIVY_PLATFORM: ${{ matrix.platform }} # else a pushed index is scanned as linux/amd64
           TRIVY_SKIP_DB_UPDATE: "true"
         with:
           image-ref: ${{ steps.scan.outputs.ref }}
