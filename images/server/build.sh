@@ -32,6 +32,11 @@ cp -R "$root/server/src" "$context/server/"
 cp "$root/server/pyproject.toml" "$context/server/"
 cp "$root/server/README.md" "$context/server/" 2>/dev/null || echo "# Bob OS server" > "$context/server/README.md"
 cp "$root/images/server/entrypoint.sh" "$context/images/server/"
+# The console's sources; the image builds them (no node_modules or dist from this machine).
+mkdir -p "$context/console"
+for f in package.json package-lock.json tsconfig.json vite.config.ts index.html public src; do
+    cp -R "$root/console/$f" "$context/console/"
+done
 find "$context" \( -name '__pycache__' -o -name '.venv' \) -type d -prune -exec rm -rf {} +
 
 echo "building $tag with $engine"

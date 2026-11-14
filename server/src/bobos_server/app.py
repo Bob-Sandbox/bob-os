@@ -16,7 +16,7 @@ from agno.os.settings import AgnoAPISettings
 from fastapi import FastAPI
 from sqlalchemy.engine import Engine
 
-from bobos_server import __version__, api, engine as eng, errors
+from bobos_server import __version__, api, console, engine as eng, errors
 from bobos_server.agents import AgentStore
 from bobos_server.config import Settings
 from bobos_server.db import make_engine
@@ -86,6 +86,7 @@ def create_app(settings: Settings | None = None, runner: TurnRunner | None = Non
     base.add_middleware(api.BearerAuth, token=settings.api_token)
     base.include_router(api.public)
     base.include_router(api.router)
+    console.install(base, settings.console_dir)
 
     agent_os = AgentOS(
         id="bobos",

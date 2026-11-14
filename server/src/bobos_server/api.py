@@ -11,6 +11,7 @@ from fastapi import APIRouter, Body, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from bobos_server import __version__, db
+from bobos_server.console import is_console_path
 from bobos_server.errors import ApiError, error_body
 from bobos_server.vault import check_name
 
@@ -40,8 +41,8 @@ def allowed(path: str, method: str) -> bool:
 
 
 class BearerAuth:
-    """Every HTTP route needs the bearer token, except health. Only /v1 and a few read-only AgentOS
-    routes are served. WebSocket connections are refused: Bob OS has none."""
+    """Every HTTP route needs the bearer token, except health and the console's static files.
+    Only /v1, the console and a few read-only AgentOS routes are served. WebSocket connections are refused: Bob OS has none."""
 
     def __init__(self, app: Any, token: str) -> None:
         self.app, self.token = app, token
@@ -52,7 +53,9 @@ class BearerAuth:
             return
         if scope["type"] == "http" and scope.get("method") != "OPTIONS":
             path, method = scope["path"], scope.get("method", "GET")
-            if path not in OPEN_PATHS:
+            # The console's static files hold no data; its API calls carry the token.
+            console_file = is_console_path(path) and method in ("GET", "HEAD")
+            if path not in OPEN_PATHS and not console_file:
                 headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
                 if not token_ok(headers.get("authorization", ""), self.token):
                     response = JSONResponse(error_body("unauthorized", "Missing or wrong bearer token"), status_code=401)

@@ -1,8 +1,18 @@
-# The Bob OS server image: AgentOS + the Bob OS /v1 API, the Bob runtime and the native sandbox
+# The Bob OS server image: AgentOS + the Bob OS /v1 API, the web console, the Bob runtime and the native sandbox
 # packages (host side), unpatched Agno 3.2.0, and an engine CLI to drive the engine through its socket.
 #
 # Build from the repository root with images/server/build.sh. AGNO_PATCHES=1 applies the Agno
 # patches, which only the agno sandbox backend (BOBOS_SANDBOX_BACKEND=agno) needs.
+
+# Stage 1: the web console (console/), built to static files.
+FROM docker.io/library/node:22-slim AS console
+WORKDIR /console
+COPY console/package.json console/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY console/ ./
+RUN npm run build
+
+# Stage 2: the server.
 FROM docker.io/library/python:3.12-slim-trixie
 
 # podman-remote (Podman hosts, CONTAINER_HOST) or docker-cli (Docker hosts, DOCKER_HOST) talks to the
@@ -32,10 +42,14 @@ RUN if [ "$AGNO_PATCHES" = 1 ]; then sh /src/agno-patches/apply.sh /usr/local/li
     && python -c "import bobos_server.app; from bobos_sandbox import NativeBobAgent; from bobos_server.runner import agno_patched; p = agno_patched(); print('agno patched:', p); assert p == ('$AGNO_PATCHES' == '1')" \
     && podman-remote --version
 
+# The console, served at /console/.
+COPY --from=console /console/dist /usr/share/bobos/console
+
 COPY images/server/entrypoint.sh /usr/local/bin/bobos-entrypoint
 RUN chmod 0755 /usr/local/bin/bobos-entrypoint && mkdir -p /var/lib/bobos/checkpoints
 
 ENV BOBOS_ENGINE=podman-remote \
+    BOBOS_CONSOLE_DIR=/usr/share/bobos/console \
     BOBOS_SANDBOX_BACKEND=native \
     BOBOS_PORT=7700 \
     BOBOS_CHECKPOINT_DIR=/var/lib/bobos/checkpoints \

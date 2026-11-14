@@ -34,6 +34,8 @@ class Settings:
     # The Agno tables live in this Postgres schema; Bob OS tables in `bobos`.
     agno_schema: str = "agno"
     extra_sandbox_env: dict[str, str] = field(default_factory=dict)
+    # The built web console (console/dist), served at /console/. None: no console.
+    console_dir: str | None = None
 
     @property
     def sandbox_prefix(self) -> str:
@@ -72,4 +74,5 @@ class Settings:
             engine=os.environ.get("BOBOS_ENGINE") or None,
             runner=os.environ.get("BOBOS_RUNNER", "sandbox"),
             fake_bob=_bool("BOBOS_FAKE_BOB"),
+            console_dir=os.environ.get("BOBOS_CONSOLE_DIR") or None,
         )

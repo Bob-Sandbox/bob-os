@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { registerApply } from "./commands/apply.js";
+import { registerConsole } from "./commands/console.js";
 import { registerPlatform } from "./commands/platform.js";
 import { registerResources } from "./commands/resources.js";
 import { registerSessions } from "./commands/sessions.js";
@@ -20,5 +21,6 @@ export function createProgram(): Command {
   registerApply(program);
   registerResources(program);
   registerSessions(program);
+  registerConsole(program);
   return program;
 }
