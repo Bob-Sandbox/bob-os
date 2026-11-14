@@ -50,7 +50,11 @@ set_version() {
         echo "BOBOS_VERSION=$1" >> "$env_file"
     fi
 }
-compose() { (cd "$dir" && "${compose_cmd[@]}" -f compose.yaml "$@"); }
+compose() {
+    local files=(-f compose.yaml)
+    [ -f "$dir/compose.sandboxes.yaml" ] && files+=(-f compose.sandboxes.yaml)
+    (cd "$dir" && "${compose_cmd[@]}" "${files[@]}" "$@")
+}
 
 # The registry login lasts only for this run.
 token="$(cat || true)"
@@ -64,6 +68,16 @@ unset token
 bind="$(env_get BOBOS_BIND)"; port="$(env_get BOBOS_PORT)"
 case "${bind:-}" in ""|0.0.0.0|::) bind=127.0.0.1 ;; esac
 health_url="http://$bind:${port:-7700}/v1/health"
+
+# The image references must follow BOBOS_VERSION (as in .env.example), or changing it does nothing.
+for var in BOBOS_SERVER_IMAGE BOBOS_SANDBOX_IMAGE; do
+    value="$(env_get "$var")"
+    # shellcheck disable=SC2016 # the pattern is the literal text ${BOBOS_VERSION}
+    case "$value" in
+        *'${BOBOS_VERSION}'*|"") ;;
+        *) die "$var in $env_file is '$value'; it must end in :\${BOBOS_VERSION} (see .env.example) so the version can change" ;;
+    esac
+done
 
 previous="$(env_get BOBOS_VERSION)"
 log "deployed now: ${previous:-none}; deploying: $version"

@@ -66,7 +66,7 @@ jobs:
       # Needs the deployment bundle of docs/DISTRIBUTION.md section 3 (written by dist-server).
       - name: The deployment bundle is present
         run: |
-          for f in deploy/compose.yaml deploy/.env.example; do
+          for f in deploy/compose.yaml deploy/compose.sandboxes.yaml deploy/.env.example; do
             [ -f "$f" ] || { echo "::error::$f is missing: the bundle is not in this commit"; exit 1; }
           done
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -135,7 +135,7 @@ jobs:
       # Not `up --wait`: some compose versions count the exited one-shot `migrate` as a failure.
       - name: Start the bundle
         run: |
-          compose() { docker compose --project-directory deploy -f deploy/compose.yaml "$@"; }
+          compose() { docker compose --project-directory deploy -f deploy/compose.yaml -f deploy/compose.sandboxes.yaml "$@"; }
           compose up -d
           for _ in $(seq 1 120); do
             if curl -fsS "$BOBOS_API_URL/v1/health"; then echo; exit 0; fi
@@ -153,8 +153,8 @@ jobs:
         if: failure()
         run: |
           mkdir -p "$LOGS/sandboxes"
-          docker compose --project-directory deploy -f deploy/compose.yaml ps -a > "$LOGS/compose-ps.txt" 2>&1 || true
-          docker compose --project-directory deploy -f deploy/compose.yaml logs --no-color --timestamps > "$LOGS/compose.log" 2>&1 || true
+          docker compose --project-directory deploy -f deploy/compose.yaml -f deploy/compose.sandboxes.yaml ps -a > "$LOGS/compose-ps.txt" 2>&1 || true
+          docker compose --project-directory deploy -f deploy/compose.yaml -f deploy/compose.sandboxes.yaml logs --no-color --timestamps > "$LOGS/compose.log" 2>&1 || true
           docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}' > "$LOGS/containers.txt" 2>&1 || true
           docker network ls > "$LOGS/networks.txt" 2>&1 || true
           docker volume ls > "$LOGS/volumes.txt" 2>&1 || true
@@ -172,7 +172,7 @@ jobs:
       - name: Tear down
         if: always()
         run: |
-          docker compose --project-directory deploy -f deploy/compose.yaml down --volumes --remove-orphans || true
+          docker compose --project-directory deploy -f deploy/compose.yaml -f deploy/compose.sandboxes.yaml down --volumes --remove-orphans || true
           docker ps -aq --filter "name=^$STACK-sbx-" | xargs -r docker rm -f
           docker volume ls -q --filter "name=^$STACK-sbx-" | xargs -r docker volume rm -f
           docker network ls --format '{{.Name}}' | grep "^$STACK-sbx-" | xargs -r docker network rm || true
