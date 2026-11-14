@@ -100,8 +100,11 @@ export async function connect(client: ApiClient, cmd: Command, id: string): Prom
     printError(err instanceof Error ? err.message : String(err));
   };
 
+  let echoed: string | undefined;
   const send = async (text: string) => {
     sending = true;
+    // In a terminal the user already sees the line they typed.
+    if (interactive) echoed = text;
     try {
       const s = await client.post<Session>(`/v1/sessions/${enc(id)}/messages`, { message: text });
       state = s.state;
@@ -228,9 +231,10 @@ export async function connect(client: ApiClient, cmd: Command, id: string): Prom
   process.once("SIGINT", onSigint);
 
   const onEvent = (ev: SessionEvent) => {
-    if (ev.type !== "agent.message_delta") clearPrompt();
-    else if (promptShown) clearPrompt();
-    renderer.event(ev);
+    clearPrompt();
+    if (ev.type === "user.message" && echoed !== undefined && ev.data?.text === echoed) {
+      echoed = undefined;
+    } else renderer.event(ev);
     const d = ev.data ?? {};
     if (ev.type === "session.state") {
       state = d.state;

@@ -79,10 +79,12 @@ async function buildImage(
   if (!existsSync(script)) {
     throw new Error(`Cannot build the ${kind} image: ${script} does not exist yet.`);
   }
-  step(`Building image bobos-${kind}:${version} with ${script}`);
-  const code = await runVisible("bash", [script], {
+  const tag = kind === "sandbox" ? sandboxImage(version) : serverImage(version);
+  step(`Building image ${tag} with ${script}`);
+  // The scripts take the tag as their first argument (images/*/build.sh [tag]).
+  const code = await runVisible("sh", [script, tag], {
     cwd: root,
-    env: { ...process.env, BOBOS_ENGINE: engine, BOBOS_VERSION: version, VERSION: version },
+    env: { ...process.env, BOBOS_ENGINE: engine },
   });
   if (code !== 0) throw new Error(`Building the ${kind} image failed (exit ${code}).`);
 }

@@ -1,0 +1,110 @@
+# bobos
+
+`bobos` is the command line interface of Bob OS. It starts Bob OS on your machine, creates agents from files, and runs and follows sessions.
+
+## Install
+
+You need Node 22 or later, and Podman or Docker.
+
+```bash
+cd cli
+npm install
+npm run build
+npm link        # puts `bobos` on your PATH
+```
+
+## Quickstart
+
+```bash
+bobos up                                     # build the images, start Postgres and the server
+bobos secrets set BOB_API_KEY                # type your Bob API key (the input is hidden)
+bobos apply examples/pr-reviewer             # shows the plan, asks, then creates the agent
+bobos sessions start pr-reviewer \
+    --repo https://github.com/octocat/Hello-World \
+    --message "Review the most recent commit"
+bobos sessions connect <session-id>          # follow it; Ctrl-C detaches, the session continues
+bobos sessions events <session-id>           # the event log
+bobos sessions result <session-id> --patch   # the answer, the usage, and the changes
+bobos down                                   # stop Bob OS; the data is kept
+```
+
+`bobos up` builds the images `bobos-sandbox` and `bobos-server` from this repository the first time. Later runs reuse them. Use `--rebuild` to build them again, or `--no-build` to never build.
+
+## Commands
+
+| Group | Commands |
+|---|---|
+| Platform | `up`, `down`, `status` |
+| Definitions | `apply <path>` with `--dry-run` and `--yes` |
+| Agents | `agents list`, `get <id>`, `versions <id>`, `archive <id>` |
+| Environments | `environments list`, `get <name>`, `archive <name>` (alias `envs`) |
+| Secrets | `secrets set <NAME>`, `list`, `delete <NAME>` |
+| Sessions | `sessions start`, `list`, `get`, `connect`, `send`, `interrupt`, `events`, `result`, `push`, `archive`, `approve`, `deny` |
+
+Run `bobos <command> --help` for the options.
+
+### `apply`
+
+`apply` takes one of these:
+
+- an agent folder, which has an `agent.md`;
+- an `agent.md` file (or another manifest file);
+- an environment file (`.yaml`);
+- a project folder with `agents/<name>/agent.md` and `environments/*.yaml`.
+
+It reads the manifest, resolves the paths in `skills`, `subagents`, `modes` and hook commands relative to the agent folder, and collects those files and `rules/*.md`. Every file must be text and inside the agent folder. The whole agent must be under 700 KB. Then it shows a plan (`+` create, `~` update with the changed parts, `=` unchanged) and asks before it changes anything.
+
+### `secrets set`
+
+The value comes from a hidden prompt, from stdin when it is piped, or from an environment variable with `--from-env <VAR>`. It is never an argument and is never printed:
+
+```bash
+bobos secrets set BOB_API_KEY --from-env BOB_API_KEY
+printf %s "$TOKEN" | bobos secrets set GIT_TOKEN
+```
+
+### `sessions connect`
+
+`connect` replays the event log, then follows the live stream. You see Bob's text as it arrives, tool calls and results on one line each, the plan, state changes and usage.
+
+- When the session is idle, type a message at the `you>` prompt.
+- When Bob asks for approval, answer `y` or `n`.
+- `/interrupt` stops the turn. `/result` shows the result. `/detach` or Ctrl-C leaves. The session continues on the server.
+- If the stream drops, `connect` connects again from the last event that it saw.
+
+Without a terminal, `connect` prints plain lines. It sends each line of stdin as a message when the session is idle, and it returns when the session is idle and stdin has ended.
+
+## Output and errors
+
+- `--json` prints the raw API result. JSON is also the default when the output is not a terminal. `sessions events --follow` prints one JSON event per line.
+- Errors go to stderr. The exit code is 1 for a user or API error, and 2 when Bob OS cannot be reached or has an internal fault.
+- The CLI uses only the `/v1` API.
+
+## Several stacks
+
+`--project <name>` (or `BOBOS_PROJECT`) selects a stack. Every container, volume and network of the stack starts with the project name. `bobos up --project test --port 7711` starts a second stack beside the default one.
+
+## Configuration
+
+| Item | Where |
+|---|---|
+| State of the default stack | `~/.bobos/config.json` (mode 0600): API URL, API token, vault key, engine, version |
+| State of another stack | `~/.bobos/config.<project>.json` |
+| `BOBOS_HOME` | Another folder for these files |
+| `BOBOS_API_URL`, `BOBOS_API_TOKEN` | Talk to a server that the config does not describe |
+| `BOBOS_ENGINE` | `podman` or `docker`; by default Podman is used if it answers |
+| `BOBOS_SOURCE` | The repository to build the images from; by default the repository that holds this CLI |
+
+`bobos up` creates the API token and the vault key on the first run and keeps them. Do not delete the config file of a stack that has data: the vault key decrypts its secrets.
+
+## Developer flags
+
+`bobos up --fake-bob` starts the server with `BOBOS_FAKE_BOB=1`. Sessions then run the runtime's fake Bob, which costs no credits.
+
+## Develop
+
+```bash
+npm run dev -- <command>     # run from source
+npm run lint                 # type check
+npm test                     # unit tests and CLI tests against a mock API server
+```

@@ -25,8 +25,8 @@ export function usageLine(usage: Record<string, any> | undefined): string {
   const parts: string[] = [];
   if (typeof usage.cost === "number") parts.push(`$${usage.cost.toFixed(2)}`);
   if (typeof usage.total_cost === "number") parts.push(`total $${usage.total_cost.toFixed(2)}`);
-  if (typeof usage.num_turns === "number") parts.push(`${usage.num_turns} model turns`);
-  if (typeof usage.num_tool_calls === "number") parts.push(`${usage.num_tool_calls} tool calls`);
+  if (typeof usage.num_turns === "number") parts.push(`${usage.num_turns} model turn${usage.num_turns === 1 ? "" : "s"}`);
+  if (typeof usage.num_tool_calls === "number") parts.push(`${usage.num_tool_calls} tool call${usage.num_tool_calls === 1 ? "" : "s"}`);
   if (typeof usage.duration_ms === "number") parts.push(`${(usage.duration_ms / 1000).toFixed(1)}s`);
   return parts.join(", ");
 }
