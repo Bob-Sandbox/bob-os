@@ -159,6 +159,59 @@ def mcp_options(servers: Mapping[str, Any], environ: Mapping[str, str]) -> dict[
     return result
 
 
+# -------------------------------------------------------------------- subagents
+
+# Bob 2.1.0's model tiers for subagent files (`_ar` in @ibm/bob dist/bob.js).
+SUBAGENT_MODEL_TIERS = ("fast", "premium", "ultra", "explorer")
+_FRONT_MATTER = re.compile(r"^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$")
+
+
+def _front_matter(text: str) -> Optional[dict[str, Any]]:
+    """The front matter as Bob 2.1.0 reads it: `key: value` lines and `  - item` lists."""
+    match = _FRONT_MATTER.match(text)
+    if not match:
+        return None
+    data: dict[str, Any] = {}
+    key = ""
+    for line in match.group(1).split("\n"):
+        item = re.match(r"^\s+-\s+(.+)", line)
+        if item and key:
+            current = data.get(key)
+            data[key] = [*current, item.group(1).strip()] if isinstance(current, list) else [item.group(1).strip()]
+            continue
+        pair = re.match(r"^(\w+):\s*(.*)", line)
+        if not pair:
+            continue
+        key, value = pair.group(1), pair.group(2).strip()
+        if value:
+            data[key] = True if value == "true" else False if value == "false" else value
+    return data
+
+
+def subagent_problems(name: str, text: str) -> list[str]:
+    """Why Bob 2.1.0 would not load `agents/<name>.md` under the name `name`; empty when it would.
+
+    Bob drops a subagent file silently when its parser raises, so these are checked here instead.
+    """
+    data = _front_matter(text)
+    if data is None:
+        return [f"agents/{name}.md has no front matter: it must start with a '---' block"]
+    problems = []
+    if "model" in data:
+        problems.append(f"agents/{name}.md uses 'model', which Bob does not accept; use 'modelTier' "
+                        f"({', '.join(SUBAGENT_MODEL_TIERS)}) or leave it out")
+    tier = data.get("modelTier")
+    if tier is not None and tier not in SUBAGENT_MODEL_TIERS:
+        problems.append(f"agents/{name}.md has modelTier {tier!r}; Bob accepts {', '.join(SUBAGENT_MODEL_TIERS)}")
+    declared = data.get("name")
+    if isinstance(declared, str) and declared != name:
+        problems.append(f"agents/{name}.md declares name {declared!r}; Bob registers the subagent under that name")
+    for key in ("groups", "allowTools", "denyTools"):
+        if key in data and not isinstance(data[key], list):
+            problems.append(f"agents/{name}.md: {key} must be a YAML list with one '  - item' per line")
+    return problems
+
+
 # ------------------------------------------------------------------------ hooks
 
 
@@ -168,6 +221,21 @@ def resolve_command(command: str, agent_dir: Path) -> str:
         safe_relative(command[2:].split()[0])
         return str(agent_dir) + command[1:]
     return command
+
+
+def block_output(event: Any, reason: str) -> dict[str, Any]:
+    """Bob's hook output that blocks: a tool call is denied, other events are blocked.
+
+    Bob 2.1.0 ignores a top-level `decision: block` for PreToolUse (found with real Bob);
+    it reads `hookSpecificOutput.permissionDecision`.
+    """
+    if event == "PreToolUse":
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": reason}}
+    if event == "PermissionRequest":
+        return {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                                       "decision": {"behavior": "deny", "message": reason}}}
+    return {"decision": "block", "reason": reason}
 
 
 def command_hook(command: str, cwd: Path, timeout: float = HOOK_TIMEOUT_SECONDS) -> Any:
@@ -190,7 +258,7 @@ def command_hook(command: str, cwd: Path, timeout: float = HOOK_TIMEOUT_SECONDS)
             return {"decision": "block", "reason": f"Hook timed out after {timeout:.0f} s: {command}"}
         if process.returncode == 2:
             reason = err.decode(errors="replace").strip()[:2000] or f"Blocked by hook: {command}"
-            return {"decision": "block", "reason": reason}
+            return block_output(payload.get("hook_event_name"), reason)
         text = out.decode(errors="replace").strip()
         if text.startswith("{"):
             try:
@@ -308,6 +376,9 @@ def _materialize(
         source = f"agents/{name}.md"
         if source not in files:
             raise DefinitionError(f"Subagent {name!r} has no {source} in files")
+        problems = subagent_problems(name, files[source])
+        if problems:
+            raise DefinitionError("; ".join(problems))
         relative = f".bob/agents/{name}.md"
         if workspace.is_tracked(relative):
             warnings.append(f"The repository has its own {relative}; the agent's subagent {name!r} was not installed")

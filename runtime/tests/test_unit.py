@@ -149,8 +149,11 @@ def test_expand_and_mcp_options() -> None:
 
 async def test_command_hook(tmp_path: Path) -> None:
     block = command_hook("cat > payload.json; echo nope >&2; exit 2", tmp_path)
-    assert await block({"tool_name": "execute_command"}) == {"decision": "block", "reason": "nope"}
-    assert json.loads((tmp_path / "payload.json").read_text()) == {"tool_name": "execute_command"}
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "execute_command"}
+    assert await block(payload) == {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "nope"}}
+    assert json.loads((tmp_path / "payload.json").read_text()) == payload
+    assert await block({"hook_event_name": "Stop"}) == {"decision": "block", "reason": "nope"}
     reply = command_hook("""echo '{"decision": "approve"}'""", tmp_path)
     assert await reply({}) == {"decision": "approve"}
     assert await command_hook("true", tmp_path)({}) is None
@@ -331,3 +334,18 @@ def test_patches_apply_to_fresh_agno_and_twice(tmp_path: Path) -> None:
     runtime.write_text(runtime.read_text().replace("from agno.sandbox.protocol import NATIVE_SESSION_KEYS", "# changed"))
     broken = subprocess.run(["sh", str(PATCHES / "apply.sh"), str(site)], capture_output=True, text=True)
     assert broken.returncode == 1 and "does not apply" in broken.stderr
+
+
+def test_subagent_files_are_checked_like_bob_does() -> None:
+    from bobos_agent.materialize import subagent_problems
+
+    good = "---\nname: test-runner\ndescription: d\nmodelTier: fast\ngroups:\n  - read\n---\nRun tests.\n"
+    assert subagent_problems("test-runner", good) == []
+    bad = "---\nname: test-runner\ndescription: d\nmodel: standard\n---\nx"
+    assert "use 'modelTier'" in subagent_problems("test-runner", bad)[0]
+    assert "modelTier 'standard'" in subagent_problems("x", "---\nmodelTier: standard\n---\nx")[0]
+    assert "declares name 'other'" in subagent_problems("x", "---\nname: other\n---\nx")[0]
+    assert "no front matter" in subagent_problems("x", "just text")[0]
+    example = Path(__file__).resolve().parents[2] / "examples/pr-reviewer/agents/test-runner.md"
+    if example.exists():
+        print("example problems:", subagent_problems("test-runner", example.read_text()))
