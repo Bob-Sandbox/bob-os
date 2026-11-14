@@ -1,0 +1,60 @@
+--- a/agno/sandbox/docker/sandbox.py
++++ b/agno/sandbox/docker/sandbox.py
+@@ -337,7 +337,8 @@
+             raise ValueError("Invalid Docker sandbox reference")
+         code, out, err = await self._docker("container", "inspect", provider_ref)
+         if code:
+-            if b"No such container" in err or b"No such object" in err:
++            # Podman writes "no such container" in lower case.
++            if b"no such container" in err.lower() or b"no such object" in err.lower():
+                 return None
+             raise SandboxError("Docker inspection failed: " + err.decode(errors="replace")[:500])
+         record = json.loads(out)[0]
+@@ -495,12 +496,17 @@
+                 str(self.cpus),
+                 "--pids-limit",
+                 str(self.pids_limit),
+-                "--mount",
+-                f"type=volume,source={name}-workspace,target=/workspace,volume-nocopy",
+-                "--mount",
+-                f"type=volume,source={name}-runtime,target=/runtime,volume-nocopy",
++                # --volume, not --mount: Podman rejects the --mount option "volume-nocopy", and
++                # both Docker and Podman accept "nocopy" here.
++                # Z: on an SELinux host (Podman machine) the tmpfs volume root is otherwise labelled
++                # tmpfs_t, and files restored into it by `cp` get a label the container cannot use.
++                "--volume",
++                f"{name}-workspace:/workspace:nocopy,Z",
++                "--volume",
++                f"{name}-runtime:/runtime:nocopy,Z",
+                 "--tmpfs",
+-                "/tmp:rw,nosuid,nodev,uid=1000,gid=1000,mode=1777,size=128m",
++                # No uid=/gid=: Podman rejects them for --tmpfs, and mode 1777 already lets uid 1000 write.
++                "/tmp:rw,nosuid,nodev,mode=1777,size=128m",
+                 "--workdir",
+                 "/workspace",
+             ]
+@@ -785,7 +791,8 @@
+         if (
+             current is None
+             or current.get("Driver") != "local"
+-            or current.get("Options") != options
++            # Podman reports extra keys (UID, GID, SIZE) that it derives from "o"; compare the ones we set.
++            or any((current.get("Options") or {}).get(key) != value for key, value in options.items())
+             or any((current.get("Labels") or {}).get(key) != value for key, value in expected.items())
+         ):
+             raise SandboxError("Docker volume identity or storage configuration mismatch")
+--- a/agno/sandbox/docker/transfer.py
++++ b/agno/sandbox/docker/transfer.py
+@@ -153,6 +153,12 @@
+                         # Hardlinks share bytes, so an excluded alias would leak through a retained one.
+                         seen = set()
+                         for member in archive.getmembers():
++                            # Podman exports a volume mount point without its directory name: the root
++                            # is "" and its entries are "/a.txt". Docker writes "workspace", "workspace/a.txt".
++                            if member.name == "" or member.name.startswith("/"):
++                                member.name = root + member.name
++                            if member.islnk() and member.linkname.startswith("/"):
++                                member.linkname = root + member.linkname
+                             if member.islnk():
+                                 if member.linkname not in seen:
+                                     raise SandboxError("Docker export has a hardlink to a missing or later entry")

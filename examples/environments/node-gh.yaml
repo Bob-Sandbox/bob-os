@@ -1,0 +1,13 @@
+# A sandbox for agents that open pull requests: the base image (Node 22, git) plus the GitHub CLI.
+name: node-gh
+description: Node 22 and git from the base image, plus the GitHub CLI.
+
+packages:
+  apt: [gh]
+
+env:
+  CI: "1"
+  GH_PROMPT_DISABLED: "1"
+
+network:
+  mode: open

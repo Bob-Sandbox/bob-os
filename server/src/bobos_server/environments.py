@@ -1,0 +1,349 @@
+"""Environments: the recipe for a session's sandbox (image, variables, secrets, network)."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import re
+import shlex
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import Engine
+
+from bobos_server import db, engine as eng
+from bobos_server.config import Settings
+from bobos_server.errors import ApiError, not_found
+
+log = logging.getLogger("bobos.environments")
+
+NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+KEYS = ("name", "description", "image", "packages", "env", "secrets", "network")
+PACKAGE_KEYS = ("apt", "pip", "npm")
+NETWORK_KEYS = ("mode", "allow")
+ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+SECRET = re.compile(r"^[A-Z][A-Z0-9_]*$")
+# Package names and version specs. Each one is also shell-quoted in the Containerfile, so
+# characters such as < > * reach apt, pip and npm as part of the argument.
+PACKAGE = re.compile(r"^[A-Za-z0-9@][A-Za-z0-9@._+:/=<>~^!*-]{0,199}$")
+# An image reference: [registry[:port]/]path[:tag][@digest], no whitespace or control characters.
+IMAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]+)?(/[A-Za-z0-9._-]+)*(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?"
+                   r"(@sha256:[0-9a-f]{64})?$")
+RESTRICTED_WARNING = (
+    "network.mode 'restricted' is stored but not enforced by the agno sandbox backend: the sandbox can reach any host"
+)
+RESTRICTED_NATIVE_NOTE = (
+    "network.mode 'restricted': allowed hosts are resolved to IP addresses when each turn starts, and DNS "
+    "queries stay open; Bob OS adds the repository host and Bob's own service hosts to the list"
+)
+# The hosts Bob Shell 2.1.0 needs, added to every restricted allow list. Found by reading the
+# @ibm/bob bundle in the sandbox image: the gateway default `https://api.us-east.bob.ibm.com`
+# (inference, admin and metrics, overridable with BOB_GATEWAY_URL), the web and login host
+# `https://bob.ibm.com` (overridable with BOB_WEB_LOGIN_URL), and the IAM hosts its API-key
+# token exchange uses. A paid turn in a restricted environment confirmed they are enough.
+BOB_HOSTS = ("api.us-east.bob.ibm.com", "bob.ibm.com", "iam.platform.saas.ibm.com", "iam.cloud.ibm.com")
+
+
+def sandbox_network(spec: dict[str, Any], repository: dict | None, env: dict[str, str]) -> Any:
+    """The native sandbox network for a session in this environment."""
+    from urllib.parse import urlparse
+
+    network = spec.get("network") or {}
+    if network.get("mode") != "restricted":
+        return "isolated"
+    allow = list(network.get("allow") or [])
+    extra = list(BOB_HOSTS)
+    for url in (env.get("BOB_GATEWAY_URL"), env.get("BOB_WEB_LOGIN_URL"), (repository or {}).get("url")):
+        host = urlparse(url).hostname if url else None
+        if host:
+            extra.append(host)
+    return {"mode": "restricted", "allow": list(dict.fromkeys(allow + extra))}
+DEFAULT = "default"
+
+
+def _invalid(message: str, code: str = "invalid_environment") -> ApiError:
+    return ApiError(422, code, message)
+
+
+def normalize(body: Any) -> dict[str, Any]:
+    if not isinstance(body, dict):
+        raise _invalid("The environment must be an object")
+    unknown = [k for k in body if k not in KEYS]
+    if unknown:
+        raise _invalid(f"unknown environment key: {unknown[0]!r}", "unknown_key")
+    name = body.get("name")
+    if not isinstance(name, str) or not NAME.match(name):
+        raise _invalid("name is required: lowercase letters, digits and dashes")
+    description = body.get("description") or ""
+    if not isinstance(description, str):
+        raise _invalid("description must be a string")
+    image = body.get("image")
+    if image is not None and (not isinstance(image, str) or len(image) > 255 or not IMAGE.match(image)):
+        raise _invalid("image must be an image reference such as registry/name:tag")
+    if image is not None and name == DEFAULT:
+        raise _invalid("The default environment always uses the server's sandbox image")
+    packages = body.get("packages") or {}
+    if not isinstance(packages, dict):
+        raise _invalid("packages must be an object with apt, pip and npm lists")
+    bad = [k for k in packages if k not in PACKAGE_KEYS]
+    if bad:
+        raise _invalid(f"unknown environment key: 'packages.{bad[0]}'", "unknown_key")
+    clean_packages: dict[str, list[str]] = {}
+    for kind in PACKAGE_KEYS:
+        items = packages.get(kind) or []
+        if not isinstance(items, list) or not all(isinstance(p, str) and PACKAGE.match(p) for p in items):
+            raise _invalid(f"packages.{kind} must be a list of package names")
+        if items:
+            clean_packages[kind] = list(dict.fromkeys(items))
+    env = body.get("env") or {}
+    if not isinstance(env, dict) or not all(isinstance(k, str) and ENV_NAME.match(k) and isinstance(v, str) for k, v in env.items()):
+        raise _invalid("env must be an object of NAME -> string")
+    secrets = body.get("secrets") or []
+    if not isinstance(secrets, list) or not all(isinstance(s, str) and SECRET.match(s) for s in secrets):
+        raise _invalid("secrets must be a list of names matching [A-Z][A-Z0-9_]*")
+    network = body.get("network") or {}
+    if not isinstance(network, dict):
+        raise _invalid("network must be an object")
+    bad = [k for k in network if k not in NETWORK_KEYS]
+    if bad:
+        raise _invalid(f"unknown environment key: 'network.{bad[0]}'", "unknown_key")
+    mode = network.get("mode", "open")
+    if mode not in ("open", "restricted"):
+        raise _invalid("network.mode must be 'open' or 'restricted'")
+    allow = network.get("allow") or []
+    if not isinstance(allow, list) or not all(isinstance(h, str) and h for h in allow):
+        raise _invalid("network.allow must be a list of host names")
+    return {
+        "name": name,
+        "description": description,
+        "image": image,
+        "packages": clean_packages,
+        "env": dict(sorted(env.items())),
+        "secrets": list(dict.fromkeys(secrets)),
+        "network": {"mode": mode, "allow": allow},
+    }
+
+
+def containerfile(base: str, packages: dict[str, list[str]]) -> str:
+    if not IMAGE.match(base):
+        raise ValueError(f"not an image reference: {base!r}")
+
+    def args(items: list[str]) -> str:
+        for item in items:
+            if not PACKAGE.match(item):
+                raise ValueError(f"not a package name: {item!r}")
+        return " ".join(shlex.quote(item) for item in items)
+
+    lines = [f"FROM {base}", "USER root"]
+    if packages.get("apt"):
+        lines.append(
+            "RUN apt-get update && apt-get install -y --no-install-recommends "
+            + args(packages["apt"]) + " && rm -rf /var/lib/apt/lists/*"
+        )
+    if packages.get("pip"):
+        lines.append("RUN pip install --no-cache-dir " + args(packages["pip"]))
+    if packages.get("npm"):
+        lines.append("RUN npm install -g " + args(packages["npm"]) + " && npm cache clean --force")
+    # Agno's sandbox runs every container as 1000:1000 anyway.
+    lines.append("USER 1000:1000")
+    return "\n".join(lines) + "\n"
+
+
+def _hash(spec: dict[str, Any], base: str) -> str:
+    return hashlib.sha256(json.dumps({"spec": spec, "base": base}, sort_keys=True).encode()).hexdigest()
+
+
+class EnvironmentStore:
+    def __init__(self, engine: Engine, settings: Settings, engine_binary: str) -> None:
+        self.engine = engine
+        self.settings = settings
+        self.binary = engine_binary
+        self._builds: dict[str, asyncio.Task] = {}
+
+    def _row(self, name: str) -> dict | None:
+        with self.engine.connect() as conn:
+            row = conn.execute(select(db.environments).where(db.environments.c.name == name)).mappings().first()
+            return dict(row) if row else None
+
+    def _base(self, spec: dict[str, Any]) -> str:
+        return spec.get("image") or self.settings.sandbox_image
+
+    def _target_image(self, spec: dict[str, Any], spec_hash: str) -> str:
+        if not spec.get("packages"):
+            return self._base(spec)
+        return f"{self.settings.env_image_repo}-{spec['name']}:{spec_hash[:12]}"
+
+    def ensure_default(self) -> None:
+        """The default environment always exists and follows BOBOS_SANDBOX_IMAGE."""
+        row = self._row(DEFAULT)
+        if row is None:
+            spec = normalize({"name": DEFAULT, "description": "The base sandbox image, unchanged"})
+            self._write(spec, _hash(spec, self.settings.sandbox_image), self.settings.sandbox_image, "ready", None, [])
+        elif not row["spec"].get("packages") and row["image"] != self.settings.sandbox_image:
+            with self.engine.begin() as conn:
+                conn.execute(update(db.environments).where(db.environments.c.name == DEFAULT).values(
+                    image=self.settings.sandbox_image, spec_hash=_hash(row["spec"], self.settings.sandbox_image),
+                    archived=False, updated_at=db.now()))
+
+    def _write(self, spec, spec_hash, image, status, build_log, warnings) -> None:
+        now = db.now()
+        values = dict(name=spec["name"], spec=spec, spec_hash=spec_hash, image=image, status=status,
+                      build_log=build_log, warnings=warnings, archived=False, created_at=now, updated_at=now)
+        stmt = insert(db.environments).values(**values)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["name"],
+            set_={k: stmt.excluded[k] for k in values if k not in ("name", "created_at")},
+        )
+        with self.engine.begin() as conn:
+            conn.execute(stmt)
+
+    def _set_status(self, name: str, spec_hash: str, status: str, build_log: str | None) -> None:
+        with self.engine.begin() as conn:
+            conn.execute(update(db.environments)
+                         .where(db.environments.c.name == name, db.environments.c.spec_hash == spec_hash)
+                         .values(status=status, build_log=build_log, updated_at=db.now()))
+
+    def public(self, row: dict) -> dict[str, Any]:
+        spec = row["spec"]
+        result = {**spec, "image": row["image"], "base_image": self._base(spec), "status": row["status"],
+                  "warnings": row.get("warnings") or [], "archived": row["archived"],
+                  "created_at": db.iso(row["created_at"]), "updated_at": db.iso(row["updated_at"])}
+        if row["status"] == "failed":
+            result["build_log"] = row.get("build_log") or ""
+        return result
+
+    async def apply(self, body: Any, dry_run: bool = False) -> dict[str, Any]:
+        spec = normalize(body)
+        base = self._base(spec)
+        spec_hash = _hash(spec, base)
+        current = await db.off_loop(self._row, spec["name"])
+        warnings = []
+        if spec["network"]["mode"] == "restricted":
+            if self.settings.sandbox_backend == "native":
+                try:
+                    from bobos_sandbox.manager import parse_network  # type: ignore
+
+                    parse_network({"mode": "restricted", "allow": spec["network"]["allow"] or list(BOB_HOSTS)})
+                except ValueError as error:
+                    raise _invalid(f"network: {error}") from error
+                warnings = [RESTRICTED_NATIVE_NOTE]
+            else:
+                warnings = [RESTRICTED_WARNING]
+        image = self._target_image(spec, spec_hash)
+        build_lost = (current is not None and current["status"] == "building"
+                      and not self._build_live(spec["name"]))
+        if (current is not None and current["spec_hash"] == spec_hash and not current["archived"]
+                and current["status"] != "failed" and not build_lost):
+            return {"name": spec["name"], "action": "unchanged", "changes": [], "image": current["image"],
+                    "status": current["status"], "warnings": warnings}
+        before = current["spec"] if current else {}
+        changes = [k for k in KEYS if k != "name" and before.get(k) != spec.get(k)] if current else [
+            k for k in KEYS if k != "name" and spec.get(k) and spec.get(k) != {"mode": "open", "allow": []}]
+        if current is not None and not changes:
+            changes = ["archived"] if current["archived"] else ["image"]
+        action = "update" if current is not None else "create"
+        status = "building" if spec["packages"] else "ready"
+        if dry_run:
+            return {"name": spec["name"], "action": action, "changes": changes, "image": image,
+                    "status": current["status"] if current else status, "warnings": warnings, "dry_run": True}
+        if spec["packages"] and await eng.image_exists(self.binary, image):
+            status = "ready"
+        await db.off_loop(self._write, spec, spec_hash, image, status, None, warnings)
+        if status == "building":
+            self._start_build(spec, spec_hash, base, image)
+        return {"name": spec["name"], "action": action, "changes": changes, "image": image,
+                "status": status, "warnings": warnings}
+
+    def _build_live(self, name: str) -> bool:
+        task = self._builds.get(name)
+        return task is not None and not task.done()
+
+    def _start_build(self, spec, spec_hash, base, image, fresh: bool = False) -> None:
+        previous = self._builds.get(spec["name"])
+        if previous is not None and not previous.done():
+            previous.cancel()
+        self._builds[spec["name"]] = asyncio.create_task(self._build(spec, spec_hash, base, image, fresh))
+
+    async def _build(self, spec, spec_hash, base, image, fresh: bool = False) -> None:
+        log.info("building environment %s as %s%s", spec["name"], image, " (no cache)" if fresh else "")
+        try:
+            # The context holds only the generated Containerfile: the build needs the base image
+            # (pulled when missing), not the Bob OS sources.
+            with tempfile.TemporaryDirectory(prefix="bobos-env-") as context:
+                Path(context, "Containerfile").write_text(containerfile(base, spec["packages"]))
+                code, output = await eng.run(self.binary, "build", *(["--no-cache"] if fresh else []), "-t", image,
+                                             "-f", str(Path(context, "Containerfile")), context, timeout=1800)
+        except asyncio.CancelledError:
+            raise  # superseded by a newer apply, which owns the row now
+        except Exception as error:  # a build that cannot even run must not stay `building`
+            log.exception("environment %s build failed", spec["name"])
+            code, output = 1, f"The build could not run: {type(error).__name__}: {error}"
+        tail = output[-64 * 1024:]
+        status = "ready" if code == 0 else "failed"
+        log.info("environment %s build %s", spec["name"], status)
+        await db.off_loop(self._set_status, spec["name"], spec_hash, status, tail)
+
+    async def rebuild(self, name: str) -> dict[str, Any]:
+        """Build the environment image again without the build cache, so packages are fetched anew."""
+        row = await db.off_loop(self._row, name)
+        if row is None:
+            raise not_found("Environment", name)
+        if row["archived"]:
+            raise ApiError(409, "environment_archived", f"Environment {name!r} is archived")
+        spec = row["spec"]
+        if not spec.get("packages"):
+            raise ApiError(409, "nothing_to_build",
+                           f"Environment {name!r} has no packages: it uses the image {row['image']} as it is")
+        await db.off_loop(self._set_status, name, row["spec_hash"], "building", None)
+        self._start_build(spec, row["spec_hash"], self._base(spec), row["image"], fresh=True)
+        return await db.off_loop(self.get, name)
+
+    async def resume_builds(self) -> None:
+        """A build that a restart cut off starts again."""
+        with self.engine.connect() as conn:
+            rows = conn.execute(select(db.environments).where(db.environments.c.status == "building")).mappings().all()
+        for row in rows:
+            spec = row["spec"]
+            self._start_build(spec, row["spec_hash"], self._base(spec), row["image"])
+
+    async def wait_builds(self) -> None:
+        for task in list(self._builds.values()):
+            if not task.done():
+                await asyncio.wait({task}, timeout=1800)
+
+    def list(self) -> list[dict[str, Any]]:
+        with self.engine.connect() as conn:
+            rows = conn.execute(select(db.environments).order_by(db.environments.c.name)).mappings().all()
+        return [self.public(dict(r)) for r in rows]
+
+    def get(self, name: str) -> dict[str, Any]:
+        row = self._row(name)
+        if row is None:
+            raise not_found("Environment", name)
+        return self.public(row)
+
+    def record(self, name: str) -> dict[str, Any]:
+        """The stored environment a new session uses; it must be ready and not archived."""
+        row = self._row(name)
+        if row is None:
+            raise not_found("Environment", name)
+        if row["archived"]:
+            raise ApiError(409, "environment_archived", f"Environment {name!r} is archived")
+        if row["status"] != "ready":
+            raise ApiError(409, "environment_not_ready", f"Environment {name!r} is {row['status']}")
+        return row
+
+    def archive(self, name: str) -> dict[str, Any]:
+        if name == DEFAULT:
+            raise ApiError(409, "default_environment", "The default environment cannot be archived")
+        if self._row(name) is None:
+            raise not_found("Environment", name)
+        with self.engine.begin() as conn:
+            conn.execute(update(db.environments).where(db.environments.c.name == name)
+                         .values(archived=True, updated_at=db.now()))
+        return self.get(name)

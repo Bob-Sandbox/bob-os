@@ -1,0 +1,14 @@
+# A sandbox for Python projects: the base image plus Python test tools.
+name: python-dev
+description: Python 3 with pytest and ruff.
+
+packages:
+  apt: [python3, python3-pip, python3-venv]
+  pip: [pytest, ruff]
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+network:
+  mode: open

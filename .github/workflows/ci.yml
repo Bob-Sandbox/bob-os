@@ -1,0 +1,219 @@
+# Lint and tests for cli, console, server, runtime and sandbox (docs/DISTRIBUTION.md section 6).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_PYTHON: "3.12"
+  UV_FROZEN: "1"
+
+jobs:
+  cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Lint (typecheck)
+        run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - name: Package (dry run)
+        run: npm pack --dry-run
+
+  console:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: console
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - name: Build (includes the typecheck)
+        run: npm run build
+
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: bobos
+          POSTGRES_PASSWORD: bobos
+          POSTGRES_DB: bobos
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bobos -d bobos"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    defaults:
+      run:
+        working-directory: server
+    env:
+      # A throwaway password for the CI service container, not a secret.
+      BOBOS_TEST_DATABASE_URL: postgresql+psycopg://bobos:bobos@127.0.0.1:5432/bobos
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
+      - run: uv sync
+      # The pytest configuration deselects the integration and paid marks. A test that needs
+      # Postgres skips itself when Postgres is not reachable; here that is a failure.
+      - name: Tests (no integration, no paid)
+        run: |
+          uv run --no-sync pytest -m "not integration and not paid" -rs 2>&1 | tee "$RUNNER_TEMP/pytest.txt"
+          if grep -q "Postgres is not reachable" "$RUNNER_TEMP/pytest.txt"; then
+            echo "::error::server tests were skipped because Postgres was not reachable"
+            exit 1
+          fi
+
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: runtime
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: runtime/uv.lock
+      - run: uv sync
+      # The runtime's tests expect the Agno patches in the venv (runtime/README.md).
+      - name: Apply the Agno patches
+        run: sh agno-patches/apply.sh .venv/lib/python3.12/site-packages
+      - name: Unit tests
+        run: uv run --no-sync pytest -m "not integration and not paid"
+
+  sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: sandbox/uv.lock
+      - run: uv sync
+      - name: Unit tests
+        run: uv run --no-sync pytest -m "not integration and not paid"
+
+  # Fake Bob in real sandbox containers on the runner's Docker: the native sandbox with its
+  # nftables egress helper, the runtime in Agno's sandbox, and the server's native backend.
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BOBOS_ENGINE: docker
+      BOBOS_TEST_IMAGE: localhost/bobos-sandbox:ci
+      BOBOS_NATIVE_IMAGE: localhost/bobos-sandbox-native:ci
+      BOBOS_TEST_NATIVE_IMAGE: localhost/bobos-sandbox-native:ci
+      BOBOS_TEST_BACKENDS: native
+      BOBOS_TEST_DATABASE_URL: postgresql+psycopg://bobos:bobos@127.0.0.1:5432/bobos
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: bobos
+          POSTGRES_PASSWORD: bobos
+          POSTGRES_DB: bobos
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bobos -d bobos"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: "*/uv.lock"
+      - name: Build the sandbox images
+        run: sh .github/scripts/build-local-images.sh ci
+      - name: Sandbox integration tests
+        working-directory: sandbox
+        run: uv sync && uv run --no-sync pytest -m "integration and not paid" -rs
+      # The plugin skips, with the reason in the summary, the tests known not to work on Docker.
+      - name: Runtime integration tests
+        if: success() || failure()
+        working-directory: runtime
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.github/scripts
+        run: |
+          uv sync
+          sh agno-patches/apply.sh .venv/lib/python3.12/site-packages
+          uv run --no-sync pytest -m "integration and not paid" -rs -p pytest_docker_known
+      - name: Server integration tests (native backend)
+        if: success() || failure()
+        working-directory: server
+        run: uv sync && uv run --no-sync pytest -m "integration and not paid" -rs
+      - name: Containers left over
+        if: always()
+        run: docker ps -a && docker network ls
+
+  required:
+    name: required
+    if: always()
+    needs: [cli, console, server, runtime, sandbox, integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Summary
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"' | tee -a "$GITHUB_STEP_SUMMARY"
+          bad="$(echo "$RESULTS" | jq -r '[to_entries[] | select(.value.result != "success")] | length')"
+          if [ "$bad" != 0 ]; then
+            echo "::error::$bad job(s) did not succeed"
+            exit 1
+          fi

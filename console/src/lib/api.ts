@@ -1,0 +1,321 @@
+/**
+ * The client for the Bob OS /v1 API (docs/CONTRACTS.md section 3), the same API as the CLI.
+ * Every call carries the bearer token. Errors become `ApiError` with the API's code and message.
+ */
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+    public code: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export type Query = Record<string, string | number | boolean | undefined | null>;
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+export function errorFromResponse(status: number, data: unknown, text: string): ApiError {
+  const e = (data as { error?: { code?: string; message?: string } } | undefined)?.error;
+  const detail = (data as { detail?: unknown } | undefined)?.detail;
+  let message = e?.message;
+  if (!message && detail !== undefined) message = typeof detail === "string" ? detail : JSON.stringify(detail);
+  if (!message) message = text.trim().slice(0, 500) || `HTTP ${status}`;
+  return new ApiError(message, status, e?.code ?? `http_${status}`);
+}
+
+export const enc = encodeURIComponent;
+
+export class Api {
+  /** Called when the server answers 401: the token is missing or wrong. */
+  onUnauthorized?: () => void;
+
+  constructor(
+    public token: string | undefined,
+    public base = "",
+    private fetcher: FetchLike = (input, init) => fetch(input, init),
+  ) {}
+
+  url(path: string, query?: Query): string {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(query ?? {})) {
+      if (v !== undefined && v !== null && v !== "") params.set(k, String(v));
+    }
+    const qs = params.toString();
+    return this.base + path + (qs ? `?${qs}` : "");
+  }
+
+  headers(extra: Record<string, string> = {}): Record<string, string> {
+    const h: Record<string, string> = { ...extra };
+    if (this.token) h.Authorization = `Bearer ${this.token}`;
+    return h;
+  }
+
+  /** A raw authorized fetch, for the event stream. */
+  async raw(path: string, query?: Query, init: RequestInit = {}): Promise<Response> {
+    let res: Response;
+    try {
+      res = await this.fetcher(this.url(path, query), {
+        ...init,
+        headers: { ...this.headers(), ...(init.headers as Record<string, string> | undefined) },
+      });
+    } catch (err) {
+      if ((err as { name?: string }).name === "AbortError") throw err;
+      throw new ApiError(`Cannot reach Bob OS (${(err as Error).message}). Is the stack running? Check with \`bobos status\`.`, 0, "unreachable");
+    }
+    if (res.status === 401) this.onUnauthorized?.();
+    return res;
+  }
+
+  async request<T = unknown>(method: string, path: string, opts: { query?: Query; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+    const res = await this.raw(path, opts.query, {
+      method,
+      headers: opts.body !== undefined ? { "Content-Type": "application/json" } : {},
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: opts.signal,
+    });
+    if (res.status === 204) return undefined as T;
+    const text = await res.text();
+    let data: unknown;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = undefined;
+      }
+    }
+    if (!res.ok) throw errorFromResponse(res.status, data, text);
+    return data as T;
+  }
+
+  get<T = unknown>(path: string, query?: Query, signal?: AbortSignal): Promise<T> {
+    return this.request<T>("GET", path, { query, signal });
+  }
+  post<T = unknown>(path: string, body?: unknown, query?: Query): Promise<T> {
+    return this.request<T>("POST", path, { body: body ?? {}, query });
+  }
+  put<T = unknown>(path: string, body?: unknown): Promise<T> {
+    return this.request<T>("PUT", path, { body });
+  }
+  del<T = unknown>(path: string): Promise<T> {
+    return this.request<T>("DELETE", path);
+  }
+
+  // -- the /v1 calls -------------------------------------------------------
+
+  health = () => this.get<Health>("/v1/health");
+
+  agents = () => this.get<{ agents: AgentSummary[] }>("/v1/agents").then((r) => r.agents);
+  agent = (id: string, version?: number) => this.get<AgentRecord>(`/v1/agents/${enc(id)}`, { version });
+  agentVersions = (id: string) => this.get<{ versions: AgentVersion[] }>(`/v1/agents/${enc(id)}/versions`).then((r) => r.versions);
+  applyAgent = (payload: AgentPayload, dryRun: boolean) => this.post<ApplyResult>("/v1/agents/apply", payload, { dry_run: dryRun });
+  archiveAgent = (id: string) => this.post<{ id: string; archived: boolean }>(`/v1/agents/${enc(id)}/archive`);
+
+  environments = () => this.get<{ environments: Environment[] }>("/v1/environments").then((r) => r.environments);
+  environment = (name: string) => this.get<Environment>(`/v1/environments/${enc(name)}`);
+  applyEnvironment = (body: Record<string, unknown>, dryRun: boolean) => this.post<EnvApplyResult>("/v1/environments/apply", body, { dry_run: dryRun });
+  archiveEnvironment = (name: string) => this.post<Environment>(`/v1/environments/${enc(name)}/archive`);
+
+  secrets = () => this.get<{ secrets: Secret[] }>("/v1/secrets").then((r) => r.secrets);
+  setSecret = (name: string, value: string) => this.put<Secret>(`/v1/secrets/${enc(name)}`, { value });
+  deleteSecret = (name: string) => this.del<void>(`/v1/secrets/${enc(name)}`);
+
+  sessions = (q: { agent?: string; state?: string; limit?: number } = {}) =>
+    this.get<{ sessions: Session[] }>("/v1/sessions", q).then((r) => r.sessions);
+  session = (id: string) => this.get<Session>(`/v1/sessions/${enc(id)}`);
+  startSession = (body: NewSession) => this.post<Session>("/v1/sessions", body);
+  sendMessage = (id: string, message: string) => this.post<Session>(`/v1/sessions/${enc(id)}/messages`, { message });
+  interrupt = (id: string) => this.post<Session>(`/v1/sessions/${enc(id)}/interrupt`);
+  decide = (id: string, approvalId: string, decision: "allow" | "deny") =>
+    this.post<Session>(`/v1/sessions/${enc(id)}/approvals/${enc(approvalId)}`, { decision });
+  events = (id: string, after = 0, limit = 1000) => this.get<{ events: SessionEvent[]; last_seq: number }>(`/v1/sessions/${enc(id)}/events`, { after, limit });
+  result = (id: string, patch = true) => this.get<SessionResult>(`/v1/sessions/${enc(id)}/result`, { patch: patch ? undefined : "false" });
+  push = (id: string) => this.post<Session>(`/v1/sessions/${enc(id)}/push`);
+  archiveSession = (id: string) => this.post<Session>(`/v1/sessions/${enc(id)}/archive`);
+}
+
+// -- types (CONTRACTS section 3) ----------------------------------------------
+
+export interface Health {
+  status: string;
+  version: string;
+  sandbox_image: string;
+  engine: string;
+  database: string;
+  runner?: string;
+  backend?: string;
+  project?: string;
+}
+
+export interface AgentSummary {
+  id: string;
+  name: string;
+  description: string;
+  version: number | null;
+  updated_at: string | null;
+  archived: boolean;
+}
+
+export interface Hook {
+  matcher?: string;
+  command: string;
+  timeout?: number;
+}
+
+/** The compiled agent definition of CONTRACTS section 2. */
+export interface Definition {
+  name: string;
+  description: string;
+  instructions: string;
+  groups: string[] | null;
+  mode: string | null;
+  skills: string[];
+  subagents: string[];
+  mcp_servers: Record<string, Record<string, unknown>>;
+  hooks: Record<string, Hook[]>;
+  approval: "ask" | "auto";
+  max_turns: number | null;
+  max_cost: number | null;
+  secrets: string[];
+  files: Record<string, string>;
+}
+
+export interface AgentRecord {
+  id: string;
+  name: string;
+  version: number;
+  definition: Definition;
+  archived: boolean;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface AgentVersion {
+  version: number;
+  created_at: string | null;
+}
+
+export interface AgentPayload {
+  manifest: Record<string, unknown>;
+  instructions: string;
+  files: Record<string, string>;
+}
+
+export interface ApplyResult {
+  id: string;
+  version: number;
+  action: "create" | "update" | "unchanged";
+  changes: string[];
+  warnings: string[];
+  dry_run?: boolean;
+}
+
+export interface Environment {
+  name: string;
+  description?: string;
+  image: string;
+  base_image?: string;
+  packages?: { apt?: string[]; pip?: string[]; npm?: string[] };
+  env?: Record<string, string>;
+  secrets?: string[];
+  network?: { mode: "open" | "restricted"; allow?: string[] };
+  status: "ready" | "building" | "failed";
+  build_log?: string;
+  warnings?: string[];
+  archived?: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface EnvApplyResult {
+  name: string;
+  action: "create" | "update" | "unchanged";
+  changes: string[];
+  image: string;
+  status: string;
+  warnings?: string[];
+  dry_run?: boolean;
+}
+
+export interface Secret {
+  name: string;
+  updated_at: string;
+}
+
+export type SessionState = "running" | "idle" | "ended";
+
+export interface PendingApproval {
+  id: string;
+  tool: string;
+  input: unknown;
+  tool_call_id?: string;
+}
+
+export interface Usage {
+  total_cost?: number;
+  last_turn_cost?: number;
+  num_turns?: number;
+  duration_ms?: number;
+  num_tool_calls?: number;
+  cost?: number;
+}
+
+export interface Session {
+  id: string;
+  title: string | null;
+  agent: string;
+  agent_version: number;
+  environment: string;
+  repository: { url: string; ref?: string | null } | null;
+  state: SessionState;
+  reason: string | null;
+  pending_approvals: PendingApproval[];
+  turns: number;
+  usage: Usage;
+  created_at: string;
+  updated_at: string;
+  last_seq: number;
+}
+
+export interface NewSession {
+  agent: string;
+  agent_version?: number;
+  environment?: string;
+  repository?: { url: string; ref?: string };
+  message: string;
+  title?: string;
+}
+
+export interface SessionEvent {
+  seq?: number;
+  session_id: string;
+  type: string;
+  created_at: string;
+  data: Record<string, unknown>;
+}
+
+export interface ChangedFile {
+  path: string;
+  status: string;
+}
+
+export interface Workspace {
+  branch?: string;
+  base_commit?: string;
+  head_commit?: string;
+  changed_files?: ChangedFile[];
+  patch?: string;
+  patch_truncated?: boolean;
+  patch_base64?: string;
+  pushed?: boolean;
+  warnings?: string[];
+}
+
+export interface SessionResult {
+  session: Session;
+  answer: string | null;
+  usage: Usage;
+  workspace: Workspace;
+}

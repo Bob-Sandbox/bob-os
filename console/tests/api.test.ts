@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest";
+import { Api, ApiError } from "../src/lib/api";
+import { tokenFromHash } from "../src/lib/auth";
+
+type Call = { url: string; init?: RequestInit };
+
+function fake(status: number, body: unknown, calls: Call[] = []) {
+  return async (url: string, init?: RequestInit) => {
+    calls.push({ url, init });
+    return new Response(body === undefined ? null : typeof body === "string" ? body : JSON.stringify(body), { status });
+  };
+}
+
+describe("Api", () => {
+  it("sends the bearer token and JSON, and encodes ids and queries", async () => {
+    const calls: Call[] = [];
+    const api = new Api("tok", "", fake(200, { id: "s" }, calls));
+    await api.decide("sesn 1", "apr_/+=", "allow");
+    await api.sessions({ agent: "a b", state: undefined, limit: 5 });
+    expect(calls[0].url).toBe("/v1/sessions/sesn%201/approvals/apr_%2F%2B%3D");
+    expect(calls[0].init?.method).toBe("POST");
+    expect((calls[0].init?.headers as Record<string, string>).Authorization).toBe("Bearer tok");
+    expect((calls[0].init?.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+    expect(calls[0].init?.body).toBe('{"decision":"allow"}');
+    expect(calls[1].url).toBe("/v1/sessions?agent=a+b&limit=5");
+  });
+
+  it("puts dry_run in the query of apply", async () => {
+    const calls: Call[] = [];
+    await new Api("t", "", fake(200, { id: "a" }, calls)).applyAgent({ manifest: { name: "a" }, instructions: "x", files: {} }, true);
+    expect(calls[0].url).toBe("/v1/agents/apply?dry_run=true");
+  });
+
+  it("turns the API error shape into an ApiError with code and message", async () => {
+    const api = new Api("t", "", fake(409, { error: { code: "session_busy", message: "The session is running" } }));
+    const err = await api.sendMessage("s", "hi").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 409, code: "session_busy", message: "The session is running" });
+  });
+
+  it("reads FastAPI detail errors and plain text errors", async () => {
+    const a = await new Api("t", "", fake(422, { detail: [{ msg: "bad" }] })).agents().catch((e) => e);
+    expect(a.message).toBe('[{"msg":"bad"}]');
+    const b = await new Api("t", "", fake(502, "Bad gateway")).agents().catch((e) => e);
+    expect(b).toMatchObject({ status: 502, code: "http_502", message: "Bad gateway" });
+  });
+
+  it("calls onUnauthorized on 401", async () => {
+    const api = new Api("wrong", "", fake(401, { error: { code: "unauthorized", message: "Missing or wrong bearer token" } }));
+    let called = 0;
+    api.onUnauthorized = () => called++;
+    await expect(api.agents()).rejects.toMatchObject({ code: "unauthorized" });
+    expect(called).toBe(1);
+  });
+
+  it("reports an unreachable server as an ApiError", async () => {
+    const api = new Api("t", "", async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    await expect(api.health()).rejects.toMatchObject({ code: "unreachable" });
+  });
+
+  it("returns undefined for 204", async () => {
+    await expect(new Api("t", "", fake(204, undefined)).deleteSecret("X")).resolves.toBeUndefined();
+  });
+});
+
+describe("tokenFromHash", () => {
+  it("reads the token from the fragment", () => {
+    expect(tokenFromHash("#token=bobos_abc-DEF_1")).toBe("bobos_abc-DEF_1");
+    expect(tokenFromHash("#token=a%2Bb")).toBe("a+b");
+    expect(tokenFromHash("#other=1")).toBeUndefined();
+    expect(tokenFromHash("")).toBeUndefined();
+  });
+});

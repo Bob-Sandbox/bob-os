@@ -1,0 +1,683 @@
+"""`SandboxManager`: the containers, volumes and networks of native sandboxes.
+
+The manager drives the engine through its CLI (`podman`, `podman-remote` or
+`docker`), like Agno's sandbox and the Bob OS server do. Inside the server
+container, where only the engine socket is mounted, the same CLI talks to the
+socket: `docker` reads `DOCKER_HOST`, and for `podman` the manager adds
+`--remote` and sets `CONTAINER_HOST` from `DOCKER_HOST`. The engine's HTTP API was
+not used because a turn needs a bidirectional stdin/stdout stream, which the CLI
+gives with `run -i` and the API only gives through a hijacked attach connection.
+
+Resources, all labelled `io.bobos.sandbox=<prefix>`:
+
+| Resource | Name | Lifetime |
+|---|---|---|
+| Volume | `<prefix>-<session>-work`, mounted at `/workspace` | the session (removed by `archive`) |
+| Volume | `<prefix>-<session>-home`, mounted at the home folder | the session (removed by `archive`) |
+| Network | `<prefix>-net`, a plain bridge shared by all sandboxes of the prefix | kept |
+| Container | `<prefix>-<session>-<n>-infra` | one turn: holds the turn's firewalled network namespace |
+| Container | `<prefix>-<session>-<n>-egress` | seconds: sets the firewall in the infra namespace, then exits |
+| Container | `<prefix>-<session>-<n>` | one turn (`--rm`): the runner and Bob, in the infra namespace |
+
+The `network` setting:
+
+| Value | Meaning |
+|---|---|
+| `isolated` (default; `open` is the same) | The internet, nothing private: not other sandboxes, not the server or Postgres, not the host. |
+| `{"mode": "restricted", "allow": [host or public CIDR, ...]}` | Only the allowed hosts (resolved when the turn starts) and DNS. |
+| `none` | No network at all. |
+| any other name | Join that existing network as it is, with no firewall (trusted setups and tests). |
+
+Isolation is not left to the engine's network options. On Podman (netavark 1.12), tearing
+down any isolated network deletes the global `FORWARD -j NETAVARK_ISOLATION_1` jump, which
+switches isolation off for every network on the machine. Instead every turn gets its own
+network namespace with nftables rules (`bobos_sandbox.egress`), in this order:
+
+1. The infra container starts on the shared network. It has no volumes and no secrets, runs
+   as nobody, and only waits; it owns the namespace.
+2. The egress helper (`NET_ADMIN`, no volumes, no secrets) joins that namespace and sets the rules.
+3. Only then the turn container starts, joining the infra container's network and process
+   namespaces. It is born behind the firewall: nothing that reads the session volumes, and
+   no secret, exists before the rules do. The runner starts as `python -I` from `/`, so
+   nothing on the volumes is imported, and checks the rules again before Bob starts.
+
+The infra container exits by itself when the turn container's processes are gone. See `README.md` for what was verified.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+from bobos_sandbox import protocol
+
+LABEL_SANDBOX = "io.bobos.sandbox"
+LABEL_SESSION = "io.bobos.session"
+LABEL_TURN = "io.bobos.turn"
+LABEL_STARTED = "io.bobos.started"
+LABEL_HOST = "io.bobos.host"
+LABEL_ROLE = "io.bobos.role"
+WORKSPACE = "/workspace"
+DEFAULT_HOME = "/home/bob"
+DEFAULT_USER = "1000:1000"
+NETWORK_MODES = ("isolated", "open", "restricted", "none")
+FIREWALLED = ("isolated", "restricted")
+READY_TIMEOUT = 120.0
+PYTHON = "/usr/local/bin/python"
+# The runner: from the image only. -I ignores PYTHON* variables, the user site folder in HOME
+# and the current folder, and the working folder is not on a session volume.
+RUNNER_COMMAND = (PYTHON, "-I", "-m", "bobos_sandbox.runner")
+# Engine CLI settings that a sandbox variable must never change. Variables with these names
+# still reach the container, through an env file.
+_ENGINE_ENV = re.compile(
+    r"^(PATH|HOME|TMPDIR|USER|SHELL|LD_.*|DYLD_.*|XDG_.*|DOCKER_.*|CONTAINER_.*|CONTAINERS_.*|PODMAN_.*|"
+    r"BUILDAH_.*|REGISTRY_AUTH_FILE|SSL_CERT_.*|GO.*|[Hh][Tt][Tt][Pp][Ss]?_[Pp][Rr][Oo][Xx][Yy]|[Nn][Oo]_[Pp][Rr][Oo][Xx][Yy]|"
+    r"[Aa][Ll][Ll]_[Pp][Rr][Oo][Xx][Yy]|BOBOS_ENGINE)$"
+)
+# The infra container: waits until the turn container's processes have come and gone (it
+# shares its process namespace), reaps orphans as process 1, and exits on SIGTERM.
+INFRA_SCRIPT = """
+import os, signal, sys, time
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+start, seen = time.monotonic(), False
+startup, limit = float(sys.argv[1]), float(sys.argv[2])
+while time.monotonic() - start < limit:
+    try:
+        while os.waitpid(-1, os.WNOHANG)[0] > 0:
+            pass
+    except ChildProcessError:
+        pass
+    others = [p for p in os.listdir("/proc") if p.isdigit() and int(p) != os.getpid()]
+    if others:
+        seen = True
+    elif seen or time.monotonic() - start > startup:
+        break
+    time.sleep(0.5)
+"""
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Set by the manager for every container; callers cannot override them.
+_RESERVED_ENV = ("HOME", "BOBOS_WORKSPACE")
+
+
+class EngineError(RuntimeError):
+    """An engine command failed."""
+
+
+def parse_network(value: Any) -> Dict[str, Any]:
+    """The network setting as `{"mode", "allow", "name"}`; see the module docstring."""
+    from bobos_sandbox.egress import EgressError, check_policy
+
+    if isinstance(value, dict):
+        mode = value.get("mode")
+        if mode == "open":
+            value = {**value, "mode": "isolated"}
+        try:
+            policy = check_policy(value)
+        except EgressError as error:
+            raise ValueError(str(error)) from None
+        return {**policy, "name": None}
+    if value in ("isolated", "open"):
+        return {"mode": "isolated", "allow": [], "name": None}
+    if value == "none":
+        return {"mode": "none", "allow": [], "name": None}
+    if value == "restricted":
+        raise ValueError("network restricted needs an allow list: {'mode': 'restricted', 'allow': [...]}")
+    if not isinstance(value, str) or not _NAME.match(value) or value == "host":
+        raise ValueError("network must be 'isolated', 'none', {'mode': 'restricted', 'allow': [...]} or an existing network name")
+    return {"mode": "named", "allow": [], "name": value}
+
+
+def detect_engine(binary: Optional[str] = None) -> str:
+    """The engine CLI: the argument, `$BOBOS_ENGINE`, then `podman`, `podman-remote`, `docker` on PATH."""
+    for candidate in (binary, os.environ.get("BOBOS_ENGINE"), "podman", "podman-remote", "docker"):
+        found = shutil.which(candidate) if candidate else None
+        if found:
+            # An absolute path: a later change of PATH cannot change the binary.
+            return found
+    raise EngineError("No container engine CLI found: install podman or docker, or set BOBOS_ENGINE")
+
+
+def safe_name(value: str, limit: int = 40) -> str:
+    """A name part for engine resources: the value itself when it is safe, else a cleaned form plus a hash."""
+    if _NAME.match(value) and len(value) <= limit:
+        return value
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]", "-", value).strip("-_.")[: limit - 9] or "s"
+    return f"{cleaned}-{hashlib.sha256(value.encode()).hexdigest()[:8]}"
+
+
+@dataclass
+class Engine:
+    """How to call the engine CLI, with the right environment for local or socket use."""
+
+    binary: str
+    podman: bool
+    base_args: Tuple[str, ...] = ()
+    env: Dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def detect(cls, binary: Optional[str] = None) -> "Engine":
+        found = detect_engine(binary)
+        name = os.path.basename(found)
+        env = dict(os.environ)
+        base: Tuple[str, ...] = ()
+        is_podman = "podman" in name
+        if is_podman and env.get("DOCKER_HOST") and not env.get("CONTAINER_HOST"):
+            # In the server container: talk to the mounted socket.
+            env["CONTAINER_HOST"] = env["DOCKER_HOST"]
+            if name == "podman":
+                base = ("--remote",)
+        if not is_podman:
+            # `docker` can be a shim for podman, as on the development Mac.
+            try:
+                out = subprocess.run([found, "version"], capture_output=True, text=True, timeout=30, env=env)
+                is_podman = "podman" in (out.stdout + out.stderr).lower()
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        return cls(binary=found, podman=is_podman, base_args=base, env=env)
+
+    def command(self, *args: str) -> List[str]:
+        return [self.binary, *self.base_args, *args]
+
+    async def run(self, *args: str, timeout: float = 60, check: bool = True) -> Tuple[int, str, str]:
+        process = await asyncio.create_subprocess_exec(
+            *self.command(*args), env=self.env,
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            out, err = await asyncio.wait_for(process.communicate(), timeout)
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            raise EngineError(f"{self.binary} {' '.join(args[:2])} timed out after {timeout:.0f} s") from None
+        code = process.returncode or 0
+        stdout, stderr = out.decode(errors="replace"), err.decode(errors="replace")
+        if check and code != 0:
+            raise EngineError(f"{self.binary} {' '.join(args[:2])} failed ({code}): {stderr.strip()[:800]}")
+        return code, stdout, stderr
+
+
+@dataclass
+class TurnSpec:
+    """Everything that defines one turn's container. `run_args` turns it into CLI arguments."""
+
+    name: str
+    image: str
+    session: str
+    turn: int
+    work_volume: str
+    home_volume: str
+    env_names: List[str]
+    labels: Dict[str, str]
+    network: Optional[str]
+    user: str = DEFAULT_USER
+    home: str = DEFAULT_HOME
+    cpus: Optional[float] = None
+    memory_mb: Optional[int] = None
+    pids_limit: Optional[int] = None
+    command: Tuple[str, ...] = RUNNER_COMMAND
+    # `container:<infra>` for a firewalled turn: the turn shares the infra network and process namespaces.
+    pid: Optional[str] = None
+    env_file: Optional[str] = None
+
+    def run_args(self) -> List[str]:
+        """`run` arguments. Variable values are never here: they come from `env_file`, or for
+        multi-line values, `-e NAME` reads them from the CLI's own environment."""
+        args = ["run", "-i", "--rm", "--name", self.name, "--user", self.user, "--workdir", "/", "--stop-timeout", "5"]
+        args += ["--read-only", "--tmpfs", "/tmp:rw,mode=1777", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+        args += ["-v", f"{self.work_volume}:{WORKSPACE}", "-v", f"{self.home_volume}:{self.home}"]
+        args += ["--network", self.network or "none"]
+        if self.pid:
+            args += ["--pid", self.pid]
+        if self.cpus:
+            args += ["--cpus", str(self.cpus)]
+        if self.memory_mb:
+            args += ["--memory", f"{int(self.memory_mb)}m"]
+        if self.pids_limit:
+            args += ["--pids-limit", str(int(self.pids_limit))]
+        for key, value in sorted(self.labels.items()):
+            args += ["--label", f"{key}={value}"]
+        # Not secret, and must not be set in the CLI's own environment (the CLI uses HOME).
+        args += ["-e", f"HOME={self.home}", "-e", f"BOBOS_WORKSPACE={WORKSPACE}"]
+        if self.env_file:
+            args += ["--env-file", self.env_file]
+        for name in self.env_names:
+            args += ["-e", name]
+        return [*args, self.image, *self.command]
+
+
+def write_env_file(folder: str, values: Mapping[str, str]) -> str:
+    """An env file (one `NAME=value` line each) readable only by this user, in a private folder."""
+    path = os.path.join(folder, "env")
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w") as handle:
+        for key, value in values.items():
+            handle.write(f"{key}={value}\n")
+    return path
+
+
+def infra_name(container: str) -> str:
+    return f"{container}-infra"
+
+
+class TurnProcess:
+    """One running turn container: send messages to its runner and read the runner's messages."""
+
+    def __init__(self, manager: "SandboxManager", spec: TurnSpec, process: asyncio.subprocess.Process, started: float) -> None:
+        self.manager = manager
+        self.spec = spec
+        self.process = process
+        self.started = started
+        self.stderr_tail: List[str] = []
+        self._stderr_task = asyncio.create_task(self._read_stderr())
+        self._lock = asyncio.Lock()
+        self.ready_at: Optional[float] = None
+        # The runner's `ready` message, read by `start_turn`.
+        self.ready: Optional[Dict[str, Any]] = None
+        # The turn request's `egress` field: what the runner must check before Bob starts.
+        self.egress_check: Optional[Dict[str, Any]] = None
+        self.egress_report: Optional[Dict[str, Any]] = None
+
+    @property
+    def name(self) -> str:
+        return self.spec.name
+
+    async def _read_stderr(self) -> None:
+        assert self.process.stderr is not None
+        while True:
+            line = await self.process.stderr.readline()
+            if not line:
+                return
+            self.stderr_tail = (self.stderr_tail + [line.decode(errors="replace").rstrip()])[-60:]
+
+    async def send(self, message: Dict[str, Any]) -> bool:
+        """Write one message. False when the runner is gone."""
+        stdin = self.process.stdin
+        if stdin is None or stdin.is_closing():
+            return False
+        async with self._lock:
+            try:
+                stdin.write(protocol.encode(message))
+                await stdin.drain()
+                return True
+            except (BrokenPipeError, ConnectionResetError, RuntimeError):
+                return False
+
+    async def receive(self) -> Optional[Dict[str, Any]]:
+        """The runner's next message, or None at its end."""
+        assert self.process.stdout is not None
+        while True:
+            line = await self.process.stdout.readline()
+            if not line:
+                return None
+            try:
+                message = protocol.decode(line, protocol.RUNNER_TYPES)
+            except protocol.ProtocolError:
+                # Engine messages (for example pull progress) are not protocol lines.
+                self.stderr_tail = (self.stderr_tail + [line.decode(errors="replace").rstrip()])[-60:]
+                continue
+            if message["type"] == protocol.READY and self.ready_at is None:
+                self.ready_at = time.monotonic()
+            return message
+
+    def close_stdin(self) -> None:
+        if self.process.stdin is not None and not self.process.stdin.is_closing():
+            self.process.stdin.close()
+
+    async def wait(self, timeout: float) -> Optional[int]:
+        try:
+            return await asyncio.wait_for(self.process.wait(), timeout)
+        except asyncio.TimeoutError:
+            return None
+
+    async def finish(self, timeout: float = 30) -> None:
+        """End the container: close stdin, wait for the runner to exit, else remove it by force."""
+        self.close_stdin()
+        if await self.wait(timeout) is None:
+            await self.manager.remove_container(self.name)
+            if self.process.returncode is None:
+                self.process.kill()
+                await self.process.wait()
+        else:
+            # `run --rm` removes the container when it exits, but not when the CLI loses its connection.
+            await self.manager.remove_container(self.name)
+        if self.spec.pid:
+            await self.manager.remove_container(infra_name(self.name))
+        self._stderr_task.cancel()
+
+
+class SandboxManager:
+    """Volumes per session, one firewalled container per turn, cleanup and sweep.
+
+    Args:
+        prefix: First part of every resource name, for example `bobos-sbx`.
+        engine: Engine CLI (`podman`, `podman-remote`, `docker`); see `detect_engine`.
+        network: The default network setting of a turn (see the module docstring);
+            `start_turn` can override it for one turn.
+        user: The container user; must not be root.
+        home: The home folder inside the container, where the home volume is mounted.
+        cpus, memory_mb, pids_limit: Container limits.
+        host_id: Label value naming this server process, for diagnostics.
+    """
+
+    def __init__(
+        self,
+        prefix: str = "bobos-sbx",
+        *,
+        engine: Optional[str] = None,
+        network: Any = "isolated",
+        user: str = DEFAULT_USER,
+        home: str = DEFAULT_HOME,
+        cpus: Optional[float] = 2.0,
+        memory_mb: Optional[int] = 2048,
+        pids_limit: Optional[int] = 512,
+        host_id: Optional[str] = None,
+        _engine: Optional[Engine] = None,
+    ) -> None:
+        if not _NAME.match(prefix) or len(prefix) > 30:
+            raise ValueError("prefix must be letters, digits, '-', '_' or '.', start with a letter or digit, at most 30 long")
+        self.network = parse_network(network)
+        if user.split(":")[0] in ("0", "root", ""):
+            raise ValueError("The sandbox user must not be root")
+        self.prefix = prefix
+        self._engine_binary = engine
+        self._engine = _engine
+        self.network_mode = self.network["mode"]
+        self._network_ready = False
+        self.user = user
+        self.home = home
+        self.cpus = cpus
+        self.memory_mb = memory_mb
+        self.pids_limit = pids_limit
+        self.host_id = host_id or f"{os.uname().nodename}:{os.getpid()}"
+        self._volumes: set[str] = set()
+        self._active: Dict[str, TurnProcess] = {}
+
+    @property
+    def engine(self) -> Engine:
+        if self._engine is None:
+            self._engine = Engine.detect(self._engine_binary)
+        return self._engine
+
+    # -------------------------------------------------------------- names
+
+    def session_part(self, session_id: str) -> str:
+        return safe_name(session_id)
+
+    def volume_names(self, session_id: str) -> Tuple[str, str]:
+        base = f"{self.prefix}-{self.session_part(session_id)}"
+        return f"{base}-work", f"{base}-home"
+
+    def container_name(self, session_id: str, turn: int) -> str:
+        return f"{self.prefix}-{self.session_part(session_id)}-{int(turn)}"
+
+    @property
+    def shared_network(self) -> str:
+        return f"{self.prefix}-net"
+
+    def network_name(self, session_id: str, turn: int, network: Optional[Dict[str, Any]] = None) -> Optional[str]:
+        policy = network or self.network
+        if policy["mode"] == "none":
+            return None
+        if policy["mode"] == "named":
+            return policy["name"]
+        return self.shared_network
+
+    def labels(self, session_id: str, turn: Optional[int] = None) -> Dict[str, str]:
+        labels = {LABEL_SANDBOX: self.prefix, LABEL_SESSION: session_id}
+        if turn is not None:
+            labels.update({LABEL_TURN: str(int(turn)), LABEL_STARTED: str(int(time.time())), LABEL_HOST: self.host_id})
+        return labels
+
+    @staticmethod
+    def _label_args(labels: Mapping[str, str]) -> List[str]:
+        args: List[str] = []
+        for key, value in sorted(labels.items()):
+            args += ["--label", f"{key}={value}"]
+        return args
+
+    def network_create_args(self, name: str) -> List[str]:
+        """A plain bridge. Isolation comes from each container's firewall, not from the network."""
+        return ["network", "create", "--driver", "bridge", "--label", f"{LABEL_SANDBOX}={self.prefix}", name]
+
+    def egress_args(self, spec: "TurnSpec", policy: Dict[str, Any]) -> List[str]:
+        """The helper container that sets the firewall in the turn container's network namespace."""
+        import json
+
+        rules = json.dumps({"mode": policy["mode"], "allow": policy["allow"]}, separators=(",", ":"))
+        return [
+            "run", "--rm", "--name", f"{spec.name}-egress", "--network", f"container:{infra_name(spec.name)}",
+            "--user", "0", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--read-only",
+            "--security-opt", "no-new-privileges", "--label", f"{LABEL_SANDBOX}={self.prefix}",
+            "--label", f"{LABEL_SESSION}={spec.session}", spec.image, PYTHON, "-I", "-m", "bobos_sandbox.egress", rules,
+        ]
+
+    def infra_args(self, spec: "TurnSpec", network: str, max_seconds: float) -> List[str]:
+        """The namespace owner: no volumes, no secrets, nobody, read-only, few processes."""
+        return [
+            "run", "-d", "--rm", "--name", infra_name(spec.name), "--network", network, "--user", "65534:65534",
+            "--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges", "--pids-limit", "16",
+            "--stop-timeout", "1", "--workdir", "/", *self._label_args({**spec.labels, LABEL_ROLE: "infra"}),
+            spec.image, PYTHON, "-I", "-c", INFRA_SCRIPT, str(READY_TIMEOUT + 60), str(max_seconds),
+        ]
+
+    def turn_spec(
+        self, session_id: str, turn: int, image: str, env: Mapping[str, str], network: Optional[Dict[str, Any]] = None
+    ) -> TurnSpec:
+        work, home = self.volume_names(session_id)
+        names = []
+        for key, value in env.items():
+            if not _ENV_NAME.match(key):
+                raise ValueError(f"Invalid environment variable name {key!r}")
+            if key in _RESERVED_ENV:
+                raise ValueError(f"{key} is set by the sandbox and cannot be passed")
+            if "\n" in str(value) or "\r" in str(value):
+                # An env file holds one line per variable; a multi-line value goes through the
+                # CLI's environment, which is allowed only for names the engine does not read.
+                if _ENGINE_ENV.match(key):
+                    raise ValueError(f"{key} cannot hold a multi-line value")
+                names.append(key)
+        return TurnSpec(
+            name=self.container_name(session_id, turn), image=image, session=session_id, turn=int(turn),
+            work_volume=work, home_volume=home, env_names=sorted(names),
+            labels=self.labels(session_id, turn), network=self.network_name(session_id, turn, network),
+            pid=None,
+            user=self.user, home=self.home, cpus=self.cpus, memory_mb=self.memory_mb, pids_limit=self.pids_limit,
+        )
+
+    # ------------------------------------------------------------ volumes
+
+    async def ensure_volumes(self, session_id: str) -> Tuple[str, str]:
+        names = self.volume_names(session_id)
+        for name in names:
+            if name in self._volumes:
+                continue
+            code, _, err = await self.engine.run("volume", "create", *self._label_args(self.labels(session_id)), name, check=False)
+            if code != 0 and "exist" not in err.lower():
+                raise EngineError(f"Could not create volume {name}: {err.strip()[:500]}")
+            self._volumes.add(name)
+        return names
+
+    # --------------------------------------------------------------- turn
+
+    async def ensure_network(self, check: bool = False) -> str:
+        """Create the shared network if it is missing. An existing network of that name is used as it is.
+
+        The result is cached; `check=True` looks again (after the network was removed outside).
+        """
+        name = self.shared_network
+        if check:
+            self._network_ready = False
+        if not self._network_ready:
+            code, _, _ = await self.engine.run("network", "inspect", name, check=False)
+            if code != 0:
+                code, _, err = await self.engine.run(*self.network_create_args(name), check=False)
+                if code != 0 and "exist" not in err.lower():
+                    raise EngineError(f"Could not create network {name}: {err.strip()[:500]}")
+            self._network_ready = True
+        return name
+
+    async def start_turn(
+        self, session_id: str, turn: int, image: str, env: Mapping[str, str], network: Any = None,
+        max_seconds: float = 7200.0,
+    ) -> TurnProcess:
+        """Start the turn's container behind its firewall.
+
+        Creates the session's volumes and the shared network when needed. For a firewalled
+        turn it then starts the infra container, sets the firewall in its namespace, and
+        only then starts the turn container in that namespace. It waits for the runner's
+        `ready` (kept in `handle.ready`). If any step fails, everything is removed and
+        `EngineError` is raised: the turn request is never sent, so Bob never starts.
+        `network` overrides the manager's setting for this turn; `max_seconds` bounds the
+        infra container's life if nothing else ends it.
+        """
+        policy = parse_network(network) if network is not None else self.network
+        spec = self.turn_spec(session_id, turn, image, env, policy)
+        started = time.monotonic()
+        await self.ensure_volumes(session_id)
+        # Containers left with these names belong to an earlier, lost attempt of this turn.
+        for name in (spec.name, infra_name(spec.name), f"{spec.name}-egress"):
+            await self.remove_container(name)
+        firewalled = policy["mode"] in FIREWALLED
+        env_dir = tempfile.mkdtemp(prefix="bobos-env-")
+        handle: Optional[TurnProcess] = None
+        try:
+            report = None
+            if firewalled:
+                await self.start_infra(spec, max_seconds)
+                report = await self.apply_egress(spec, policy)
+                spec.network = spec.pid = f"container:{infra_name(spec.name)}"
+            spec.env_file = write_env_file(env_dir, {k: str(v) for k, v in env.items() if k not in spec.env_names})
+            # The CLI's own environment is the engine's; only multi-line values are added, under names the engine ignores.
+            process_env = {**self.engine.env, **{k: str(env[k]) for k in spec.env_names}}
+            process = await asyncio.create_subprocess_exec(
+                *self.engine.command(*spec.run_args()), env=process_env,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                limit=protocol.MAX_LINE_BYTES,
+            )
+            handle = TurnProcess(self, spec, process, started)
+            self._active[spec.name] = handle
+            ready = await asyncio.wait_for(handle.receive(), READY_TIMEOUT)
+            if ready is None or ready["type"] != protocol.READY:
+                raise EngineError(f"The sandbox did not start: {' | '.join(handle.stderr_tail[-8:]) or 'no output'}")
+            handle.ready = ready
+            if firewalled:
+                handle.egress_report = report
+                handle.egress_check = {"mode": policy["mode"]}
+        except BaseException:
+            if handle is not None:
+                await handle.finish(5)
+                self.forget(handle)
+            else:
+                await self.remove_container(infra_name(spec.name))
+            raise
+        finally:
+            shutil.rmtree(env_dir, ignore_errors=True)
+        return handle
+
+    async def start_infra(self, spec: "TurnSpec", max_seconds: float) -> None:
+        """Start the namespace owner. If the shared network was removed outside, create it again and retry once."""
+        network = await self.ensure_network()
+        code, _, err = await self.engine.run(*self.infra_args(spec, network, max_seconds), check=False)
+        if code != 0 and "network" in err.lower():
+            await self.remove_container(infra_name(spec.name))
+            network = await self.ensure_network(check=True)
+            code, _, err = await self.engine.run(*self.infra_args(spec, network, max_seconds), check=False)
+        if code != 0:
+            raise EngineError(f"Could not start the sandbox network holder: {err.strip()[:500]}")
+
+    async def apply_egress(self, spec: "TurnSpec", policy: Dict[str, Any]) -> Dict[str, Any]:
+        import json
+
+        code, out, err = await self.engine.run(*self.egress_args(spec, policy), check=False, timeout=60)
+        try:
+            report = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
+        except ValueError:
+            report = {}
+        if code != 0 or not report.get("ok"):
+            reason = report.get("error") or err.strip()[:500] or out.strip()[:500]
+            raise EngineError(f"Could not set the sandbox firewall: {reason}")
+        return report
+
+    def forget(self, handle: TurnProcess) -> None:
+        self._active.pop(handle.name, None)
+
+    # ------------------------------------------------------------ cleanup
+
+    async def remove_container(self, name: str) -> None:
+        await self.engine.run("rm", "-f", name, check=False, timeout=60)
+
+    async def remove_network(self, name: str) -> None:
+        await self.engine.run("network", "rm", name, check=False, timeout=60)
+
+    async def _list(self, kind: str, filters: Iterable[str]) -> List[str]:
+        args = ["ps", "-a"] if kind == "container" else [kind, "ls"]
+        for item in filters:
+            args += ["--filter", item]
+        args += ["--format", "{{.Names}}" if kind == "container" else "{{.Name}}"]
+        _, out, _ = await self.engine.run(*args, timeout=60)
+        return [line.strip() for line in out.splitlines() if line.strip()]
+
+    async def containers(self, session_id: Optional[str] = None) -> List[str]:
+        filters = [f"label={LABEL_SANDBOX}={self.prefix}"]
+        if session_id is not None:
+            filters.append(f"label={LABEL_SESSION}={session_id}")
+        return await self._list("container", filters)
+
+    async def volumes(self, session_id: Optional[str] = None) -> List[str]:
+        filters = [f"label={LABEL_SANDBOX}={self.prefix}"]
+        if session_id is not None:
+            filters.append(f"label={LABEL_SESSION}={session_id}")
+        return await self._list("volume", filters)
+
+    async def networks(self, session_id: Optional[str] = None) -> List[str]:
+        filters = [f"label={LABEL_SANDBOX}={self.prefix}"]
+        if session_id is not None:
+            filters.append(f"label={LABEL_SESSION}={session_id}")
+        return await self._list("network", filters)
+
+    async def archive(self, session_id: str) -> Dict[str, List[str]]:
+        """Remove everything of a session: containers, its networks and both volumes. Returns what was removed."""
+        containers = sorted(await self.containers(session_id), key=lambda n: n.endswith("-infra"))
+        for name in containers:
+            await self.remove_container(name)
+        networks = await self.networks(session_id)
+        for name in networks:
+            await self.remove_network(name)
+        volumes = sorted(set(await self.volumes(session_id)) | set(self.volume_names(session_id)))
+        removed = []
+        for name in volumes:
+            code, _, _ = await self.engine.run("volume", "rm", "-f", name, check=False)
+            if code == 0:
+                removed.append(name)
+            self._volumes.discard(name)
+        return {"containers": containers, "networks": networks, "volumes": removed}
+
+    async def sweep(self, keep: Sequence[str] = ()) -> Dict[str, List[str]]:
+        """Remove this prefix's containers (and old per-turn networks) that no live turn of this process owns.
+
+        Call it when the server starts (no turn of a dead process is still useful) or on a timer.
+        Session volumes are kept: they hold the sessions.
+        """
+        keep_set = set(keep) | set(self._active)
+        removed_containers = []
+        # Turn containers first: an infra container cannot be removed while a turn container uses its namespaces.
+        for name in sorted(await self.containers(), key=lambda n: n.endswith("-infra")):
+            if name.removesuffix("-infra").removesuffix("-egress") not in keep_set:
+                await self.remove_container(name)
+                removed_containers.append(name)
+        removed_networks = []
+        # Networks of a session are from older versions (one network per turn); the shared one is kept.
+        for name in await self._list("network", [f"label={LABEL_SANDBOX}={self.prefix}", f"label={LABEL_SESSION}"]):
+            if name.removesuffix("-net") not in keep_set:
+                await self.remove_network(name)
+                removed_networks.append(name)
+        return {"containers": removed_containers, "networks": removed_networks}

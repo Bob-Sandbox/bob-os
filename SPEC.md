@@ -73,6 +73,7 @@ A user gets from nothing to a running agent with one file and one command. Each 
 Features build on the platform. They are not part of its core, and the MVP does not depend on them.
 
 - **Bob IDE and Bob Desktop integration.** A user builds managed agents, starts sessions, and gets results from inside Bob IDE and Bob Desktop. This keeps Bob OS inside the Bob ecosystem.
+- **Projects and teams.** One Bob OS installation serves several teams. Each team works in a project with its own agents, sessions, secrets and members. See "Projects and teams".
 
 ## The MVP
 
@@ -238,13 +239,15 @@ Because secrets are inside the sandbox, the network rules of the environment are
 
 A container can stop at any time: when the session is idle, when the machine restarts, or when something fails. A session must not be lost when its container stops.
 
-Bob keeps its own session data inside the sandbox. Bob OS builds on that data:
+Bob keeps its own session data in its home folder. Bob OS builds on that data:
 
-- Bob OS saves Bob's session data in its database as the session runs.
-- Bob OS keeps the workspace files on storage that outlives the container.
-- To continue a session, Bob OS starts a new sandbox, restores the workspace and Bob's session data, and Bob resumes the conversation.
+- Each session has two volumes that outlive every container: one for the workspace, and one for Bob's home folder with Bob's session data.
+- The database holds the event log, the session record, and the id of Bob's session.
+- To continue a session, Bob OS starts a new container on the same two volumes, and Bob resumes the conversation.
 
-This makes the database the durable record of a session, together with the event log. The sandbox can be replaced.
+The volumes and the event log are the durable record of a session. The container can be replaced. Archiving a session removes its volumes.
+
+**Changed in the MVP, to be confirmed by Adam.** The first version of this section said that Bob OS saves Bob's session data in its database. The sandbox that was built keeps it on a volume. On one machine this is as durable, and it avoids an archive and a restore on every turn. A deployment on several machines will need the data in shared storage.
 
 ### The life of a sandbox
 
@@ -253,13 +256,20 @@ This makes the database the durable record of a session, together with the event
 3. Bob OS prepares the workspace: it clones the attached repository and puts the agent's files into the `.bob` folder.
 4. Bob OS supplies the variables and secrets, and starts Bob with the task.
 5. The runner in the sandbox connects outward to the server and sends every event.
-6. When Bob finishes a turn, the session goes idle. After a short time the container stops. The session data and the workspace stay.
-7. When the user sends a new message, Bob OS starts a new container, restores the session, and Bob continues.
+6. When Bob finishes a turn, the session goes idle and the container is removed. The two volumes stay.
+7. When the user sends a new message, Bob OS starts a new container on the same volumes, and Bob continues.
+
+### Network
+
+- A sandbox can reach the internet. It cannot reach other sandboxes, the Bob OS server, the database, or the machine that it runs on.
+- An environment can be restricted to a list of hosts. Bob OS adds the hosts that Bob needs: the repository's host and Bob's own service hosts.
+- Before Bob starts, the sandbox checks that these rules are active. If the check fails, the turn ends and Bob does not run.
 
 ### In the MVP
 
-- Sandboxes are Docker or Podman containers on one machine.
-- The server starts the containers itself.
+- Sandboxes are Podman or Docker containers on one machine. Only Podman is tested.
+- The server starts the containers itself, one for each turn.
+- A restricted list works by IP address, resolved when a turn starts. DNS stays open.
 
 ## Sessions
 
@@ -319,7 +329,7 @@ When a turn is complete, the session has:
 - **The changes:** the files that Bob changed in the workspace. Bob works on a branch of its own for the session, so the changes are easy to see and to take.
 - **The usage:** cost, number of turns, and duration.
 
-**Open point:** how the changes leave the sandbox. The options are that Bob OS pushes the session's branch to the repository, or that the user downloads the changes as a patch. Pushing needs a git credential from the vault.
+The changes leave the sandbox in two ways. The user can download them as a patch at any time. The user can also ask Bob OS to push the session's branch to the repository, which needs a git credential in the vault under the name `GIT_TOKEN`.
 
 ## The `bobos` CLI
 
@@ -349,7 +359,7 @@ bobos sessions result <session>            # the answer and the changes
 | **Agents** | `agents list`, `get`, `versions`, `archive` | See and manage agents. |
 | **Environments** | `environments list`, `get`, `archive` | See and manage environments. |
 | **Secrets** | `secrets set`, `list`, `delete` | Manage the vault. A value can be set but not read back. |
-| **Sessions** | `sessions start`, `list`, `get`, `connect`, `send`, `interrupt`, `events`, `result`, `archive` | Run and follow sessions. |
+| **Sessions** | `sessions start`, `list`, `get`, `connect`, `send`, `interrupt`, `approve`, `deny`, `events`, `result`, `push`, `archive` | Run and follow sessions. |
 
 ### `sessions connect`
 
@@ -403,6 +413,95 @@ The console is the web UI of Bob OS. It follows two models: the Omnara dashboard
 
 The console is not part of the MVP path. The CLI comes first.
 
+## Setup and distribution
+
+Agreed in direction on 2026-11-14. The detail is in `docs/DISTRIBUTION.md`.
+
+Deploying Bob OS and using Bob OS are separate, as in Claude Managed Agents.
+
+- **An operator deploys Bob OS without the `bobos` CLI.** Bob OS ships as container images in a registry, with compose files and one settings file. An operator starts it with the container tools of the host, for example Podman on RHEL.
+- **`bobos-admin` is the operator's tool.** It is inside the server image. It prepares the database, creates the API token and the vault key, checks the installation, and makes backups.
+- **The `bobos` CLI is a client.** It holds the address of a server and a token. A user can work with several servers and switch between them.
+- **`bobos local up` is the one-command start.** It runs the same deployment on the user's own machine. This keeps the shortest path of the MVP: one command, then work.
+- **Secrets of the server stay on the server.** The key of the vault is a setting of the deployment. No client holds it.
+- **A pipeline builds and publishes every release.** It tests the code, builds the images, starts the deployment and tests it, and publishes the release.
+
+A later step moves the sandboxes behind a runner of their own, so that the server does not need access to the container engine and sandboxes can run on other hosts.
+
+## Projects and teams
+
+Proposed on 2026-11-14. Not yet agreed, and not built. Today Bob OS has one user and one API token.
+
+### The idea
+
+A **project** is a separate Bob OS workspace for one team. It has its own agents, environments, secrets, sessions and usage, and its own members. A person in one project cannot see or change anything in another project.
+
+One Bob OS installation holds many projects. A team does not need its own installation to be separate from other teams.
+
+### Terms
+
+| Term | Meaning |
+|---|---|
+| **Installation** | One running Bob OS: one server and one database, started with `bobos up`. |
+| **Project** | A workspace inside an installation. Everything a user creates belongs to exactly one project. |
+| **User** | A person who signs in. A user has an identity of their own and can be a member of several projects. |
+| **Member** | A user in a project, with one role there. |
+| **Role** | What a member may do in a project. |
+| **API key** | A credential for scripts and automation. It belongs to one project and has one role. |
+
+### What belongs to a project
+
+| Thing | Rule |
+|---|---|
+| Agents and their versions | Belong to the project. The same agent name can exist in two projects. |
+| Environments | Belong to the project. A built-in `default` environment exists in every project. |
+| Secrets | Belong to the project. A sandbox gets only the secrets of its own project. Each project has its own Bob API key, so cost goes to the right team. |
+| Sessions, events and results | Belong to the project. A session also records the user who started it. |
+| Usage and cost | Counted for each project, each agent and each user. |
+| Sandboxes | A sandbox never serves two projects. |
+
+### Roles
+
+| Role | Can do |
+|---|---|
+| **Viewer** | See agents, environments, sessions and usage. |
+| **Member** | All of Viewer. Start sessions, send messages, answer approvals for sessions they started, get results. |
+| **Maintainer** | All of Member. Create and change agents and environments. Answer approvals and stop sessions of other members. Push results. |
+| **Admin** | All of Maintainer. Manage secrets, members, API keys and limits of the project. Archive the project. |
+
+An **installation admin** creates projects, adds the first admin of each project, and sees the health of the installation. An installation admin does not see the secrets or the sessions of a project unless they are a member of it.
+
+Rules:
+
+- A role is the only source of permissions. There are no permissions for single users or single agents in the first version.
+- A secret value is never readable, by any role.
+- Every change to members, roles, secrets and API keys is recorded with the user and the time.
+
+### Limits
+
+A project admin can set limits for the project: the cost for each month, the number of sessions that run at the same time, and the environments and network modes that agents may use. A session that would pass a limit does not start, and the user sees why.
+
+### On each surface
+
+- **CLI:** a user signs in once (`bobos login`). `bobos projects list` and `bobos projects use <name>` select the project. Every other command works in the selected project.
+- **Console:** a project switcher at the top. All pages show the selected project. A "Members" page and a "Project settings" page appear for admins.
+- **API:** every call is made in one project. A call without access to that project is refused, and it does not reveal whether the thing exists.
+
+### What does not change
+
+- An agent is still a file, and `bobos apply` still creates it.
+- A single person on one machine still starts with one command and no sign-in step. A new installation has one project and one admin, and it behaves as Bob OS does today.
+- The customer can still host all of it. Sign-in works without an outside service, and can use the customer's own identity provider.
+
+### Open points
+
+1. **One installation with many projects, or one installation for each project.** This section proposes the first. The second is what `bobos up --project <name>` does today: a separate server and database for each name. It needs no permission model inside Bob OS, but each team then runs and updates its own stack, and nobody sees across teams.
+2. **The word "project".** The CLI option `--project` already means the installation on this machine. If projects become workspaces, that option gets a new name, for example `--stack`.
+3. **Sign-in.** A local user list with passwords, the customer's identity provider (OIDC), or both. AgentOS has roles and signed tokens that Bob OS can build on.
+4. **Shared things.** Whether an installation can offer agents or environments to all projects, for example a company-wide base environment.
+5. **Approvals.** Whether an agent can require that a role other than the session's starter approves an action.
+6. **Sandbox isolation between projects.** Whether separate projects need more than separate containers, volumes and networks, for example separate hosts.
+
 ## Technology decisions
 
 Agreed as a direction on 2026-11-14.
@@ -418,7 +517,7 @@ We extend Agno where Bob OS needs something that Agno does not have. We do not w
 | From | What |
 |---|---|
 | **AgentOS** | The API server, sessions and runs, approvals, the durable job queue, event streaming, and stored agent definitions with versions. |
-| **Agno's sandbox** | The pattern for running a whole external agent in one container for each session, with checkpoints of the workspace and of the agent's own session data. Agno has this for its Claude Code and Codex agents. It is the starting point, and we adapt it. |
+| **Agno's sandbox** | The pattern only: a whole external agent in a container, with the session carried from turn to turn. Bob OS has its own sandbox code and uses Agno exactly as released, with no patches. A second backend that runs on Agno's sandbox code, with patches to Agno, is kept as an option. |
 | **bob-agent-sdk** | The Bob harness, and `BobAgent`, which already serves Bob through the AgentOS API. |
 | **Ixora** | Manifest-based, dynamic agents: a manifest is compiled into a stored agent definition, with draft and published versions. Also the CLI patterns for running and driving a self-hosted stack. |
 
@@ -426,7 +525,7 @@ We extend Agno where Bob OS needs something that Agno does not have. We do not w
 
 | Piece | Why |
 |---|---|
-| **Bob as a sandboxed agent** | Agno's sandbox accepts only its Claude Code and Codex agents. We extend it to run Bob. |
+| **The sandbox** | A container manager, a runner that executes one turn of Bob inside the container, a firewall for each turn, and the AgentOS agent that drives them. Agno's own sandbox accepts only its Claude Code and Codex agents and needs changes for Podman. |
 | **The base image** | An image with Bob Shell and the runner. |
 | **The manifest compiler** | It turns `agent.md` and its folder into a stored agent definition. It follows the Ixora rule: the manifest is an input format, and only the compiled definition is stored. |
 | **Environments** | AgentOS has no environment resource. A sandbox is defined in server code. Bob OS makes it a resource that a user defines in a file. |
@@ -454,8 +553,9 @@ We extend Agno where Bob OS needs something that Agno does not have. We do not w
 
 ### Known risks
 
-- Agno's sandbox is new in version 3.2, and much of it is internal code. Upstream changes can affect us.
-- Agno's Docker sandbox is not yet tested with Podman.
+- Bob OS uses some internal Agno code for external agents and human approval. Upstream changes can affect us. It no longer depends on Agno's sandbox code.
+- Bob OS is tested on Podman only. Docker is not tested.
+- Bob drops an invalid subagent file without a message. Bob OS checks subagent files itself when an agent is applied. It has no such check for skills and modes yet.
 
 ## How we use this document
 

@@ -1,0 +1,113 @@
+# The Bob OS sandbox image: Python 3.12, Node 22, IBM Bob Shell, git, Agno 3.2.0, the vendored
+# bob-agent-sdk, the bobos_agent runtime and the bobos_sandbox runner. No credentials.
+#
+# Build context: the repository root (images/README.md). Targets:
+#   native  (default, the last stage)  the published image ghcr.io/bob-sandbox/bobos-sandbox
+#   agno                               for BOBOS_SANDBOX_BACKEND=agno: Agno with the Bob OS patches
+#
+#   docker buildx build -f images/sandbox/Containerfile --build-arg BOBOS_VERSION=$(cat VERSION) .
+#
+# Every download goes through a package manager or a multi-arch base image, so the file builds
+# for linux/amd64 and linux/arm64 alike.
+
+ARG BOB_VERSION=2.1.0
+
+FROM docker.io/library/node:22-bookworm-slim AS node
+
+# ---------------------------------------------------------------------------------------------
+FROM docker.io/library/python:3.12-slim-bookworm AS base
+ARG BOB_VERSION
+ARG BOBOS_VERSION
+
+# Node >= 22.15 for Bob Shell, copied from the official Node image.
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+# git: workspaces and Bob's own git use. curl: bob-agent-sdk's hook bridge command.
+# patch: the Agno patches of the agno target.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git curl patch ca-certificates openssh-client \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g @ibm/bob@${BOB_VERSION} && npm cache clean --force
+
+# agno first, so that the layers below change only with Bob OS's own code.
+RUN pip install --no-cache-dir "agno==3.2.0" "sqlalchemy[asyncio]" "pyyaml>=6"
+
+# The one version source. The packages read it from ../VERSION when they are built.
+COPY VERSION /src/VERSION
+RUN test -n "${BOBOS_VERSION}" || { echo "--build-arg BOBOS_VERSION=\$(cat VERSION) is required" >&2; exit 1; } \
+    && test "$(cat /src/VERSION)" = "${BOBOS_VERSION}" \
+    || { echo "BOBOS_VERSION=${BOBOS_VERSION} differs from VERSION $(cat /src/VERSION)" >&2; exit 1; }
+
+# The runtime starts workers with `python -I`, which ignores PYTHONPATH, so the packages are
+# installed into site-packages.
+COPY runtime/vendor/bob-agent-sdk /src/bob-agent-sdk
+COPY runtime/pyproject.toml /src/runtime/
+COPY runtime/bobos_agent /src/runtime/bobos_agent
+RUN pip install --no-cache-dir /src/bob-agent-sdk \
+    && pip install --no-cache-dir --no-deps /src/runtime
+
+# The sandbox user, uid and gid 1000, in /etc/passwd: Docker (unlike Podman) adds no entry for
+# a --user uid, and getpass.getuser() in bob-agent-sdk needs one.
+# The mount points of the session volumes belong to it. A new named volume copies this
+# ownership, so the sandbox user can write to both.
+RUN groupadd -g 1000 bob && useradd -u 1000 -g 1000 -d /home/bob -M -s /usr/sbin/nologin bob \
+    && mkdir -p /workspace /home/bob && chown 1000:1000 /workspace /home/bob
+
+# ---------------------------------------------------------------------------------------------
+# The agno backend: Agno's DockerSandbox runs the container as 1000:1000, read-only root.
+FROM base AS agno
+ARG BOB_VERSION
+ARG BOBOS_VERSION
+ARG VCS_REF=unknown
+ARG BUILD_DATE=unknown
+ARG SOURCE_URL=https://github.com/Bob-Sandbox/bob-os
+COPY runtime/agno-patches /opt/bobos/agno-patches
+RUN sh /opt/bobos/agno-patches/apply.sh /usr/local/lib/python3.12/site-packages \
+    && python -I -c "import agno.sandbox.runtime, bobos_agent.agent, bobos_agent.turn" \
+    && bob --version && git --version && curl --version | head -1
+LABEL org.opencontainers.image.title="bobos-sandbox (agno backend)" \
+      org.opencontainers.image.source="${SOURCE_URL}" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.version="${BOBOS_VERSION}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      io.bobos.image=sandbox-agno io.bobos.version="${BOBOS_VERSION}" io.bobos.bob-version="${BOB_VERSION}"
+
+# ---------------------------------------------------------------------------------------------
+# The native sandbox (the published image). Agno exactly as released.
+FROM base AS native
+ARG BOB_VERSION
+ARG BOBOS_VERSION
+ARG VCS_REF=unknown
+ARG BUILD_DATE=unknown
+ARG SOURCE_URL=https://github.com/Bob-Sandbox/bob-os
+
+# nft sets each sandbox's egress firewall (bobos_sandbox.egress), from a helper container
+# that has NET_ADMIN. The turn container itself never has it.
+RUN apt-get update && apt-get install -y --no-install-recommends nftables && rm -rf /var/lib/apt/lists/*
+
+COPY sandbox/pyproject.toml /src/sandbox/
+COPY sandbox/bobos_sandbox /src/sandbox/bobos_sandbox
+RUN pip install --no-cache-dir --no-deps /src/sandbox && rm -rf /src
+
+USER 1000:1000
+ENV HOME=/home/bob BOBOS_WORKSPACE=/workspace PYTHONUNBUFFERED=1
+WORKDIR /workspace
+
+# Fails the build if the runner cannot import, or if Agno carries a patch.
+RUN python -c "import bobos_sandbox.runner, bobos_agent.turn, inspect, agno.sandbox.protocol as p; \
+assert '\"bob\"' not in inspect.getsource(p), 'agno is patched'" \
+    && git --version && bob --version
+
+LABEL org.opencontainers.image.title="bobos-sandbox" \
+      org.opencontainers.image.description="Bob OS sandbox: IBM Bob Shell and the Bob OS runner" \
+      org.opencontainers.image.source="${SOURCE_URL}" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.version="${BOBOS_VERSION}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      io.bobos.image=sandbox io.bobos.version="${BOBOS_VERSION}" io.bobos.bob-version="${BOB_VERSION}"
+
+CMD ["python", "-m", "bobos_sandbox.runner"]

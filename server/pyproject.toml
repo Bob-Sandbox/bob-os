@@ -1,0 +1,51 @@
+[project]
+name = "bobos-server"
+dynamic = ["version"]
+description = "Bob OS server: AgentOS plus the Bob OS /v1 API"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "agno[os,postgres]==3.2.0",
+    "fastapi",
+    "uvicorn[standard]",
+    "sqlalchemy>=2",
+    "psycopg[binary]",
+    "cryptography",
+    "pyyaml",
+    "httpx",
+    "python-multipart",
+    "bobos-runtime",
+    "bobos-sandbox",
+]
+
+[dependency-groups]
+dev = ["pytest", "pytest-asyncio", "httpx"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# The one version source is VERSION at the repository root (docs/DISTRIBUTION.md section 2).
+[tool.hatch.version]
+path = "../VERSION"
+pattern = "^(?P<version>[^\\s]+)\\s*$"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bobos_server"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+markers = [
+    "integration: real sandboxes with fake Bob; needs the engine and the sandbox image",
+    "paid: real Bob; costs credits; needs BOB_API_KEY",
+]
+addopts = "-m \"not integration and not paid\""
+
+[project.scripts]
+bobos-server = "bobos_server.app:main"
+bobos-admin = "bobos_server.admin:main"
+
+[tool.uv.sources]
+bobos-runtime = { path = "../runtime", editable = true }
+bobos-sandbox = { path = "../sandbox", editable = true }
+bob-agent-sdk = { path = "../runtime/vendor/bob-agent-sdk" }

@@ -1,0 +1,102 @@
+# Deploys a released version to a host over SSH (docs/DISTRIBUTION.md section 6): copies the
+# release bundle, pulls the images, runs migrate, restarts, waits for health and runs
+# `bobos-admin doctor`; on failure it restores the previous version. The remote steps are in
+# .github/scripts/deploy-remote.sh.
+#
+# Secrets of the chosen GitHub environment: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY,
+# DEPLOY_KNOWN_HOSTS, and optionally DEPLOY_PATH (default ~/bobos on the host).
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Released version to deploy, for example 0.2.0
+        required: true
+        type: string
+      environment:
+        description: GitHub environment (holds the host secrets; should require approval)
+        required: true
+        type: environment
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read # download the release assets
+      packages: read # the host pulls the private images with this job's token
+    env:
+      VERSION: ${{ inputs.version }}
+      TARGET: ${{ inputs.environment }}
+    steps:
+      - name: Check the input
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::not a version: $VERSION"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the release bundle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release" && cd "$RUNNER_TEMP/release"
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --pattern "bobos-deploy-$VERSION.tar.gz" --pattern SHA256SUMS
+          sha256sum --check --ignore-missing SHA256SUMS
+      - name: Set up SSH
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          for v in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS; do
+            [ -n "${!v}" ] || { echo "::error::secret $v is not set in environment $TARGET"; exit 1; }
+          done
+          ssh_dir="$RUNNER_TEMP/ssh"
+          mkdir -m 700 "$ssh_dir"
+          (umask 077; printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"; printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts")
+          cat > "$ssh_dir/config" <<CONFIG
+          Host deploy-target
+            HostName $DEPLOY_HOST
+            User $DEPLOY_USER
+            IdentityFile $ssh_dir/key
+            IdentitiesOnly yes
+            UserKnownHostsFile $ssh_dir/known_hosts
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 20
+          CONFIG
+          echo "SSH_CONFIG=$ssh_dir/config" >> "$GITHUB_ENV"
+      - name: Copy the bundle and the script
+        run: |
+          remote="$(ssh -F "$SSH_CONFIG" deploy-target 'mktemp -d /tmp/bobos-deploy.XXXXXX')"
+          [[ "$remote" =~ ^/tmp/bobos-deploy\.[A-Za-z0-9]+$ ]] || { echo "::error::unexpected remote directory"; exit 1; }
+          echo "REMOTE_DIR=$remote" >> "$GITHUB_ENV"
+          scp -F "$SSH_CONFIG" -q "$RUNNER_TEMP/release/bobos-deploy-$VERSION.tar.gz" \
+            .github/scripts/deploy-remote.sh "deploy-target:$remote/"
+      # The only secret that leaves the workflow: this job's token, on stdin, for `podman login`.
+      - name: Deploy
+        env:
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          args=(bash "$REMOTE_DIR/deploy-remote.sh" --version "$VERSION"
+                --bundle "$REMOTE_DIR/bobos-deploy-$VERSION.tar.gz" --registry-user "$ACTOR")
+          [ -n "$DEPLOY_PATH" ] && args+=(--path "$DEPLOY_PATH")
+          printf '%s' "$REGISTRY_TOKEN" | ssh -F "$SSH_CONFIG" deploy-target "$(printf '%q ' "${args[@]}")"
+      - name: Clean up
+        if: always()
+        run: |
+          if [ -n "${REMOTE_DIR:-}" ]; then ssh -F "$SSH_CONFIG" deploy-target "rm -rf '$REMOTE_DIR'" || true; fi
+          rm -rf "$RUNNER_TEMP/ssh"

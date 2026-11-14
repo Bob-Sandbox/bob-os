@@ -1,0 +1,520 @@
+/**
+ * An in-memory server that implements the /v1 API of docs/CONTRACTS.md
+ * section 3, with a scripted Bob, for the CLI tests.
+ */
+import { createHash } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+
+const MANIFEST_KEYS = new Set([
+  "name", "description", "groups", "mode", "skills", "subagents", "modes",
+  "mcp_servers", "hooks", "approval", "limits", "secrets",
+]);
+
+type Json = Record<string, any>;
+
+interface AgentRecord {
+  id: string;
+  versions: { version: number; created_at: string; definition: Json; hash: string; body: Json }[];
+  archived: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+interface SessionRecord {
+  obj: Json;
+  events: Json[];
+  listeners: Set<(ev: Json) => void>;
+  timers: NodeJS.Timeout[];
+  answer?: string;
+}
+
+export interface MockOptions {
+  token?: string;
+  /** Close each event stream after this many events, to test reconnects. */
+  dropStreamAfter?: number;
+  /** Delay between scripted events, in ms. */
+  stepMs?: number;
+  /** Act as a server from before 0.2: no /v1/status, /v1/usage or /v1/sandboxes. */
+  old?: boolean;
+}
+
+export interface MockServer {
+  url: string;
+  token: string;
+  server: Server;
+  requests: { method: string; path: string; rawUrl: string; body?: Json }[];
+  streamConnections: number;
+  secrets: Map<string, { value: string; updated_at: string }>;
+  sessions: Map<string, SessionRecord>;
+  close(): Promise<void>;
+}
+
+const now = () => new Date().toISOString();
+
+function send(res: ServerResponse, status: number, body?: unknown) {
+  if (status === 204) {
+    res.writeHead(204).end();
+    return;
+  }
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+function err(res: ServerResponse, status: number, code: string, message: string) {
+  send(res, status, { error: { code, message } });
+}
+
+async function readBody(req: IncomingMessage): Promise<Json | undefined> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  const text = Buffer.concat(chunks).toString("utf8");
+  return text ? JSON.parse(text) : undefined;
+}
+
+function compile(body: Json): Json {
+  const m = body.manifest ?? {};
+  const files = body.files ?? {};
+  const base = (p: string) => p.replace(/^\.\//, "").replace(/\/$/, "");
+  return {
+    name: m.name,
+    description: m.description ?? "",
+    instructions: body.instructions ?? "",
+    groups: m.groups ?? ["read", "edit", "execute", "mcp", "skill", "todo", "subagent", "mode"],
+    mode: m.mode ?? null,
+    skills: (m.skills ?? []).map((p: string) => base(p).split("/").pop()),
+    subagents: (m.subagents ?? []).map((p: string) => base(p).split("/").pop()!.replace(/\.md$/, "")),
+    mcp_servers: m.mcp_servers ?? {},
+    hooks: m.hooks ?? {},
+    approval: m.approval ?? "ask",
+    max_turns: m.limits?.max_turns ?? null,
+    max_cost: m.limits?.max_cost ?? null,
+    secrets: m.secrets ?? [],
+    files,
+  };
+}
+
+function diff(a: Json, b: Json): string[] {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k])).sort();
+}
+
+export async function startMockServer(opts: MockOptions = {}): Promise<MockServer> {
+  const token = opts.token ?? "test-token";
+  const step = opts.stepMs ?? 15;
+  const agents = new Map<string, AgentRecord>();
+  const envs = new Map<string, Json>([
+    ["default", { name: "default", description: "The base image", image: "bobos-sandbox:test", status: "ready", archived: false }],
+  ]);
+  const secrets = new Map<string, { value: string; updated_at: string }>();
+  const sessions = new Map<string, SessionRecord>();
+  let sessionCounter = 0;
+
+  const state: MockServer = {
+    url: "",
+    token,
+    server: undefined as unknown as Server,
+    requests: [],
+    streamConnections: 0,
+    secrets,
+    sessions,
+    close: async () => {},
+  };
+
+  function emit(s: SessionRecord, type: string, data: Json, stored = true) {
+    const ev: Json = { session_id: s.obj.id, type, created_at: now(), data };
+    if (stored) {
+      ev.seq = s.events.length + 1;
+      s.events.push(ev);
+      s.obj.last_seq = ev.seq;
+    } else ev.seq = null;
+    s.obj.updated_at = now();
+    for (const l of s.listeners) l(ev);
+  }
+
+  function setState(s: SessionRecord, st: string, reason: string | null) {
+    s.obj.state = st;
+    s.obj.reason = reason;
+    emit(s, "session.state", { state: st, reason });
+  }
+
+  function schedule(s: SessionRecord, steps: (() => void)[]) {
+    steps.forEach((fn, i) => s.timers.push(setTimeout(fn, step * (i + 1))));
+  }
+
+  function finishTurn(s: SessionRecord, answer: string) {
+    const parts = answer.match(/.{1,8}/g) ?? [answer];
+    const steps: (() => void)[] = parts.map((p) => () => emit(s, "agent.message_delta", { text: p }, false));
+    steps.push(() => emit(s, "agent.message", { text: answer }));
+    steps.push(() => {
+      s.obj.turns += 1;
+      s.obj.usage.total_cost = Number((s.obj.usage.total_cost + 0.1).toFixed(2));
+      emit(s, "turn.completed", {
+        stop_reason: "end_turn",
+        usage: { cost: 0.1, total_cost: s.obj.usage.total_cost, num_turns: 2, duration_ms: 1200, num_tool_calls: 1 },
+        workspace: { branch: `bobos/${s.obj.id.slice(5, 13)}`, changed_files: [{ path: "README.md", status: "M" }] },
+      });
+      s.answer = answer;
+    });
+    steps.push(() => setState(s, "idle", "end_turn"));
+    schedule(s, steps);
+  }
+
+  function runTurn(s: SessionRecord, message: string) {
+    emit(s, "user.message", { text: message });
+    setState(s, "running", null);
+    if (message.includes("needs approval")) {
+      schedule(s, [
+        () => emit(s, "agent.plan", { entries: [{ content: "Run the tests", status: "in_progress" }] }),
+        () => {
+          const id = message.includes("weird") ? "call/ab+cd==?x y" : `appr_${s.events.length}`;
+          const a = { id, tool: "execute_command", input: { command: "npm test" } };
+          s.obj.pending_approvals.push(a);
+          emit(s, "approval.requested", { approval_id: a.id, tool: a.tool, input: a.input, tool_call_id: "toolu_" + "Q".repeat(300) });
+          setState(s, "idle", "awaiting_approval");
+        },
+      ]);
+      return;
+    }
+    if (message.includes("slow")) {
+      // Stays running until interrupted.
+      schedule(s, [() => emit(s, "agent.tool_call", { tool_call_id: "t1", tool: "execute_command", input: { command: "sleep 100" } })]);
+      return;
+    }
+    const steps = [
+      () => emit(s, "agent.tool_call", { tool_call_id: "t1", tool: "read_file", input: { path: "README.md" } }),
+      () => emit(s, "agent.tool_result", { tool_call_id: "t1", tool: "read_file", output: "# Hello\nworld", is_error: false }),
+      () => finishTurn(s, `Done: ${message}`),
+    ];
+    // "delay" waits before the turn, so that a client can attach first.
+    if (message.includes("delay")) s.timers.push(setTimeout(() => schedule(s, steps), 1500));
+    else schedule(s, steps);
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    const url = new URL(req.url ?? "/", "http://x");
+    const path = url.pathname;
+    const method = req.method ?? "GET";
+    const body = method === "GET" || method === "DELETE" ? undefined : await readBody(req);
+    state.requests.push({ method, path, rawUrl: req.url ?? "", body });
+
+    if (path === "/v1/health") {
+      return send(res, 200, { status: "ok", version: "test", sandbox_image: "bobos-sandbox:test", engine: "ok", database: "ok" });
+    }
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      return err(res, 401, "unauthorized", "Missing or wrong API token.");
+    }
+    const dry = url.searchParams.get("dry_run") === "true";
+    let m: RegExpMatchArray | null;
+
+    // Platform (docs/DISTRIBUTION.md section 5)
+    if (!opts.old && method === "GET" && path === "/v1/status") {
+      const all = [...sessions.values()].map((x) => x.obj);
+      return send(res, 200, {
+        version: "test", sandbox_image: "bobos-sandbox:test", sandbox_backend: "native", stack: "bobos",
+        engine: "ok", database: "ok",
+        sessions: {
+          running: all.filter((x) => x.state === "running").length,
+          idle: all.filter((x) => x.state === "idle").length,
+          awaiting_approval: all.filter((x) => x.reason === "awaiting_approval").length,
+        },
+        sandboxes: { running: all.filter((x) => x.state === "running").length },
+      });
+    }
+    if (!opts.old && method === "GET" && path === "/v1/usage") {
+      const agent = url.searchParams.get("agent");
+      const byAgent = [{ agent: "hello", sessions: 2, turns: 3, cost: 0.5 }, { agent: "pr-reviewer", sessions: 1, turns: 4, cost: 1.25 }]
+        .filter((a) => !agent || a.agent === agent);
+      const sum = (k: "sessions" | "turns" | "cost") => byAgent.reduce((n, a) => n + a[k], 0);
+      return send(res, 200, {
+        totals: { sessions: sum("sessions"), turns: sum("turns"), cost: sum("cost") },
+        by_agent: byAgent,
+        by_day: [{ date: "2026-11-14", sessions: sum("sessions"), turns: sum("turns"), cost: sum("cost") }],
+        days: Number(url.searchParams.get("days") ?? 30),
+      });
+    }
+    if (!opts.old && method === "GET" && path === "/v1/sandboxes") {
+      return send(res, 200, {
+        sandboxes: [{ session_id: "sesn_sbx1", agent: "hello", state: "running", started_at: now(), containers: ["bobos-sbx-sesn_sbx1-1"] }],
+      });
+    }
+    if (!opts.old && method === "POST" && (m = path.match(/^\/v1\/sandboxes\/([^/]+)\/stop$/))) {
+      const id = decodeURIComponent(m[1]);
+      if (id !== "sesn_sbx1") return err(res, 404, "not_found", `No sandbox for session "${id}".`);
+      return send(res, 200, { session_id: id, state: "idle", reason: "interrupted" });
+    }
+    if (!opts.old && method === "POST" && (m = path.match(/^\/v1\/environments\/([^/]+)\/rebuild$/))) {
+      const e = envs.get(decodeURIComponent(m[1]));
+      if (!e) return err(res, 404, "not_found", `Environment "${m[1]}" not found.`);
+      return send(res, 200, { name: e.name, status: "building" });
+    }
+
+    // Agents
+    if (method === "POST" && path === "/v1/agents/apply") {
+      const manifest = body?.manifest ?? {};
+      for (const k of Object.keys(manifest)) {
+        if (!MANIFEST_KEYS.has(k)) return err(res, 422, "invalid_manifest", `Unknown manifest key "${k}".`);
+      }
+      if (!/^[a-z0-9-]+$/.test(manifest.name ?? "")) return err(res, 422, "invalid_manifest", "Invalid name.");
+      // As the server does with the runtime's subagent_problems().
+      for (const [p, text] of Object.entries((body?.files ?? {}) as Record<string, string>)) {
+        if (p.startsWith("agents/") && /^---[\s\S]*?^model:/m.test(text)) {
+          return err(res, 422, "invalid_subagent", `${p} uses 'model', which Bob does not accept; use 'modelTier' (fast, premium, ultra, explorer) or leave it out`);
+        }
+      }
+      const def = compile(body!);
+      const hash = createHash("sha256").update(JSON.stringify(def)).digest("hex");
+      const rec = agents.get(manifest.name);
+      const last = rec?.versions.at(-1);
+      let action = "create";
+      let changes: string[] = [];
+      if (last) {
+        if (last.hash === hash && !rec!.archived) action = "unchanged";
+        else {
+          action = "update";
+          changes = diff(last.definition, def);
+        }
+      }
+      const version = action === "unchanged" ? last!.version : (last?.version ?? 0) + 1;
+      if (!dry && action !== "unchanged") {
+        const r: AgentRecord = rec ?? { id: manifest.name, versions: [], archived: false, created_at: now(), updated_at: now() };
+        r.versions.push({ version, created_at: now(), definition: def, hash, body: body! });
+        r.archived = false;
+        r.updated_at = now();
+        agents.set(manifest.name, r);
+      }
+      return send(res, 200, { id: manifest.name, version, action, changes, warnings: [] });
+    }
+    if (method === "GET" && path === "/v1/agents") {
+      return send(res, 200, {
+        agents: [...agents.values()].map((a) => ({
+          id: a.id, name: a.id, description: a.versions.at(-1)!.definition.description,
+          version: a.versions.at(-1)!.version, updated_at: a.updated_at, archived: a.archived,
+        })),
+      });
+    }
+    if ((m = path.match(/^\/v1\/agents\/([^/]+)(\/versions|\/archive)?$/))) {
+      const a = agents.get(decodeURIComponent(m[1]));
+      if (!a) return err(res, 404, "not_found", `Agent "${m[1]}" not found.`);
+      if (m[2] === "/versions" && method === "GET") {
+        return send(res, 200, { versions: a.versions.map((v) => ({ version: v.version, created_at: v.created_at })) });
+      }
+      if (m[2] === "/archive" && method === "POST") {
+        a.archived = true;
+        return send(res, 200, { id: a.id, archived: true });
+      }
+      if (!m[2] && method === "GET") {
+        const want = url.searchParams.get("version");
+        const v = want ? a.versions.find((x) => x.version === Number(want)) : a.versions.at(-1);
+        if (!v) return err(res, 404, "not_found", `Version ${want} not found.`);
+        return send(res, 200, { id: a.id, name: a.id, version: v.version, definition: v.definition, created_at: a.created_at, updated_at: a.updated_at });
+      }
+    }
+
+    // Environments
+    if (method === "POST" && path === "/v1/environments/apply") {
+      const name = body?.name;
+      if (!name) return err(res, 422, "invalid_environment", "An environment needs a name.");
+      const prev = envs.get(name);
+      // With packages the image builds for a while: "broken" in the name makes it fail.
+      const next: Json = { ...body, image: body?.packages ? `bobos-env-${name}:1` : "bobos-sandbox:test", status: body?.packages ? "building" : "ready", archived: false };
+      let action = "create";
+      let changes: string[] = [];
+      if (prev) {
+        changes = diff({ ...prev, status: undefined, archived: undefined }, { ...next, status: undefined, archived: undefined });
+        action = changes.length ? "update" : "unchanged";
+      }
+      if (action === "unchanged") next.status = prev!.status;
+      if (!dry) {
+        envs.set(name, next);
+        if (next.status === "building") {
+          setTimeout(() => {
+            if (name.includes("broken")) {
+              next.status = "failed";
+              next.build_log = "STEP 1/2: FROM base\nE: Unable to locate package nope\nError: build failed";
+            } else next.status = "ready";
+          }, 1500);
+        }
+      }
+      return send(res, 200, { name, action, changes, image: next.image, status: next.status });
+    }
+    if (method === "GET" && path === "/v1/environments") return send(res, 200, { environments: [...envs.values()] });
+    if ((m = path.match(/^\/v1\/environments\/([^/]+)(\/archive)?$/))) {
+      const e = envs.get(decodeURIComponent(m[1]));
+      if (!e) return err(res, 404, "not_found", `Environment "${m[1]}" not found.`);
+      if (m[2] && method === "POST") {
+        e.archived = true;
+        return send(res, 200, { name: e.name, archived: true });
+      }
+      if (method === "GET") return send(res, 200, e);
+    }
+
+    // Secrets
+    if ((m = path.match(/^\/v1\/secrets\/([^/]+)$/))) {
+      const name = decodeURIComponent(m[1]);
+      if (!/^[A-Z][A-Z0-9_]*$/.test(name)) return err(res, 422, "invalid_name", "Invalid secret name.");
+      if (method === "PUT") {
+        if (typeof body?.value !== "string") return err(res, 422, "invalid_value", "A value is required.");
+        secrets.set(name, { value: body.value, updated_at: now() });
+        return send(res, 200, { name, updated_at: secrets.get(name)!.updated_at });
+      }
+      if (method === "DELETE") {
+        if (!secrets.delete(name)) return err(res, 404, "not_found", `Secret ${name} not found.`);
+        return send(res, 204);
+      }
+    }
+    if (method === "GET" && path === "/v1/secrets") {
+      return send(res, 200, { secrets: [...secrets.entries()].map(([name, s]) => ({ name, updated_at: s.updated_at })) });
+    }
+
+    // Sessions
+    if (method === "POST" && path === "/v1/sessions") {
+      const a = agents.get(body?.agent);
+      if (!a || a.archived) return err(res, 404, "not_found", `Agent "${body?.agent}" not found.`);
+      if (!secrets.has("BOB_API_KEY")) {
+        return err(res, 409, "missing_bob_api_key", "No BOB_API_KEY secret. Run `bobos secrets set BOB_API_KEY`.");
+      }
+      if (body?.environment && !envs.has(body.environment)) return err(res, 404, "not_found", `Environment "${body.environment}" not found.`);
+      if (body?.environment && envs.get(body.environment)!.status !== "ready") {
+        return err(res, 409, "environment_not_ready", `Environment '${body.environment}' is ${envs.get(body.environment)!.status}`);
+      }
+      sessionCounter += 1;
+      const id = `sesn_${String(sessionCounter).padStart(4, "0")}abcdefgh`;
+      const s: SessionRecord = {
+        obj: {
+          id, title: body?.title ?? null, agent: a.id, agent_version: body?.agent_version ?? a.versions.at(-1)!.version,
+          environment: body?.environment ?? "default", repository: body?.repository ?? null,
+          state: "idle", reason: null, pending_approvals: [], turns: 0, usage: { total_cost: 0 },
+          created_at: now(), updated_at: now(), last_seq: 0,
+        },
+        events: [],
+        listeners: new Set(),
+        timers: [],
+      };
+      sessions.set(id, s);
+      runTurn(s, body?.message ?? "");
+      return send(res, 201, s.obj);
+    }
+    if (method === "GET" && path === "/v1/sessions") {
+      let list = [...sessions.values()].map((s) => s.obj);
+      const agent = url.searchParams.get("agent");
+      const st = url.searchParams.get("state");
+      if (agent) list = list.filter((s) => s.agent === agent);
+      if (st) list = list.filter((s) => s.state === st);
+      return send(res, 200, { sessions: list });
+    }
+    if ((m = path.match(/^\/v1\/sessions\/([^/]+)(\/.*)?$/))) {
+      const s = sessions.get(decodeURIComponent(m[1]));
+      if (!s) return err(res, 404, "not_found", `Session "${m[1]}" not found.`);
+      const sub = m[2] ?? "";
+      if (method === "GET" && sub === "") return send(res, 200, s.obj);
+      if (s.obj.state === "ended" && method === "POST" && sub !== "/archive") {
+        return err(res, 409, "session_ended", "The session has ended.");
+      }
+      if (method === "POST" && sub === "/messages") {
+        if (s.obj.state === "running") return err(res, 409, "session_busy", "The session is running a turn.");
+        runTurn(s, body?.message ?? "");
+        return send(res, 200, s.obj);
+      }
+      if (method === "POST" && sub === "/interrupt") {
+        if (s.obj.state === "running") {
+          s.timers.forEach(clearTimeout);
+          emit(s, "user.interrupt", {});
+          setState(s, "idle", "interrupted");
+        }
+        return send(res, 200, s.obj);
+      }
+      let am: RegExpMatchArray | null;
+      if (method === "POST" && (am = sub.match(/^\/approvals\/([^/]+)$/))) {
+        const idx = s.obj.pending_approvals.findIndex((a: Json) => a.id === decodeURIComponent(am![1]));
+        if (idx < 0) return err(res, 404, "not_found", `Approval ${am[1]} not found.`);
+        const [a] = s.obj.pending_approvals.splice(idx, 1);
+        emit(s, "user.approval", { approval_id: a.id, decision: body?.decision });
+        setState(s, "running", null);
+        if (body?.decision === "allow") {
+          schedule(s, [
+            () => emit(s, "agent.tool_call", { tool_call_id: "t2", tool: a.tool, input: a.input }),
+            () => emit(s, "agent.tool_result", { tool_call_id: "t2", tool: a.tool, output: "4 passed", is_error: false }),
+            () => finishTurn(s, "Tests pass."),
+          ]);
+        } else {
+          schedule(s, [() => finishTurn(s, "I did not run the tests.")]);
+        }
+        return send(res, 200, s.obj);
+      }
+      if (method === "GET" && sub === "/events") {
+        const after = Number(url.searchParams.get("after") ?? 0);
+        const limit = Number(url.searchParams.get("limit") ?? 100);
+        const events = s.events.filter((e) => e.seq > after).slice(0, Math.min(limit, 3));
+        return send(res, 200, { events, last_seq: s.obj.last_seq });
+      }
+      if (method === "GET" && sub === "/events/stream") {
+        state.streamConnections += 1;
+        const after = Number(url.searchParams.get("after") ?? 0);
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+        res.write(": connected\n\n");
+        let sent = 0;
+        const write = (ev: Json) => {
+          res.write(`${ev.seq ? `id: ${ev.seq}\n` : ""}event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
+          sent += 1;
+          if (opts.dropStreamAfter && sent >= opts.dropStreamAfter) {
+            // End the response (flushing what was written): to the client the stream dropped.
+            s.listeners.delete(write);
+            res.end();
+            return;
+          }
+          if (ev.type === "session.state" && ev.data.state === "ended") {
+            s.listeners.delete(write);
+            res.end();
+          }
+        };
+        for (const ev of s.events.filter((e) => e.seq > after)) {
+          write(ev);
+          if (res.writableEnded) return;
+        }
+        if (s.obj.state === "ended") return res.end();
+        s.listeners.add(write);
+        req.on("close", () => s.listeners.delete(write));
+        return;
+      }
+      if (method === "GET" && sub === "/result") {
+        const withPatch = url.searchParams.get("patch") !== "false";
+        const ws: Json = {
+          branch: `bobos/${s.obj.id.slice(5, 13)}`, base_commit: "a".repeat(40), head_commit: "b".repeat(40),
+          changed_files: s.obj.turns ? [{ path: "README.md", status: "M" }] : [],
+          patch_truncated: false,
+        };
+        if (withPatch) ws.patch = "diff --git a/README.md b/README.md\n-old\n+new\n";
+        return send(res, 200, {
+          session: s.obj, answer: s.answer ?? null,
+          usage: { total_cost: s.obj.usage.total_cost, num_turns: s.obj.turns }, workspace: ws,
+        });
+      }
+      if (method === "POST" && sub === "/push") {
+        if (s.obj.state === "running") return err(res, 409, "session_busy", "The session is running a turn.");
+        runTurn(s, "/bobos:push");
+        return send(res, 200, s.obj);
+      }
+      if (method === "POST" && sub === "/archive") {
+        s.timers.forEach(clearTimeout);
+        if (s.obj.state !== "ended") setState(s, "ended", "archived");
+        return send(res, 200, s.obj);
+      }
+    }
+    return err(res, 404, "not_found", `No route ${method} ${path}.`);
+  }
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch((e) => err(res, 500, "internal", String(e)));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  state.server = server;
+  state.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  state.close = () =>
+    new Promise((r) => {
+      for (const s of sessions.values()) s.timers.forEach(clearTimeout);
+      server.closeAllConnections();
+      server.close(() => r());
+    });
+  return state;
+}
