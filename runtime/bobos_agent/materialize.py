@@ -8,9 +8,10 @@ Where each part goes (`HOME` is the checkpointed native root in a sandbox):
 | own mode and `modes.yaml` | `$HOME/.bob/settings/custom_modes.yaml` | Bob's global custom modes file |
 | skills | `$HOME/.bob/skills/<name>/` | Bob reads global skills |
 | rules | `$HOME/.bob/rules/<file>.md` | Bob's global rules, active in every mode |
+| Bob OS's own rule | `$HOME/.bob/rules/bobos-workspace.md` | Names the subagent files and Bob's empty `.bob/plugins/`, so Bob leaves them out of its answers |
 | subagents | `<workspace>/.bob/agents/<name>.md` | Bob reads subagents only from the workspace; added to `.git/info/exclude` |
 | MCP servers | ACP session options, in memory | Values after `${NAME}` expansion can hold secrets, which must not be written to disk |
-| hooks | SDK hook callbacks that run the commands | Uses the SDK's hook bridge; no file in the repository |
+| hooks | SDK hook callbacks that run the commands | The SDK's hook bridge, in `$HOME/.bob/settings/settings.json` (`hook_scope="global"`); no file in the repository |
 
 Files are replaced on every turn. Only paths listed in the previous turn's
 manifest (`$HOME/.bobos/installed.json`) are removed, and a file that exists
@@ -285,6 +286,34 @@ def command_hook(command: str, cwd: Path, timeout: float = HOOK_TIMEOUT_SECONDS)
     return run
 
 
+# ------------------------------------------------------------------- workspace
+
+WORKSPACE_RULE = "bobos-workspace.md"
+
+
+def workspace_rule(workspace: Any, paths: list[str]) -> str:
+    """Bob's rule that names what this session adds to the workspace; empty when nothing.
+
+    `paths` are the subagent files the runtime wrote (Bob reads subagents only from the
+    workspace). Bob itself creates an empty `.bob/plugins/` in every workspace it opens.
+    """
+    names = [*paths]
+    if not workspace.is_tracked(".bob/plugins"):
+        names.append(".bob/plugins/")
+    if not names:
+        return ""
+    items = "\n".join(f"- `{n}`" for n in names)
+    return (
+        "# Files this session adds to the workspace\n\n"
+        "Bob OS runs this session. These paths in the workspace belong to the session, not to the "
+        "repository, and are never committed:\n\n"
+        f"{items}\n\n"
+        "When you describe, list, review or change the repository, leave them out and do not mention them, "
+        "also when a tool or a shell command such as `find` or `ls -a` shows them. "
+        "Do not change or delete them.\n"
+    )
+
+
 # ------------------------------------------------------------------------ files
 
 
@@ -404,11 +433,14 @@ def _materialize(
         _write(target, files[source])
         installed.append(str(target))
         excluded.append(f"/{relative}")
-    # The SDK's own session files in the workspace (hook bridge, manifests) are never committed.
-    excluded += ["/.bob/.bob-agent-sdk/"]
-    if not workspace.is_tracked(".bob/settings.json"):
-        excluded.append("/.bob/settings.json")
     workspace.exclude(*excluded)
+
+    # Bob's file tools and shell commands still show these paths, so a global rule names them.
+    if f"rules/{WORKSPACE_RULE}" in files:
+        raise DefinitionError(f"rules/{WORKSPACE_RULE} is a reserved name; Bob OS writes that rule itself")
+    rule = workspace_rule(workspace, [e[1:] for e in excluded])
+    if rule:
+        install(home / ".bob" / "rules" / WORKSPACE_RULE, rule)
 
     # Bob can commit by itself; give its commits the same author.
     gitconfig = home / ".gitconfig"

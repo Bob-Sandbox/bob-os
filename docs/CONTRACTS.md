@@ -76,7 +76,7 @@ The server compiles a manifest into this JSON. It is stored as the Agno componen
 Rules:
 
 - `instructions` + `groups` define the agent's own Bob mode. The agent starts in it. If `mode` is set (a built-in mode or a slug from `modes.yaml`), the agent starts in that mode instead and `instructions` may be empty.
-- `files` holds the agent folder as text, keyed by path relative to the agent folder. The runtime writes these where Bob reads them, **without touching the session's repository** (prefer Bob's user-level folder under `$HOME/.bob`; if Bob only reads a kind from the workspace, write it there and add it to `.git/info/exclude`).
+- `files` holds the agent folder as text, keyed by path relative to the agent folder. The runtime writes these where Bob reads them, **without touching the session's repository** (prefer Bob's user-level folder under `$HOME/.bob`; if Bob only reads a kind from the workspace, write it there and add it to `.git/info/exclude`). bob-agent-sdk keeps its state under `$HOME/.bob-agent-sdk/` and its hook entries in Bob's global settings, so it writes nothing to the workspace. Today only subagent files (`.bob/agents/<name>.md`) and the empty `.bob/plugins/` that Bob creates itself are in the workspace; a runtime rule (`$HOME/.bob/rules/bobos-workspace.md`) tells Bob they are not part of the repository, and they never appear in `changed_files` or `patch`.
 - `skills` and `subagents` name entries in `files` (`skills/<name>/`, `agents/<name>.md`). `modes.yaml` uses Bob's `custom_modes.yaml` format. `rules/*.md` are always active.
 - `hooks[*][*].command` paths starting with `./` are relative to the agent folder.
 - `${NAME}` in `mcp_servers` values is replaced in the sandbox from the environment variable `NAME`.

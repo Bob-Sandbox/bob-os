@@ -104,6 +104,18 @@ output = run_result(final_run)   # {"stop_reason", "usage", "workspace", "warnin
 | Subagents | `<workspace>/.bob/agents/<name>.md`, added to `.git/info/exclude`. Bob reads subagents only from the workspace. |
 | The whole agent folder | `$HOME/.bobos/agent/`. Hook commands that start with `./` run from here. |
 | MCP servers | ACP session options, after `${NAME}` expansion. They are never written to disk, because their values can hold secrets. |
-| Hooks | bob-agent-sdk hook callbacks that run the commands (stdin JSON, exit 2 blocks, JSON stdout is the reply) |
+| Hooks | bob-agent-sdk hook callbacks that run the commands (stdin JSON, exit 2 blocks, JSON stdout is the reply). The SDK registers its hook command in `$HOME/.bob/settings/settings.json` (`hook_scope="global"`), not in the repository. |
+| Bob OS's own rule | `$HOME/.bob/rules/bobos-workspace.md`. It names the paths below, so that Bob leaves them out when it describes or reviews the repository. |
 
 Bob works in `/workspace/repository` when the session has a repository, and in `/workspace` when it has none.
+
+### What a session adds to the workspace
+
+bob-agent-sdk keeps its bookkeeping in `$HOME/.bob-agent-sdk/workspaces/` and its hook entries in Bob's global settings, so it writes nothing to the workspace. Two things remain there, because Bob needs or makes them:
+
+| Path | Why it is in the workspace | In git |
+|---|---|---|
+| `.bob/agents/<name>.md` | Bob 2.1.0 reads subagents only from `<workspace>/.bob/agents/`. Only when the agent has subagents. | Added to `.git/info/exclude` |
+| `.bob/plugins/` (empty) | Bob creates it in every workspace it opens. | Git does not track empty folders |
+
+Bob's file tools and shell commands still show these two paths; the rule above tells Bob they are not part of the repository. A `.bobignore` file would not help: Bob reads it only at the workspace root, `list_files` matches it against file names only, and Bob reads its own subagent files through the same filter.
