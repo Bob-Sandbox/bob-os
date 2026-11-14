@@ -93,6 +93,10 @@ COPY sandbox/pyproject.toml /src/sandbox/
 COPY sandbox/bobos_sandbox /src/sandbox/bobos_sandbox
 RUN pip install --no-cache-dir --no-deps /src/sandbox && rm -rf /src
 
+# No setuid or setgid files (su, passwd, mount, ...): nothing in the sandbox can gain root.
+RUN find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
+    && test -z "$(find / -xdev -type f -perm /6000)"
+
 USER 1000:1000
 ENV HOME=/home/bob BOBOS_WORKSPACE=/workspace PYTHONUNBUFFERED=1
 WORKDIR /workspace
