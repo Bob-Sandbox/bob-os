@@ -390,20 +390,9 @@ async function up(cmd: Command, opts: UpOptions, mode: "up" | "upgrade" = "up") 
     steps.write(envPath, formatEnv(values), { display: redactEnv(values, generated), mode: 0o600 });
     steps.write(join(dir, STACK_FILE), JSON.stringify({ engine: tool.engine }, null, 2) + "\n");
 
-    // 4. Take the old stack over: its containers and network go, because compose uses the same
-    //    names. Its volumes stay, and compose uses them.
-    if (takeover) {
-      for (const c of takeover.containers) {
-        if (!steps.dry) step(`Stopping the old container ${c}`);
-        steps.run([tool.bin, ...commands.stop(c)], `Stopping ${c}`, { okToFail: true });
-        steps.run([tool.bin, ...commands.remove(c)], `Removing ${c}`);
-      }
-      if (takeover.network) steps.run([tool.bin, ...commands.networkRemove(takeover.network)], "Removing the old network", { okToFail: true });
-      if (takeover.volumes.length > 0 && !steps.dry) step(`Keeping the old volumes ${takeover.volumes.join(", ")}`);
-    }
-
-    // 5. Images: `local upgrade` and `--pull` pull them all. Otherwise only an image that is
+    // 4. Images: `local upgrade` and `--pull` pull them all. Otherwise only an image that is
     //    not on this machine is pulled; a local build that is missing must be built again.
+    //    They come first, so a failed pull leaves a running stack as it is.
     const files = composeFiles(steps.dry ? bundle : dir);
     const compose = (sub: string[]) => [tool.bin, ...composeArgs(stack, files, sub)];
     if (!opts.build && (mode === "upgrade" || opts.pull)) {
@@ -421,6 +410,18 @@ async function up(cmd: Command, opts: UpOptions, mode: "up" | "upgrade" = "up") 
         if (!steps.dry) step(`Pulling ${ref}`);
         await steps.visible([tool.bin, "pull", ref], `Pulling ${ref}`);
       }
+    }
+
+    // 5. Take the old stack over, now that the images are here: its containers and network go,
+    //    because compose uses the same names. Its volumes stay, and compose uses them.
+    if (takeover) {
+      for (const c of takeover.containers) {
+        if (!steps.dry) step(`Stopping the old container ${c}`);
+        steps.run([tool.bin, ...commands.stop(c)], `Stopping ${c}`, { okToFail: true });
+        steps.run([tool.bin, ...commands.remove(c)], `Removing ${c}`);
+      }
+      if (takeover.network) steps.run([tool.bin, ...commands.networkRemove(takeover.network)], "Removing the old network", { okToFail: true });
+      if (takeover.volumes.length > 0 && !steps.dry) step(`Keeping the old volumes ${takeover.volumes.join(", ")}`);
     }
     if (!steps.dry) step("Starting the stack (Postgres, migrate, server)");
     await steps.visible(compose(["up", "-d"]), "Starting the stack", { cwd: dir });
