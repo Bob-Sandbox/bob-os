@@ -74,7 +74,7 @@ def test_materialize_places_every_part(tmp_path: Path, home: Path) -> None:
     # Nothing the runtime wrote shows up as a change in the repository.
     assert ws.commit("x") is None
     exclude = (ws.path / ".git/info/exclude").read_text()
-    assert "/.bob/agents/test-runner.md" in exclude and "/.bob/settings.json" in exclude
+    assert exclude.splitlines()[-1] == "/.bob/agents/test-runner.md"  # The SDK writes nothing there.
 
 
 def test_materialize_replaces_its_own_files_and_keeps_others(tmp_path: Path, home: Path) -> None:
