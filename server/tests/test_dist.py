@@ -385,3 +385,39 @@ async def test_environment_rebuild(database_url, monkeypatch):
         await client.app.state.bobos.environments.wait_builds()
         assert calls[-1][:2] == ("build", "--no-cache")
         assert (await client.get("/v1/environments/pkg")).json()["status"] == "ready"
+
+
+# -- redaction does not touch the ids the runner needs ------------------------------------
+
+
+@pytest.mark.parametrize("decision", ["allow", "deny"])
+async def test_an_approval_whose_tool_call_id_contains_a_secret_is_delivered(database_url, decision):
+    """The runner's tool call id contains a vault value. Events and the API show it redacted; the
+    decision still reaches the runner with the raw id."""
+    runner = FakeRunner(approval_call_id="call_contains-secret-value-1")
+    async with running_app(make_settings(database_url), runner=runner) as client:
+        await setup_agent(client)
+        assert (await client.put("/v1/secrets/EXTRA_SECRET", json={"value": "secret-value"})).status_code == 200
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "APPROVAL"})).json()
+        s = await wait_idle(client, s["id"], reason="awaiting_approval")
+        pending = s["pending_approvals"][0]
+        assert pending["id"].startswith("apr_")
+        assert pending["tool_call_id"] == "call_contains-[secret:EXTRA_SECRET]-1"
+        r = await client.post(f"/v1/sessions/{s['id']}/approvals/{pending['id']}", json={"decision": decision})
+        assert r.status_code == 200
+        s = await wait_idle(client, s["id"])
+        assert (s["reason"], s["pending_approvals"]) == ("end_turn", [])
+        events = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
+        assert "session.error" not in [e["type"] for e in events]
+        requested = [e for e in events if e["type"] == "approval.requested"][0]
+        assert requested["data"]["approval_id"] == pending["id"]
+        assert "secret-value" not in json.dumps(events)
+        text = " ".join(e["data"].get("text", "") for e in events)
+        assert ("denied" in text) == (decision == "deny")
+
+
+async def test_short_secret_values_are_refused(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        r = await client.put("/v1/secrets/BOB_API_KEY", json={"value": "fake"})
+        assert r.status_code == 422 and "at least 8 characters" in r.json()["error"]["message"]
+        assert (await client.put("/v1/secrets/BOB_API_KEY", json={"value": "8-chars!"})).status_code == 200

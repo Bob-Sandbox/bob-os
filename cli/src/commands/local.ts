@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { parse as parseYaml } from "yaml";
 import chalk from "chalk";
 import { Option, type Command } from "commander";
 import { ApiClient } from "../lib/api.js";
@@ -33,7 +34,7 @@ import {
   engineSocket,
   environmentImages,
   run,
-  runVisible,
+  runTee,
   sandboxImage,
   serverImage,
   stackNames,
@@ -91,8 +92,12 @@ class Steps {
   async visible(argv: string[], what: string, opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): Promise<void> {
     this.commands.push({ argv, ...(opts.cwd ? { cwd: opts.cwd } : {}) });
     if (this.dry) return;
-    const code = await runVisible(argv[0]!, argv.slice(1), { cwd: opts.cwd, env: opts.env });
-    if (code !== 0) throw new Error(`${what} failed (exit ${code}).`);
+    const { code, output } = await runTee(argv[0]!, argv.slice(1), { cwd: opts.cwd, env: opts.env });
+    if (code !== 0) {
+      const hint = registryHint(output, argv[0]!);
+      const tail = output.trim().split("\n").slice(-15).join("\n");
+      throw new Error(`${what} failed (exit ${code}).${hint ? `\n${hint}` : ""}${tail ? `\n\n${tail}` : ""}`);
+    }
   }
 
   write(path: string, content: string, opts: { display?: string; mode?: number } = {}): void {
@@ -109,6 +114,44 @@ class Steps {
     mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
     copyFileSync(from, to);
   }
+}
+
+/** The next step when a registry refuses a pull: the images are private. */
+export function registryHint(output: string, engine: string): string | undefined {
+  if (!/\b(401|403)\b|denied|unauthorized|Requesting bearer token/i.test(output)) return undefined;
+  return (
+    `The registry refused the images: they are private. Log in with \`${engine === "sh" ? "podman" : engine} login ghcr.io\` ` +
+    "and a token that has read:packages, or build them from source with `bobos local up --build`."
+  );
+}
+
+/** `${NAME}`, `${NAME:-default}` and `${NAME:?message}` of compose, from the `.env` values. */
+export function expandVars(text: string, vars: Record<string, string>): string {
+  let out = text;
+  for (let i = 0; i < 4 && out.includes("${"); i++) {
+    out = out.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?])([^}]*))?\}/g, (_m, name: string, op?: string, arg?: string) => {
+      const v = vars[name];
+      const unset = v === undefined || (op?.startsWith(":") && v === "");
+      if (unset && op?.endsWith("-")) return arg ?? "";
+      return v ?? "";
+    });
+  }
+  return out;
+}
+
+/** The images of the services of the compose files, with the `.env` values put in. */
+export function composeImages(dir: string, files: string[], vars: Record<string, string>): string[] {
+  const out = new Set<string>();
+  for (const f of files) {
+    const doc = parseYaml(readFileSync(join(dir, f), "utf8")) as { services?: Record<string, { image?: unknown }> } | null;
+    for (const svc of Object.values(doc?.services ?? {})) {
+      if (typeof svc?.image === "string") {
+        const ref = expandVars(svc.image, vars);
+        if (ref) out.add(ref);
+      }
+    }
+  }
+  return [...out];
 }
 
 /** The `.env` with the secret values replaced, for a plan. */
@@ -240,6 +283,7 @@ interface UpOptions {
   version?: string;
   tag?: string;
   build?: boolean;
+  pull?: boolean;
   timeout: string;
   dryRun?: boolean;
 }
@@ -320,74 +364,101 @@ async function up(cmd: Command, opts: UpOptions, mode: "up" | "upgrade" = "up") 
       set("BOBOS_SERVER_IMAGE", ref(built[1]!.image));
     }
   } else {
-    if (backend === "agno" && (!values.BOBOS_SANDBOX_IMAGE || isLocalImage(values.BOBOS_SANDBOX_IMAGE))) {
+    // A stack keeps the images it has, also a local build. `local upgrade`, `--pull` or an
+    // explicit `--version` move a local build back to the published images; a mirror stays.
+    const toRegistry = mode === "upgrade" || Boolean(opts.pull || opts.version || opts.tag);
+    for (const [k, v] of Object.entries(PUBLISHED_IMAGES)) {
+      if (!values[k] || (toRegistry && isLocalImage(values[k]))) set(k, v);
+    }
+    if (backend === "agno" && values.BOBOS_SANDBOX_IMAGE === PUBLISHED_IMAGES.BOBOS_SANDBOX_IMAGE) {
       throw new Error("The agno backend has no published sandbox image. Use `--backend agno --build` from a source checkout.");
     }
-    // A mirror that the operator set stays; a local build or nothing becomes the published image.
-    for (const [k, v] of Object.entries(PUBLISHED_IMAGES)) {
-      if (!values[k] || isLocalImage(values[k])) set(k, v);
-    }
   }
 
-  // 3. The stack folder: the bundle of this CLI and the .env.
-  for (const f of bundleFiles(bundle)) steps.copy(join(bundle, f), join(dir, f));
-  steps.write(envPath, formatEnv(values), { display: redactEnv(values, generated), mode: 0o600 });
-  steps.write(join(dir, STACK_FILE), JSON.stringify({ engine: tool.engine }, null, 2) + "\n");
-
-  // 4. Take the old stack over: its containers and network go, because compose uses the same
-  //    names. Its volumes stay, and compose uses them.
-  if (takeover) {
-    for (const c of takeover.containers) {
-      if (!steps.dry) step(`Stopping the old container ${c}`);
-      steps.run([tool.bin, ...commands.stop(c)], `Stopping ${c}`, { okToFail: true });
-      steps.run([tool.bin, ...commands.remove(c)], `Removing ${c}`);
-    }
-    if (takeover.network) steps.run([tool.bin, ...commands.networkRemove(takeover.network)], "Removing the old network", { okToFail: true });
-    if (takeover.volumes.length > 0 && !steps.dry) step(`Keeping the old volumes ${takeover.volumes.join(", ")}`);
-  }
-
-  // 5. Compose: pull, then up. The migrate service runs before the server starts.
-  const files = composeFiles(steps.dry ? bundle : dir);
-  const compose = (sub: string[]) => [tool.bin, ...composeArgs(stack, files, sub)];
-  if (!opts.build) {
-    if (!steps.dry) step(`Pulling the images of version ${version}`);
-    await steps.visible(compose(["pull"]), "Pulling the images", { cwd: dir });
-  }
-  if (!steps.dry) step("Starting the stack (Postgres, migrate, server)");
-  await steps.visible(compose(["up", "-d"]), "Starting the stack", { cwd: dir });
-
+  // A failed attempt must not break a working stack: the .env goes back to what it was.
+  const previousEnv = existsSync(envPath) ? readFileSync(envPath, "utf8") : undefined;
   const url = `http://127.0.0.1:${port}`;
   const serverName = localServerName(stack);
   const config = loadConfig();
   const makeCurrent = !config.current || config.current === serverName;
+  let health: Health | undefined;
+  try {
+    // 3. The stack folder: the bundle of this CLI and the .env.
+    for (const f of bundleFiles(bundle)) steps.copy(join(bundle, f), join(dir, f));
+    steps.write(envPath, formatEnv(values), { display: redactEnv(values, generated), mode: 0o600 });
+    steps.write(join(dir, STACK_FILE), JSON.stringify({ engine: tool.engine }, null, 2) + "\n");
 
-  if (steps.dry) {
-    const plan = {
-      dry_run: true,
-      stack,
-      dir,
-      engine: tool.engine,
-      compose: tool.provider,
-      version,
-      takeover: takeover ?? null,
-      files: steps.files,
-      commands: steps.commands,
-      server: { name: serverName, url, current: makeCurrent },
-    };
-    if (wantsJson(cmd)) printJson(plan);
-    else printPlan(plan);
-    return;
-  }
+    // 4. Take the old stack over: its containers and network go, because compose uses the same
+    //    names. Its volumes stay, and compose uses them.
+    if (takeover) {
+      for (const c of takeover.containers) {
+        if (!steps.dry) step(`Stopping the old container ${c}`);
+        steps.run([tool.bin, ...commands.stop(c)], `Stopping ${c}`, { okToFail: true });
+        steps.run([tool.bin, ...commands.remove(c)], `Removing ${c}`);
+      }
+      if (takeover.network) steps.run([tool.bin, ...commands.networkRemove(takeover.network)], "Removing the old network", { okToFail: true });
+      if (takeover.volumes.length > 0 && !steps.dry) step(`Keeping the old volumes ${takeover.volumes.join(", ")}`);
+    }
 
-  // 6. Health, then the server entry.
-  step(`Waiting for ${url}/v1/health`);
-  const health = await waitForHealth(url, Number(opts.timeout) * 1000);
-  if (!health) {
-    const logs = run(tool.bin, composeArgs(stack, files, ["logs", "--tail", "30", "server"]), { cwd: dir });
-    throw new Error(
-      `The server did not report healthy in ${opts.timeout} seconds. Last log lines of the server:\n${(logs.stdout + logs.stderr).trim()}`,
-    );
+    // 5. Images: `local upgrade` and `--pull` pull them all. Otherwise only an image that is
+    //    not on this machine is pulled; a local build that is missing must be built again.
+    const files = composeFiles(steps.dry ? bundle : dir);
+    const compose = (sub: string[]) => [tool.bin, ...composeArgs(stack, files, sub)];
+    if (!opts.build && (mode === "upgrade" || opts.pull)) {
+      if (!steps.dry) step(`Pulling the images of version ${version}`);
+      await steps.visible(compose(["pull"]), "Pulling the images", { cwd: dir });
+    } else {
+      const builtNow = opts.build ? [values.BOBOS_SERVER_IMAGE, values.BOBOS_SANDBOX_IMAGE] : [];
+      for (const ref of composeImages(bundle, composeFiles(bundle), values)) {
+        if (builtNow.includes(ref) || run(tool.bin, ["image", "inspect", ref]).code === 0) continue;
+        if (isLocalImage(ref)) {
+          throw new Error(
+            `The image ${ref} of this stack is not on this machine. Build it again with \`bobos local up --build\`, or use the published images with \`--pull\`.`,
+          );
+        }
+        if (!steps.dry) step(`Pulling ${ref}`);
+        await steps.visible([tool.bin, "pull", ref], `Pulling ${ref}`);
+      }
+    }
+    if (!steps.dry) step("Starting the stack (Postgres, migrate, server)");
+    await steps.visible(compose(["up", "-d"]), "Starting the stack", { cwd: dir });
+
+    if (steps.dry) {
+      const plan = {
+        dry_run: true,
+        stack,
+        dir,
+        engine: tool.engine,
+        compose: tool.provider,
+        version,
+        takeover: takeover ?? null,
+        files: steps.files,
+        commands: steps.commands,
+        server: { name: serverName, url, current: makeCurrent },
+      };
+      if (wantsJson(cmd)) printJson(plan);
+      else printPlan(plan);
+      return;
+    }
+
+    // 6. Health, then the server entry.
+    step(`Waiting for ${url}/v1/health`);
+    health = await waitForHealth(url, Number(opts.timeout) * 1000);
+    if (!health) {
+      const logs = run(tool.bin, composeArgs(stack, files, ["logs", "--tail", "30", "server"]), { cwd: dir });
+      throw new Error(
+        `The server did not report healthy in ${opts.timeout} seconds. Last log lines of the server:\n${(logs.stdout + logs.stderr).trim()}`,
+      );
+    }
+  } catch (err) {
+    if (!steps.dry && previousEnv !== undefined) {
+      writeFileSync(envPath, previousEnv, { mode: 0o600 });
+      chmodSync(envPath, 0o600);
+      info(chalk.dim("· The stack's .env is as it was before this attempt."));
+    }
+    throw err;
   }
+  if (!health) return;
   upsertServer(config, { name: serverName, url, token: values.BOBOS_API_TOKEN });
   if (makeCurrent) config.current = serverName;
   saveConfig(config);
@@ -566,6 +637,7 @@ function addUpOptions(c: Command): Command {
     .option("--port <port>", `port on 127.0.0.1 for the API (default: the stack's port, else ${DEFAULT_PORT})`)
     .option("--version <version>", "image version (default: the stack's version, else the CLI version)")
     .option("--build", "developer flag: build the images from the source checkout (BOBOS_SOURCE) instead of pulling them")
+    .option("--pull", "pull the images again, also those on this machine; a local build goes back to the published images")
     .option("--fake-bob", "developer flag: run sessions with the runtime's fake Bob (no credits)")
     .option("--backend <backend>", "developer flag: sandbox backend, native or agno (default: native)")
     .addOption(new Option("--tag <version>", "old name of --version").hideHelp())

@@ -69,7 +69,6 @@ describe("bobos local up --dry-run", () => {
       join(dir, "compose.sandboxes.yaml"), join(dir, "compose.yaml"), join(dir, ".env"), join(dir, "stack.json"),
     ]);
     expect(plan.commands).toEqual([
-      { argv: ["podman", ...compose("pull").split(" ")], cwd: dir },
       { argv: ["podman", ...compose("up", "-d").split(" ")], cwd: dir },
     ]);
     const envText = plan.files.find((f: any) => f.path.endsWith(".env")).content;
@@ -126,7 +125,7 @@ describe("bobos local up --dry-run", () => {
     const { cli } = setup({ BOBOS_ENGINE: "docker" });
     const plan = JSON.parse((await cli(["local", "up", "--stack", STACK, "--dry-run"])).stdout);
     expect(plan).toMatchObject({ engine: "docker", compose: "docker compose" });
-    expect(plan.commands[1].argv[0]).toBe("docker");
+    expect(plan.commands[0].argv[0]).toBe("docker");
     expect(plan.files.find((f: any) => f.path.endsWith(".env")).content).toContain("BOBOS_ENGINE_SOCKET=/var/run/docker.sock");
   });
 
@@ -150,9 +149,11 @@ describe("bobos local up", () => {
 
     const c = calls();
     expect(c).toContain("compose version");
-    expect(c).toContain(compose("pull"));
     expect(c).toContain(compose("up", "-d"));
-    expect(c.indexOf(compose("pull"))).toBeLessThan(c.indexOf(compose("up", "-d")));
+    // Every image is on the (fake) engine: it checks each one and pulls none.
+    expect(c).toContain("image inspect ghcr.io/bob-sandbox/bobos-server:0.2.0");
+    expect(c).toContain("image inspect docker.io/library/postgres:17");
+    expect(c.some((x) => / pull\b|^pull /.test(x))).toBe(false);
     expect(c.some((x) => /^(run|rm|stop|volume (create|rm)|network (create|rm))\b/.test(x))).toBe(false);
 
     const envPath = join(dir, ".env");
@@ -191,6 +192,97 @@ describe("bobos local up", () => {
   });
 });
 
+describe("images, pulls and failed attempts", () => {
+  const SERVER = "ghcr.io/bob-sandbox/bobos-server:0.2.0";
+
+  /** A stack as `local up --build` leaves it: its .env names the local images. */
+  async function builtStack() {
+    const s = setup();
+    expect((await s.cli(["local", "up", "--stack", STACK, "--port", s.port, "--version", "0.2.0"])).code).toBe(0);
+    const envPath = join(s.dir, ".env");
+    const e = parseEnv(readFileSync(envPath, "utf8"));
+    e.BOBOS_SERVER_IMAGE = "localhost/bobos-server:0.2.0";
+    e.BOBOS_SANDBOX_IMAGE = "localhost/bobos-sandbox:0.2.0";
+    writeFileSync(envPath, Object.entries(e).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
+    return { ...s, envPath };
+  }
+
+  it("a stack built from source keeps its local images on a later up, and pulls nothing", async () => {
+    const { cli, envPath, calls } = await builtStack();
+    const before = calls().length;
+    const r = await cli(["local", "up", "--stack", STACK]);
+    expect(r.code).toBe(0);
+    const e = parseEnv(readFileSync(envPath, "utf8"));
+    expect(e).toMatchObject({ BOBOS_SERVER_IMAGE: "localhost/bobos-server:0.2.0", BOBOS_SANDBOX_IMAGE: "localhost/bobos-sandbox:0.2.0" });
+    const c = calls().slice(before);
+    expect(c).toContain("image inspect localhost/bobos-server:0.2.0");
+    expect(c.some((x) => / pull\b|^pull /.test(x))).toBe(false);
+  });
+
+  it("--pull, --version and upgrade move a local build back to the published images", async () => {
+    const { cli } = await builtStack();
+    for (const args of [["--pull"], ["--version", "0.2.0"]]) {
+      const plan = JSON.parse((await cli(["local", "up", "--stack", STACK, ...args, "--dry-run"])).stdout);
+      const e = parseEnv(plan.files.find((f: any) => f.path.endsWith(".env")).content);
+      expect(e.BOBOS_SERVER_IMAGE).toBe("ghcr.io/bob-sandbox/bobos-server:${BOBOS_VERSION}");
+      expect(plan.commands.some((x: any) => x.argv.at(-1) === "pull")).toBe(args[0] === "--pull");
+    }
+    const up = JSON.parse((await cli(["local", "upgrade", "--stack", STACK, "--dry-run"])).stdout);
+    expect(parseEnv(up.files.find((f: any) => f.path.endsWith(".env")).content).BOBOS_SANDBOX_IMAGE).toBe("ghcr.io/bob-sandbox/bobos-sandbox:${BOBOS_VERSION}");
+    expect(up.commands.map((x: any) => x.argv.at(-1))).toEqual(["pull", "-d"]);
+  });
+
+  it("pulls only the images that are not on this machine", async () => {
+    const { cli, dir } = setup({ FAKE_MISSING_IMAGES: "docker.io/library/postgres:17" });
+    const plan = JSON.parse((await cli(["local", "up", "--stack", STACK, "--version", "0.2.0", "--dry-run"])).stdout);
+    expect(plan.commands).toEqual([
+      { argv: ["podman", "pull", "docker.io/library/postgres:17"] },
+      { argv: ["podman", ...compose("up", "-d").split(" ")], cwd: dir },
+    ]);
+  });
+
+  it("says to build again when a local image of the stack is gone", async () => {
+    const { cli } = await builtStack();
+    const r = await cli(["local", "up", "--stack", STACK], { FAKE_MISSING_IMAGES: "localhost/bobos-server:0.2.0" });
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/localhost\/bobos-server:0.2.0 of this stack is not on this machine.*--build.*--pull/);
+  });
+
+  it("explains a pull that the registry refuses, above the original error", async () => {
+    const { cli } = setup({ FAKE_MISSING_IMAGES: SERVER, FAKE_PULL_DENIED: "1" });
+    const r = await cli(["local", "up", "--stack", STACK, "--version", "0.2.0"]);
+    expect(r.code).toBe(1);
+    // The engine's own output streams first; the CLI's error comes after it.
+    const err = r.stderr.slice(r.stderr.indexOf("Error: Pulling"));
+    expect(err).toMatch(/Pulling ghcr.io\/bob-sandbox\/bobos-server:0.2.0 failed \(exit 125\)/);
+    expect(err).toMatch(/they are private. Log in with `podman login ghcr.io` and a token that has read:packages, or build them from source with `bobos local up --build`/);
+    expect(err.indexOf("read:packages")).toBeLessThan(err.indexOf("403 (Forbidden)"));
+  });
+
+  it("explains a refused pull of `local upgrade` too", async () => {
+    const { cli, port } = setup();
+    await cli(["local", "up", "--stack", STACK, "--port", port]);
+    const r = await cli(["local", "upgrade", "--stack", STACK], { FAKE_PULL_DENIED: "1" });
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/podman login ghcr.io/);
+  });
+
+  it("a failed up leaves the .env as it was", async () => {
+    const { cli, dir, port } = setup();
+    expect((await cli(["local", "up", "--stack", STACK, "--port", port])).code).toBe(0);
+    const envPath = join(dir, ".env");
+    const before = readFileSync(envPath, "utf8");
+    const attempts: Record<string, string>[] = [{ FAKE_UP_FAIL: "1" }, { FAKE_PULL_DENIED: "1" }];
+    for (const more of attempts) {
+      const r = await cli(["local", "up", "--stack", STACK, "--port", "7781", "--fake-bob", "--pull"], more);
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain("The stack's .env is as it was before this attempt.");
+      expect(readFileSync(envPath, "utf8")).toBe(before);
+      expect(statSync(envPath).mode & 0o777).toBe(0o600);
+    }
+  });
+});
+
 describe("takeover of a stack from the old `bobos up`", () => {
   it("plans to remove the old containers and to start compose on the old volumes, with the old secrets", async () => {
     const { cli, home, dir } = setup({ FAKE_LEGACY: "1" });
@@ -210,7 +302,6 @@ describe("takeover of a stack from the old `bobos up`", () => {
       { argv: ["podman", "stop", "-t", "30", `${STACK}-postgres`] },
       { argv: ["podman", "rm", "-f", `${STACK}-postgres`] },
       { argv: ["podman", "network", "rm", "-f", STACK] },
-      { argv: ["podman", ...compose("pull").split(" ")], cwd: dir },
       { argv: ["podman", ...compose("up", "-d").split(" ")], cwd: dir },
     ]);
     expect(plan.files.some((f: any) => f.path.endsWith("override.yaml"))).toBe(false);
