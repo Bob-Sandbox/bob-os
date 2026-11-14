@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from bobos_server import __version__, db
+from bobos_server import __version__, db, stack
 from bobos_server.console import is_console_path
 from bobos_server.errors import ApiError, error_body
 from bobos_server.vault import check_name
@@ -92,6 +92,29 @@ async def health(request: Request) -> dict:
             "database": database, "runner": s.runner.name, "backend": s.settings.sandbox_backend, "project": s.settings.project}
 
 
+# -- platform -------------------------------------------------------------------
+
+
+@router.get("/status")
+async def status(request: Request) -> dict:
+    return await stack.status(_state(request))
+
+
+@router.get("/usage")
+async def usage(request: Request, days: int = Query(30, ge=1, le=366), agent: str | None = None) -> dict:
+    return await stack.usage(_state(request), days, agent or None)
+
+
+@router.get("/sandboxes")
+async def sandboxes(request: Request) -> dict:
+    return await stack.sandboxes(_state(request))
+
+
+@router.post("/sandboxes/{session_id}/stop")
+async def stop_sandbox(request: Request, session_id: str) -> dict:
+    return await stack.stop(_state(request), session_id)
+
+
 # -- agents ---------------------------------------------------------------------
 
 
@@ -136,6 +159,11 @@ async def list_environments(request: Request) -> dict:
 @router.get("/environments/{name}")
 async def get_environment(request: Request, name: str) -> dict:
     return await db.off_loop(_state(request).environments.get, name)
+
+
+@router.post("/environments/{name}/rebuild")
+async def rebuild_environment(request: Request, name: str) -> dict:
+    return await _state(request).environments.rebuild(name)
 
 
 @router.post("/environments/{name}/archive")
