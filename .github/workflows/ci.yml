@@ -182,6 +182,14 @@ jobs:
         run: test -f VERSION || sed -n 's/^version = "\(.*\)"/\1/p' server/pyproject.toml | head -1 > VERSION
       - name: Build the sandbox images
         run: sh .github/scripts/build-local-images.sh ci
+      # TEMPORARY DIAGNOSTIC (dist/ci only): add the missing passwd entry for uid 1000, to find the
+      # next Docker difference while dist-server fixes the image. Remove before the final commit.
+      - name: Diagnostic passwd entry (temporary)
+        run: |
+          for i in localhost/bobos-sandbox:ci localhost/bobos-sandbox-native:ci; do
+            printf 'FROM %s\nUSER root\nRUN getent passwd 1000 || (groupadd -g 1000 bob; useradd -u 1000 -g 1000 -d /home/bob -M bob)\nUSER 1000:1000\n' "$i" \
+              | docker build -t "$i" -
+          done
       - name: Sandbox integration tests
         working-directory: sandbox
         run: uv sync && uv run --no-sync pytest -m "integration and not paid" -rs

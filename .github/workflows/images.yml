@@ -79,7 +79,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           # TEMPORARY (dist/ci iteration): the fallbacks after || ; remove at merge time.
-          INPUT_PUSH: ${{ inputs.push || (github.ref == 'refs/heads/dist/ci' && 'false' || '') }}
+          INPUT_PUSH: ${{ inputs.push || (github.ref == 'refs/heads/dist/ci' && 'true' || '') }}
           INPUT_PLATFORMS: ${{ inputs.platforms || (github.ref == 'refs/heads/dist/ci' && 'amd64' || '') }}
           SHA: ${{ github.sha }}
         run: |
