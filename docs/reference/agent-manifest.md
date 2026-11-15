@@ -122,6 +122,8 @@ The hook gets the event as JSON on stdin, with `tool_name` and `tool_input`. Wha
 | `max_turns` | Model requests | The turn stops with stop reason `max_turns`, and the session becomes `idle` with reason `limit`. |
 | `max_cost` | Bobcoins | The turn stops with stop reason `max_cost`, and the session becomes `idle` with reason `limit`. |
 
+Bob Shell has its own limit for one shell command: Bob gives each command a `timeout_seconds`, 30 by default and at most 270 (Bob Shell 2.1.0). A command that takes longer must run in the background. If the agent runs slow builds or test suites, say how long they take in the instructions. See [A long command stops with `[TIMED OUT after <n>s]`](../troubleshooting.md#a-long-command-stops-with-timed-out-after-ns).
+
 Each limit is for the whole session: every turn adds to the session's totals, and a turn gets only what the earlier turns left. When the session has used up a limit, a new message does not start Bob: the turn ends at once with the stop reason of that limit, the session becomes `idle` with reason `limit`, and Bob's answer says that the session reached its limit. Start a new session to go on. `bobos sessions get <id>` shows the totals under `usage` (`num_turns`, `total_cost`).
 
 ## Validation errors

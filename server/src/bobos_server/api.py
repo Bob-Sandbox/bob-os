@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from bobos_server import __version__, db, stack
 from bobos_server.console import is_console_path
@@ -37,7 +38,7 @@ def token_ok(header: str, expected: str) -> bool:
 def allowed(path: str, method: str) -> bool:
     if path.startswith("/v1/"):
         return True
-    return method in ("GET", "HEAD") and AGENTOS_READ_ONLY.match(path) is not None
+    return method in ("GET", "HEAD") and AGENTOS_READ_ONLY.fullmatch(path) is not None
 
 
 class BearerAuth:
@@ -66,6 +67,64 @@ class BearerAuth:
                     await response(scope, receive, send)
                     return
         await self.app(scope, receive, send)
+
+
+# The largest request body. The largest legitimate one is an agent apply: the compiled agent is
+# at most 700 KB, and JSON escaping at most doubles its text. Secrets are at most 64 KB.
+MAX_BODY_BYTES = 4 * 1024 * 1024
+
+
+class BodyLimit:
+    """Refuse a request body over `limit` bytes with 413, before the app reads it: at once from
+    Content-Length, else as soon as the received chunks pass the limit."""
+
+    def __init__(self, app: Any, limit: int) -> None:
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
+        length = headers.get("content-length", "")
+        if length and (not length.isdigit() or int(length) > self.limit):
+            await self._refuse(scope, receive, send)
+            return
+        received = 0
+        started = False
+
+        async def counted() -> Any:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.limit:
+                    raise _TooLarge()
+            return message
+
+        async def tracked(message: Any) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, counted, tracked)
+        except _TooLarge:
+            if not started:
+                await self._refuse(scope, receive, send)
+
+    async def _refuse(self, scope: Any, receive: Any, send: Any) -> None:
+        response = JSONResponse(error_body("body_too_large", f"The request body is larger than {self.limit} bytes"),
+                                status_code=413)
+        await response(scope, receive, send)
+
+
+class _TooLarge(StarletteHTTPException):
+    """An HTTPException, so that FastAPI's body parsing passes it on as a 413 and not as a 400."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=413, detail="The request body is too large")
 
 
 public = APIRouter(prefix="/v1")

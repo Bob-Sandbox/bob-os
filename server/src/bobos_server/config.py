@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Mapping
 
@@ -20,6 +22,11 @@ def _bool(value: str | None, default: bool = False) -> bool:
     if value is None:
         return default
     return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _list(value: str | None) -> list[str]:
+    """A comma list setting, without empty items."""
+    return [item.strip() for item in (value or "").split(",") if item.strip()]
 
 
 def secret(env: Mapping[str, str], name: str, problems: list[str] | None = None) -> str | None:
@@ -97,6 +104,16 @@ class Settings:
     port: int = 7700
     # Allow a sandbox image whose version label differs from the server version.
     allow_version_mismatch: bool = False
+    # IPv4 addresses or CIDRs no sandbox may reach, in every network mode (BOBOS_EGRESS_BLOCK).
+    egress_block: tuple[str, ...] = ()
+    # Size of the /tmp tmpfs of a turn container (BOBOS_SANDBOX_TMP_SIZE).
+    sandbox_tmp_size: str = "1g"
+    # Registry hosts an environment's `image:` may come from; empty: any (BOBOS_ENV_REGISTRIES).
+    env_registries: tuple[str, ...] = ()
+    # Allow URL and VCS package forms in an environment's packages (BOBOS_ENV_ALLOW_URL_PACKAGES).
+    env_allow_url_packages: bool = False
+    # Live sandboxes (running turns) at most; a turn beyond it is refused with HTTP 429.
+    max_sandboxes: int = 8
 
     @property
     def sandbox_prefix(self) -> str:
@@ -140,6 +157,20 @@ class Settings:
         if not port:
             problems.append(f"BOBOS_PORT must be a port number, not {port_text!r}")
         project = env.get("BOBOS_PROJECT") or env.get("COMPOSE_PROJECT_NAME") or "bobos"
+        block = _list(env.get("BOBOS_EGRESS_BLOCK"))
+        for entry in block:
+            try:
+                if ipaddress.ip_network(entry, strict=False).version != 4:
+                    raise ValueError
+            except ValueError:
+                problems.append(f"BOBOS_EGRESS_BLOCK: {entry!r} is not an IPv4 address or CIDR")
+        tmp_size = env.get("BOBOS_SANDBOX_TMP_SIZE") or "1g"
+        if not re.fullmatch(r"[0-9]+[kmg]?", tmp_size):
+            problems.append(f"BOBOS_SANDBOX_TMP_SIZE must be a size such as 512m or 1g, not {tmp_size!r}")
+        sandboxes_text = env.get("BOBOS_MAX_SANDBOXES") or "8"
+        max_sandboxes = int(sandboxes_text) if sandboxes_text.isdigit() and int(sandboxes_text) > 0 else 0
+        if not max_sandboxes:
+            problems.append(f"BOBOS_MAX_SANDBOXES must be a positive number, not {sandboxes_text!r}")
         if problems:
             raise ConfigError("Bob OS cannot start. Fix these settings:\n" + "\n".join(f"  - {p}" for p in problems))
         return cls(
@@ -157,4 +188,9 @@ class Settings:
             bind=env.get("BOBOS_BIND") or env.get("BOBOS_HOST") or "127.0.0.1",
             port=port,
             allow_version_mismatch=_bool(env.get("BOBOS_ALLOW_VERSION_MISMATCH")),
+            egress_block=tuple(block),
+            sandbox_tmp_size=tmp_size,
+            env_registries=tuple(_list(env.get("BOBOS_ENV_REGISTRIES"))),
+            env_allow_url_packages=_bool(env.get("BOBOS_ENV_ALLOW_URL_PACKAGES")),
+            max_sandboxes=max_sandboxes,
         )

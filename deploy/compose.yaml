@@ -30,6 +30,14 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    # The entrypoint sets the data folder's owner and drops to the postgres user: it needs
+    # these capabilities and no other.
+    security_opt:
+      - no-new-privileges
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, FOWNER, DAC_OVERRIDE]
+    mem_limit: ${BOBOS_POSTGRES_MEMORY:-512m}
+    pids_limit: ${BOBOS_POSTGRES_PIDS:-256}
     networks: [stack]
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "bobos", "-d", "bobos"]
@@ -50,6 +58,9 @@ services:
       <<: *database
       BOBOS_VAULT_KEY: ${BOBOS_VAULT_KEY:-}
       BOBOS_VAULT_KEY_FILE: ${BOBOS_VAULT_KEY_FILE:-}
+    security_opt:
+      - no-new-privileges
+    cap_drop: [ALL]
     networks: [stack]
 
   server:
@@ -72,14 +83,29 @@ services:
       # BOBOS_PORT of .env choose the address on the host (ports below).
       BOBOS_BIND: 0.0.0.0
       BOBOS_PORT: "7700"
+      # Addresses no sandbox may reach in any network mode, for example the host's public
+      # and VPN addresses (`bobos local up` fills it) and internal networks.
+      BOBOS_EGRESS_BLOCK: ${BOBOS_EGRESS_BLOCK:-}
+      BOBOS_SANDBOX_TMP_SIZE: ${BOBOS_SANDBOX_TMP_SIZE:-1g}
+      BOBOS_MAX_SANDBOXES: ${BOBOS_MAX_SANDBOXES:-8}
+      BOBOS_ENV_REGISTRIES: ${BOBOS_ENV_REGISTRIES:-}
+      BOBOS_ENV_ALLOW_URL_PACKAGES: ${BOBOS_ENV_ALLOW_URL_PACKAGES:-0}
     ports:
       - "${BOBOS_BIND:-127.0.0.1}:${BOBOS_PORT:-7700}:7700"
     volumes:
       - ${BOBOS_ENGINE_SOCKET:?set BOBOS_ENGINE_SOCKET in .env}:/var/run/docker.sock
       - checkpoints:/var/lib/bobos/checkpoints
     # The socket is a host file: SELinux would refuse it to a container with a normal label.
+    # Root in the container opens the socket as its owner, so it needs no capability.
     security_opt:
       - label=disable
+      - no-new-privileges
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: ${BOBOS_SERVER_MEMORY:-1g}
+    pids_limit: ${BOBOS_SERVER_PIDS:-512}
     networks: [stack]
     # Only migrate, which succeeds only once Postgres answers. A dependency on postgres here as
     # well is refused by Podman 5.2 ("depends on container ... not found in input list").

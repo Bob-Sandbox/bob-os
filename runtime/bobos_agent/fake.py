@@ -17,6 +17,10 @@ Words in the input change the turn:
   the same callback real Bob uses. Allowed: writes `approved-<n>.txt`. Denied: says so.
 - `SLOW`: sleeps about 30 seconds in 1-second steps, sending a chunk each step.
 - `FAIL`: raises after the init message, so the run fails.
+- `CRASH`: as when Bob is killed during a turn: raises `ProcessError` after the init
+  message and leaves the conversation `running` for `$BOBOS_FAKE_LEASE` seconds (default
+  30). A resume in that time fails as real Bob's does: `ACPError` -32603, "Task <id> is
+  currently running".
 - `MANY`: the turn needs 3 model requests instead of 1. Each request costs
   `$BOBOS_FAKE_COST` Bobcoins (default 0). `max_turns` and `max_cost` stop the turn
   as bob-agent-sdk does, with `stop_reason` `max_turns` or `max_cost`.
@@ -26,7 +30,7 @@ Words in the input change the turn:
 
 The fake keeps its sessions in `$HOME/.bobos/fake-bob.json`, which is in the
 sandbox's checkpointed native root. Resuming a session that file does not hold
-raises, as Bob does, so a lost checkpoint fails closed.
+raises `ACPError` -32002 (Resource not found), as Bob does.
 """
 
 from __future__ import annotations
@@ -46,6 +50,8 @@ import bob_agent_sdk as sdk
 ENV = "BOBOS_FAKE_BOB"
 # Bobcoins that each fake model request costs (default 0), to test max_cost without credits.
 COST_ENV = "BOBOS_FAKE_COST"
+# Seconds a conversation stays `running` after a `CRASH` turn (default 30, Bob's lease).
+LEASE_ENV = "BOBOS_FAKE_LEASE"
 MANY_REQUESTS = 3
 SLOW_SECONDS = 30
 
@@ -72,13 +78,20 @@ async def query(*, prompt: str, options: sdk.BobAgentOptions) -> AsyncIterator[A
     cwd = Path(options.cwd or os.getcwd())
     if options.resume:
         if options.resume not in state["sessions"]:
-            raise sdk.BobSDKError(f"Fake Bob has no session {options.resume}; its state was not restored")
+            # As real Bob answers `session/resume` for a session its database does not hold.
+            raise sdk.ACPError(-32002, f"Resource not found: {options.resume}", {"uri": options.resume})
         session_id = options.resume
     else:
         session_id = "fake-" + uuid.uuid4().hex[:16]
         state["sessions"][session_id] = {"turns": 0, "cwd": str(cwd)}
     record = state["sessions"][session_id]
-    record["turns"] += 1
+    # As real Bob: a conversation stays `running` after a killed turn until its lease expires.
+    busy = record.get("running_until", 0) > time.time()
+    if not busy:
+        record.pop("running_until", None)
+        record["turns"] += 1
+        if "CRASH" in prompt:
+            record["running_until"] = time.time() + float(os.environ.get(LEASE_ENV) or 30)
     n = record["turns"]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(state))
@@ -98,7 +111,7 @@ async def query(*, prompt: str, options: sdk.BobAgentOptions) -> AsyncIterator[A
         workspace.add_hook_bridge()
     workspace.install()
     try:
-        async for message in _turn(prompt, options, session_id, cwd, n, started):
+        async for message in _turn(prompt, options, session_id, cwd, n, started, busy):
             yield message
     finally:
         workspace.cleanup()
@@ -106,12 +119,57 @@ async def query(*, prompt: str, options: sdk.BobAgentOptions) -> AsyncIterator[A
             bridge.cleanup()
 
 
+class Client:
+    """The fake's `bob_agent_sdk.BobSDKClient`: the calls the runtime makes.
+
+    After `interrupt()`, `receive_response()` gives a `ResultMessage` with stop reason
+    `cancelled` and the cost of one model request, as Bob reports the usage of a turn it stopped.
+    """
+
+    def __init__(self, options: sdk.BobAgentOptions) -> None:
+        self.options = options
+        self._messages: Any = None
+        self._interrupted = False
+
+    async def __aenter__(self) -> "Client":
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        if self._messages is not None:
+            await self._messages.aclose()
+
+    async def query(self, prompt: str) -> None:
+        self._messages = query(prompt=prompt, options=self.options)
+
+    async def interrupt(self) -> None:
+        self._interrupted = True
+        if self._messages is not None:
+            await self._messages.aclose()
+
+    async def receive_response(self) -> AsyncIterator[Any]:
+        if self._interrupted:
+            price = float(os.environ.get(COST_ENV) or 0)
+            yield sdk.ResultMessage(session_id="fake", stop_reason="cancelled", duration_ms=0, num_tool_calls=0,
+                                    result="", num_turns=1, cost=price, total_cost=price)
+            return
+        async for message in self._messages:
+            yield message
+
+
 async def _turn(
-    prompt: str, options: sdk.BobAgentOptions, session_id: str, cwd: Path, n: int, started: float
+    prompt: str, options: sdk.BobAgentOptions, session_id: str, cwd: Path, n: int, started: float, busy: bool
 ) -> AsyncIterator[Any]:
     yield sdk.SystemMessage(subtype="init", data={"session_id": session_id, "cwd": str(cwd), "fake": True})
+    # Real Bob sends its command list as soon as the session exists, before it reads the prompt.
+    yield sdk.StreamEvent(session_id=session_id, event={"sessionUpdate": "available_commands_update",
+                                                       "availableCommands": []})
+    if busy:
+        # Real Bob's answer to `session/prompt` in that state.
+        raise sdk.ACPError(-32603, "Internal error", {"details": f"Task {session_id} is currently running"})
     if "FAIL" in prompt:
         raise sdk.BobSDKError("Fake Bob failed on purpose (FAIL in the input)")
+    if "CRASH" in prompt:
+        raise sdk.ProcessError(-9, "Fake Bob was killed (CRASH in the input)")
     yield sdk.PlanMessage(
         entries=[
             sdk.PlanEntry(content=f"Write fake-{n}.txt", status="in_progress"),
@@ -151,13 +209,14 @@ async def _turn(
             input={"command": "echo approved"}, name="execute_command",
         )
         if options.auto_approve:
-            allowed = True
+            approved = True
         elif options.can_use_tool is not None:
             decision = await options.can_use_tool(tool, sdk.ToolPermissionContext(session_id=session_id, options=[]))
-            allowed = isinstance(decision, sdk.PermissionResultAllow)
+            approved = isinstance(decision, sdk.PermissionResultAllow)
         else:
-            allowed = False
-        if allowed:
+            approved = False
+        # Not `allowed`: that is the number of model requests, reported as num_turns below.
+        if approved:
             yield sdk.AssistantMessage(content=[tool])
             (cwd / f"approved-{n}.txt").write_text("approved\n")
             tool_calls += 1

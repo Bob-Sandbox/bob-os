@@ -109,8 +109,87 @@ def test_sandbox_network_adds_repository_and_bob_hosts():
                           {"url": "https://github.com/octocat/Hello-World"},
                           {"BOB_GATEWAY_URL": "https://gw.example.com/x"})
     assert net["mode"] == "restricted"
-    assert net["allow"][0] == "pypi.org" and "github.com" in net["allow"] and "gw.example.com" in net["allow"]
-    assert set(BOB_HOSTS) <= set(net["allow"]) and len(net["allow"]) == len(set(net["allow"]))
+    assert net["allow"][0] == "pypi.org" and "github.com:443" in net["allow"] and "gw.example.com:443" in net["allow"]
+    # Bob's own hosts get HTTPS only; the user's entry keeps the default ports 80 and 443.
+    assert {f"{h}:443" for h in BOB_HOSTS} <= set(net["allow"]) and len(net["allow"]) == len(set(net["allow"]))
+    net = sandbox_network({"network": {"mode": "restricted", "allow": []}},
+                          {"url": "http://git.example.com:8080/x.git"}, {})
+    assert "git.example.com:8080" in net["allow"]
+
+
+def test_environment_validation_hardening():
+    """Audit findings: trailing newlines, runtime switches in env, allow entries with ports."""
+    from bobos_server.environments import registry, url_package
+
+    for bad in ({"name": "x\n"}, {"name": "x", "env": {"A\n": "1"}}, {"name": "x", "secrets": ["A\n"]},
+                {"name": "x", "packages": {"pip": ["ruff\n"]}}, {"name": "x", "image": "img:1\n"},
+                {"name": "x", "env": {"BOBOS_FAKE_BOB": "1"}}, {"name": "x", "env": {"LD_PRELOAD": "/x.so"}},
+                {"name": "x", "env": {"BOB_API_KEY": "k"}},
+                {"name": "x", "network": {"mode": "restricted", "allow": ["a.com:0"]}},
+                {"name": "x", "network": {"mode": "restricted", "allow": ["a.com:99999"]}},
+                {"name": "x", "network": {"mode": "restricted", "allow": ["a.com:http"]}}):
+        with pytest.raises(ApiError) as error:
+            normalize(bad)
+        assert error.value.status == 422, bad
+    ok = normalize({"name": "x", "env": {"BOB_GATEWAY_URL": "https://g", "CI": "1"},
+                    "network": {"mode": "restricted", "allow": ["example.com:8443", "1.2.3.0/24", "1.2.3.0/24:22"]}})
+    assert ok["network"]["allow"] == ["example.com:8443", "1.2.3.0/24", "1.2.3.0/24:22"]
+    for kind, item in (("pip", "https://x.example/p.whl"), ("pip", "git+https://github.com/a/b"), ("pip", "src/pkg"),
+                       ("pip", "pkg@file:/x"), ("npm", "user/repo"), ("npm", "github:user/repo"),
+                       ("npm", "x@git+ssh://h/r"), ("npm", "@scope/name/extra"), ("apt", "https://x/a.deb")):
+        assert url_package(kind, item), (kind, item)
+    for kind, item in (("pip", "requests>=2"), ("npm", "typescript@5"), ("npm", "@scope/name@1.0"),
+                       ("apt", "jq"), ("apt", "pkg/bookworm-backports")):
+        assert not url_package(kind, item), (kind, item)
+    assert registry("ghcr.io/a/b:1") == "ghcr.io" and registry("localhost:5000/x") == "localhost:5000"
+    assert registry("python:3.12") == "docker.io" and registry("library/python") == "docker.io"
+
+
+def test_environment_sources_follow_the_operator_settings():
+    from bobos_server.config import Settings
+    from bobos_server.environments import EnvironmentStore
+
+    def store(**kw):
+        return EnvironmentStore(None, Settings(database_url="x", api_token="t", vault_key="k", sandbox_image="img",
+                                               checkpoint_dir="/tmp", **kw), "podman")
+
+    url_spec = normalize({"name": "x", "packages": {"pip": ["git+https://github.com/a/b"]}})
+    with pytest.raises(ApiError) as error:
+        store()._check_sources(url_spec)
+    assert error.value.code == "url_package_not_allowed"
+    store(env_allow_url_packages=True)._check_sources(url_spec)
+    image_spec = normalize({"name": "x", "image": "docker.io/library/python:3.12"})
+    store()._check_sources(image_spec)  # empty list: any registry
+    with pytest.raises(ApiError) as error:
+        store(env_registries=("ghcr.io",))._check_sources(image_spec)
+    assert error.value.code == "registry_not_allowed"
+    store(env_registries=("ghcr.io", "docker.io"))._check_sources(image_spec)
+
+
+def test_settings_egress_block_and_tmp_size():
+    from bobos_server.config import ConfigError, Settings
+
+    base = {"BOBOS_DATABASE_URL": "postgresql://u:p@h/d", "BOBOS_API_TOKEN": "t"}
+    s = Settings.from_env({**base, "BOBOS_EGRESS_BLOCK": " 9.1.2.3, 9.0.0.0/8,", "BOBOS_ENV_REGISTRIES": "ghcr.io"},
+                          need_secrets=False)
+    assert s.egress_block == ("9.1.2.3", "9.0.0.0/8") and s.env_registries == ("ghcr.io",) and s.sandbox_tmp_size == "1g"
+    for bad in ({"BOBOS_EGRESS_BLOCK": "::1"}, {"BOBOS_EGRESS_BLOCK": "nine"}, {"BOBOS_SANDBOX_TMP_SIZE": "lots"}):
+        with pytest.raises(ConfigError):
+            Settings.from_env({**base, **bad}, need_secrets=False)
+
+
+def test_native_runner_manager_uses_the_servers_image_and_settings():
+    from bobos_server.config import Settings
+    from bobos_server.runner import NativeRunner
+
+    settings = Settings(database_url="x", api_token="t", vault_key="k", sandbox_image="ghcr.io/x/sandbox:1",
+                        checkpoint_dir="/tmp", project="bobos-dev-mgr", egress_block=("9.0.0.0/8",),
+                        sandbox_tmp_size="512m")
+    runner = NativeRunner(settings, None, "podman")
+    manager = runner._manager()
+    assert manager is runner._manager()  # one manager: the sweep sees the live turns
+    assert manager.helper_image == "ghcr.io/x/sandbox:1" and manager.tmp_size == "512m"
+    assert manager.egress_block == ["9.0.0.0/8"]
 
 
 def test_stream_redactor_holds_back_only_a_possible_secret_start():

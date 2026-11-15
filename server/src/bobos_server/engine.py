@@ -59,6 +59,17 @@ async def ok(binary: str) -> bool:
     return code == 0
 
 
+async def rootless(binary: str) -> bool | None:
+    """Whether the engine behind the CLI runs rootless; None when it cannot be told."""
+    code, out = await run(binary, "info", "--format", "{{.Host.Security.Rootless}}", timeout=30)
+    if code == 0 and out.strip() in ("true", "false"):
+        return out.strip() == "true"
+    code, out = await run(binary, "info", "--format", "{{json .SecurityOptions}}", timeout=30)  # Docker
+    if code != 0:
+        return None
+    return "rootless" in out
+
+
 async def image_exists(binary: str, image: str) -> bool:
     code, _ = await run(binary, "image", "inspect", image, timeout=30)
     return code == 0

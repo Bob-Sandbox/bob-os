@@ -22,7 +22,7 @@ MIN_VALUE = 8
 
 
 def check_name(name: str) -> None:
-    if not NAME.match(name) or len(name) > 128:
+    if not NAME.fullmatch(name) or len(name) > 128:
         raise ApiError(422, "invalid_name", f"Secret name {name!r} must match [A-Z][A-Z0-9_]*")
 
 

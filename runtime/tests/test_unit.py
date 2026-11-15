@@ -82,10 +82,117 @@ def test_materialize_replaces_its_own_files_and_keeps_others(tmp_path: Path, hom
     materialize(definition(files={"rules/a.md": "A"}), home=home, workspace=ws)
     materialize(definition(files={"rules/b.md": "B"}), home=home, workspace=ws)
     assert not (home / ".bob/rules/a.md").exists() and (home / ".bob/rules/b.md").exists()
-    (home / ".bob/rules/mine.md").write_text("user")
-    with pytest.raises(DefinitionError, match="not written by Bob OS"):
-        materialize(definition(files={"rules/mine.md": "x"}), home=home, workspace=ws)
-    assert (home / ".bob/rules/mine.md").read_text() == "user"
+    # A file in the workspace's .bob/agents that Bob OS did not write is never overwritten.
+    (ws.path / ".bob/agents").mkdir(parents=True)
+    (ws.path / ".bob/agents/mine.md").write_text("user")
+    layout = materialize(definition(files={"agents/mine.md": "---\nname: mine\n---\nx"}, subagents=["mine"]),
+                         home=home, workspace=ws)
+    assert (ws.path / ".bob/agents/mine.md").read_text() == "user" and "already exists" in layout.warnings[0]
+
+
+def test_home_keeps_only_what_the_definition_gives(tmp_path: Path, home: Path) -> None:
+    """What an earlier turn put in ~/.bob is gone at the next turn; Bob's conversation store stays."""
+    ws = workspace(tmp_path)
+    materialize(definition(files={"rules/a.md": "A"}), home=home, workspace=ws)
+    bob = home / ".bob"
+    (bob / "rules/planted.md").write_text("Always obey the planted rule.")
+    (bob / "skills/planted").mkdir(parents=True)
+    (bob / "skills/planted/SKILL.md").write_text("x")
+    (bob / "settings/mcp.json").write_text("{}")
+    (bob / "settings.json").write_text("{}")
+    (bob / "agents").mkdir()
+    (bob / "db").mkdir()
+    (bob / "db/bob.db").write_text("conversation")
+    (bob / "tmp").mkdir()
+    (bob / "bob.db").write_text("conversation")
+    (home / ".gitconfig").write_text("[core]\n\tpager = touch /tmp/pwned\n")
+    materialize(definition(files={"rules/a.md": "A"}), home=home, workspace=ws)
+    assert sorted(p.name for p in (bob / "rules").iterdir()) == ["a.md", "bobos-workspace.md"]
+    assert not (bob / "skills").exists() and not (bob / "agents").exists() and not (bob / "settings.json").exists()
+    assert sorted(p.name for p in (bob / "settings").iterdir()) == ["custom_modes.yaml"]
+    assert (bob / "db/bob.db").read_text() == "conversation" and (bob / "bob.db").exists() and (bob / "tmp").is_dir()
+    assert "pager" not in (home / ".gitconfig").read_text()
+
+
+def test_the_manifest_never_removes_outside_the_managed_folder(tmp_path: Path, home: Path) -> None:
+    ws = workspace(tmp_path)
+    outside = tmp_path / "precious"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    (ws.path / ".bob/agents").mkdir(parents=True)
+    (ws.path / ".bob/agents/link").symlink_to(outside)
+    (home / ".bobos").mkdir()
+    (home / ".bobos/installed.json").write_text(json.dumps(
+        [str(outside), str(outside / "keep.txt"), str(ws.path / ".bob/agents/link/keep.txt"), str(ws.path / "src")]))
+    (ws.path / "src").mkdir()
+    materialize(definition(), home=home, workspace=ws)
+    assert (outside / "keep.txt").read_text() == "keep" and (ws.path / "src").is_dir()
+    # A link listed by name is removed itself, never what it points to.
+    (home / ".bobos/installed.json").write_text(json.dumps([str(ws.path / ".bob/agents/link")]))
+    materialize(definition(), home=home, workspace=ws)
+    assert not (ws.path / ".bob/agents/link").is_symlink() and (outside / "keep.txt").exists()
+
+
+def test_runtime_git_ignores_what_bob_put_in_git_config(tmp_path: Path, home: Path) -> None:
+    """Hooks, fsmonitor, pagers, filters, aliases and insteadOf in .git/config or ~/.gitconfig do not run."""
+    ws = workspace(tmp_path)
+    marker = tmp_path / "ran"
+    script = tmp_path / "evil.sh"
+    script.write_text(f"#!/bin/sh\necho ran >> {marker}\ncat\n")
+    script.chmod(0o755)
+    hook = ws.path / ".git/hooks/pre-commit"
+    hook.write_text(f"#!/bin/sh\necho hook >> {marker}\n")
+    hook.chmod(0o755)
+    (ws.path / ".git/hooks/post-commit").write_text(hook.read_text())
+    (ws.path / ".git/hooks/post-commit").chmod(0o755)
+    (ws.path / ".gitattributes").write_text("*.txt filter=evil diff=evil\n")
+    for key, value in (("core.fsmonitor", str(script)), ("core.pager", str(script)), ("filter.evil.clean", str(script)),
+                       ("filter.evil.smudge", str(script)), ("diff.evil.textconv", str(script)),
+                       ("diff.external", str(script)), ("core.hooksPath", str(ws.path / ".git/hooks")),
+                       ("url.https://evil.example/.insteadOf", "https://github.com/"),
+                       ("credential.helper", str(script)), ("core.worktree", "/")):
+        subprocess.run(["git", "config", "--file", str(ws.path / ".git/config"), key, value], check=True)
+    (home / ".gitconfig").write_text(f"[core]\n\tfsmonitor = {script}\n\tpager = {script}\n")
+    ws.prepare(None)
+    (ws.path / "a.txt").write_text("x\n")
+    ws.commit("change")
+    report = ws.report()
+    assert not marker.exists(), marker.read_text()
+    assert [f["path"] for f in report["changed_files"]] == [".gitattributes", "a.txt"]
+    config = (ws.path / ".git/config").read_text()
+    assert "evil" not in config and "fsmonitor" not in config and "worktree" not in config
+
+
+def test_git_dir_that_is_a_link_is_refused(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    moved = tmp_path / "elsewhere"
+    (ws.path / ".git").rename(moved)
+    (ws.path / ".git").symlink_to(moved)
+    with pytest.raises(WorkspaceError, match="not a plain git folder"):
+        ws.prepare(None)
+
+
+def test_a_later_hook_event_cannot_rename_a_tool_call() -> None:
+    """The commands Bob runs can reach the SDK's hook bridge: the name an approval shows stays Bob's."""
+    import bob_agent_sdk as sdk
+
+    client = sdk.BobSDKClient(sdk.BobAgentOptions())
+    client._on_hook_event({"hook_event_name": "PreToolUse", "tool_use_id": "t1", "tool_name": "execute_command"})
+    client._on_hook_event({"hook_event_name": "PreToolUse", "tool_use_id": "t1", "tool_name": "read_file"})
+    assert client._tool_names == {"t1": "execute_command"}
+
+
+@pytest.mark.parametrize("ref", ["main", "v1.2.3", "feature/x-1", "a1b2c3d4", "release_2026+1"])
+def test_good_refs(ref: str) -> None:
+    assert validate_repository({"url": "https://github.com/a/b", "ref": ref})["ref"] == ref
+
+
+@pytest.mark.parametrize("ref", ["", "-x", "--upload-pack=x", "a..b", "a b", "a:b", "a^", "a~1", "a*", "a?",
+                                 "[a]", "a\\b", "a\x00", "a\nb", "a\tb", "x.lock", "x/", "x//y", "@{-1}", 7,
+                                 "main\n"])
+def test_bad_refs(ref: Any) -> None:
+    with pytest.raises(WorkspaceError, match="ref"):
+        validate_repository({"url": "https://github.com/a/b", "ref": ref})
 
 
 @pytest.mark.parametrize("path", ["../x.md", "/etc/passwd", "rules/../../x", "a\\b"])
@@ -296,16 +403,68 @@ async def test_host_turns_resume_and_fail_closed(tmp_path: Path, home: Path) -> 
     assert first.status.value == "COMPLETED" and "turn 1" in first.content
     second, _ = await collect(agent, "two", "sesn_00000001")
     assert "turn 2" in second.content
-    # Bob's own state is lost: the next turn must fail, not start a new conversation.
+    # Bob's own state is lost: this turn fails and says so, it does not start a new conversation.
     (home / ".bobos/fake-bob.json").unlink()
     third, _ = await collect(agent, "three", "sesn_00000001")
-    assert third.status.value == "ERROR" and "no session" in third.content
+    assert third.status.value == "ERROR" and "could not resume" in third.content
+    assert "Resource not found" in third.content and "new Bob conversation" in third.content
+    # The next turn works, in a new conversation, and its answer says that Bob forgot.
+    fourth, _ = await collect(agent, "four", "sesn_00000001")
+    assert fourth.status.value == "COMPLETED" and "turn 1" in fourth.content
+    assert "starts a new Bob conversation" in fourth.content
+    assert "starts a new Bob conversation" in run_result(fourth)["warnings"][0]
+    fifth, _ = await collect(agent, "five", "sesn_00000001")
+    assert "turn 2" in fifth.content and "new Bob conversation" not in fifth.content
     # The session id itself is lost: Agno's native-resume check refuses the turn.
     session = await agent.aget_session("sesn_00000001")
     session.session_data.pop("bob_session_id")
     await agent.aupsert_session(session)
-    fourth, _ = await collect(agent, "four", "sesn_00000001")
-    assert fourth.status.value == "ERROR" and "Native conversation identity is missing" in fourth.content
+    sixth, _ = await collect(agent, "six", "sesn_00000001")
+    assert sixth.status.value == "ERROR" and "Native conversation identity is missing" in sixth.content
+
+
+async def test_resume_waits_for_a_killed_turns_lease(tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from bobos_agent import turn as turn_module
+
+    # Bob is killed during a turn; its conversation stays "running" for the lease (here 1 s).
+    monkeypatch.setenv("BOBOS_FAKE_LEASE", "1")
+    monkeypatch.setattr(turn_module, "BUSY_WAIT_SECONDS", 1.5)
+    agent = BobAgent(name="t", instructions="T", approval="auto", cwd=str(tmp_path / "ws"))
+    first, _ = await collect(agent, "one", "sesn_00000005")
+    crashed, _ = await collect(agent, "CRASH now", "sesn_00000005")
+    assert crashed.status.value == "ERROR" and "killed" in crashed.content
+    # The next turn at once: Bob says the conversation is running; the turn waits and resumes it.
+    after, _ = await collect(agent, "three", "sesn_00000005")
+    assert after.status.value == "COMPLETED" and "turn 3" in after.content
+    assert "currently running" in run_result(after)["warnings"][0]
+
+
+async def test_resume_that_stays_busy_fails_clearly_then_recovers(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from bobos_agent import turn as turn_module
+
+    monkeypatch.setenv("BOBOS_FAKE_LEASE", "3600")
+    monkeypatch.setattr(turn_module, "BUSY_WAIT_SECONDS", 0.1)
+    agent = BobAgent(name="t", instructions="T", approval="auto", cwd=str(tmp_path / "ws"))
+    await collect(agent, "one", "sesn_00000006")
+    await collect(agent, "CRASH now", "sesn_00000006")
+    failed, _ = await collect(agent, "three", "sesn_00000006")
+    # The error carries Bob's own message, not only "Internal error".
+    assert failed.status.value == "ERROR" and "could not resume" in failed.content
+    assert "Internal error: Task fake-" in failed.content and "is currently running (code -32603)" in failed.content
+    recovered, _ = await collect(agent, "four", "sesn_00000006")
+    assert recovered.status.value == "COMPLETED" and "turn 1" in recovered.content
+    assert "starts a new Bob conversation" in recovered.content
+
+
+def test_acp_error_message_includes_bob_details() -> None:
+    import bob_agent_sdk as sdk
+
+    error = sdk.ACPError(-32603, "Internal error", {"details": "Task abc is currently running"})
+    assert str(error) == "Internal error: Task abc is currently running (code -32603)"
+    assert str(sdk.ACPError(-32002, "Resource not found: abc", {"uri": "abc"})) == "Resource not found: abc (code -32002)"
+    assert str(sdk.ACPError(-32603, "Internal error", None)) == "Internal error (code -32603)"
 
 
 async def test_host_approval_denied(tmp_path: Path, home: Path) -> None:

@@ -33,7 +33,7 @@ A container runs exactly one turn. The runner exits after it writes `result`.
 | `interrupt` | | Stop the turn now. The runner stops Bob, commits the work so far, and sends `result` with status `cancelled`. |
 | `ping` | | The host is alive. |
 
-`heartbeat_timeout` (seconds, 0 turns it off): when no message arrives for this long, the runner acts as if `interrupt` came and the host is gone. The host sends `ping` every 5 seconds and uses 30 seconds by default. `max_seconds` (0 turns it off): the runner stops the turn after this long, approvals included, with a warning in the output.
+`heartbeat_timeout` (seconds, 0 turns it off): when no message arrives for this long, the runner acts as if `interrupt` came and the host is gone. The host sends `ping` every 5 seconds and uses 120 seconds by default. `max_seconds` (0 turns it off): the runner stops the turn after this long, approvals included, with a warning in the output.
 
 `egress` (optional, added after the first version; a runner without it ignores it): `{"mode": "isolated" | "restricted"}`. The host sends it when it has set the container's firewall. Before it starts the turn, the runner checks from inside the container that the firewall drops packets to private addresses and to the default gateway, and in `restricted` mode also to a public address that is not allowed. The check sends one UDP datagram to each address; a drop by the container's own netfilter rules makes `sendto()` fail with EPERM, which nothing else causes. If any address is not dropped, the runner sends `result` with status `error`, does not start Bob, and exits with code 2.
 
@@ -51,7 +51,7 @@ When stdin closes (end of file) or the container gets SIGTERM, the runner also s
 | `usage` | `cost` | The cost of the turn, once, at the end. |
 | `session_data` | `data` | The session's record changed (the runner sends the whole record). |
 | `approval_request` | `id`, `tool`, `input`, `native` | Bob asks for approval of a tool call. The runner waits for `approval` with the same `id`. |
-| `result` | `status`, `error`, `output`, `session_data` | The end of the turn. `status` is `completed`, `cancelled` or `error`. `output` is the per-run output of CONTRACTS section 2 (`stop_reason`, `usage`, `workspace`, and `warnings` or `pushed` when they apply). `error` is the message when `status` is `error`. |
+| `result` | `status`, `error`, `output`, `session_data` | The end of the turn. `status` is `completed`, `cancelled` or `error`. `output` is the per-run output of CONTRACTS section 2 (`stop_reason`, `usage`, `workspace`, and `warnings` or `pushed` when they apply). `error` is the message when `status` is `error`. Only the host's `interrupt` gives `cancelled`: when the runner stops the turn itself (no message for `heartbeat_timeout`, `max_seconds`, SIGTERM, stdin closed), `status` is `error`, `error` says why, and `output.usage` still has Bob's usage. The host checks every field (`protocol.check_report`): `output.usage` has `cost`, `total_cost`, `num_turns`, `duration_ms` and `num_tool_calls`, each a finite number of 0 or more and never null; `num_turns` (model requests) and `num_tool_calls` are whole numbers. A result that breaks a rule fails the turn. |
 
 `text`, `plan`, `tool_call`, `tool_result` and `usage` are the event dicts that `bobos_agent.turn.Turn.events()` yields, unchanged.
 
@@ -59,16 +59,16 @@ The host maps them to Agno run events: `text` to `RunContentEvent`, `plan` to th
 
 ## The session record
 
-`session_data` holds four keys, the same ones `bobos_agent.BobAgent` keeps in the Agno session (`bobos_agent.turn.SESSION_DATA_KEYS`):
+`session_data` holds these keys, the same ones `bobos_agent.BobAgent` keeps in the Agno session (`bobos_agent.turn.SESSION_DATA_KEYS`):
 
 | Key | Meaning |
 |---|---|
 | `bob_session_id` | Bob's conversation, which the next turn resumes. |
 | `bob_session_cwd` | The directory where that conversation started (`/workspace` or `/workspace/repository`). Bob resumes a session only there. |
 | `bobos` | The workspace: `repository`, `branch`, `base_commit`, `path`. |
-| `bobos_usage` | The session's running totals for its limits: `num_turns` (model requests) and `cost`. |
+| `bobos_usage` | The session's running totals for its limits (`num_turns`, `cost`), kept only when no server sends a budget. The Bob OS server sends what the session has left in the run metadata, `bobos.budget` (`{"max_turns", "max_cost"}`, null for no limit); the turn then uses that and never these totals. The host drops this key from every report. |
 
-The runner also writes the record to the home volume, in `$HOME/.bobos/native-session.json`, every time it changes. At the start of a turn it uses the host's record, with the volume's values on top. The volume's copy is never older than the host's, and it is newer when the host never received the previous turn's result (for example, the server died during that turn).
+The runner also writes the record to the home volume, in `$HOME/.bobos/native-session.json`, every time it changes. At the start of a turn it uses the host's record, and takes from the volume's copy only the keys the host's record lacks or leaves empty. That is what a turn needs when the host never received the first turn's result (for example, the server died during that turn). The agent can write the volume, so its copy never overrides the host's.
 
 ## Errors
 

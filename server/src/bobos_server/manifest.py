@@ -92,7 +92,7 @@ def compile_manifest(manifest: Any, instructions: Any, files: Any) -> Compiled:
     warnings: list[str] = []
 
     name = manifest.get("name")
-    if not isinstance(name, str) or not NAME.match(name):
+    if not isinstance(name, str) or not NAME.fullmatch(name):
         raise invalid("name is required: lowercase letters, digits and dashes, at most 63 characters")
     description = manifest.get("description")
     if description is not None and not isinstance(description, str):
@@ -120,7 +120,7 @@ def compile_manifest(manifest: Any, instructions: Any, files: Any) -> Compiled:
     for path in _string_list(manifest.get("skills"), "skills"):
         clean = _clean_path(path, "skills")
         skill = posixpath.basename(clean)
-        if not NAME.match(skill) and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$", skill):
+        if not NAME.fullmatch(skill) and not re.fullmatch(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$", skill):
             raise invalid(f"skills: {path!r} is not a usable skill folder name")
         if skill in skills:
             raise invalid(f"skills: two skills are named {skill!r}")
@@ -214,7 +214,7 @@ def compile_manifest(manifest: Any, instructions: Any, files: Any) -> Compiled:
 
     secrets = _string_list(manifest.get("secrets"), "secrets")
     for s in secrets:
-        if not SECRET.match(s):
+        if not SECRET.fullmatch(s):
             raise invalid(f"secrets: {s!r} must match [A-Z][A-Z0-9_]*")
     secrets = list(dict.fromkeys(secrets))
     for ref in sorted(set(PLACEHOLDER.findall(json.dumps(mcp_servers)))):

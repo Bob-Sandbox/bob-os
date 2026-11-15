@@ -16,6 +16,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import re
 import time
 from collections import defaultdict
@@ -23,6 +24,8 @@ from typing import Any, AsyncIterator
 from uuid import uuid4
 
 from agno.exceptions import RunCancelledException
+from agno.run.agent import RunOutput
+from agno.run.base import RunStatus
 from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 
@@ -39,6 +42,11 @@ log = logging.getLogger("bobos.sessions")
 PUSH = "/bobos:push"
 LIMIT_REASONS = ("max_turns", "max_cost")
 REPO_URL = re.compile(r"^https://[^\s/@]+(/[^\s]*)?$")
+# A branch, tag or commit name (the runtime checks the same): no leading `-`, no `..`, no control
+# or refspec characters.
+REPO_REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/+-]{0,254}$")
+# Live sandboxes (turns) at most, unless the setting says otherwise.
+DEFAULT_MAX_SANDBOXES = 8
 REATTACH_SECONDS = 90.0
 GIT_TOKEN = "GIT_TOKEN"
 # How long archive waits for a live turn to stop before it ends the session anyway.
@@ -167,25 +175,49 @@ class Bus:
                     pass
 
 
+def _amount(value: Any) -> float:
+    """A finite number of 0 or more from a sandbox report, else 0."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return 0
+    return value
+
+
 def _usage(old: dict[str, Any], turn: dict[str, Any] | None) -> dict[str, Any]:
-    """The session's usage after a turn. The session total never goes down: a turn that ended
-    without a Bob result (interrupted, failed early) reports total_cost 0, and then only its own
-    cost is added."""
+    """The session's usage after a turn: the server's own totals, the sum of what each turn reported.
+
+    The sandbox's own running total (`total_cost`) is not used: the agent can write to the sandbox.
+    """
     usage = dict(old or {})
     if not turn:
         return usage
     for key in ("num_turns", "duration_ms", "num_tool_calls"):
-        if isinstance(turn.get(key), (int, float)):
-            usage[key] = usage.get(key, 0) + turn[key]
-    cost = turn.get("cost") if isinstance(turn.get("cost"), (int, float)) else 0
-    before = usage.get("total_cost", 0)
-    total = turn.get("total_cost")
-    if isinstance(total, (int, float)) and total >= before:
-        usage["total_cost"] = total
-    else:
-        usage["total_cost"] = round(before + cost, 6)
+        if key in turn:
+            usage[key] = usage.get(key, 0) + _amount(turn.get(key))
+    cost = _amount(turn.get("cost"))
+    usage["total_cost"] = round(usage.get("total_cost", 0) + cost, 6)
     usage["last_turn_cost"] = cost
     return usage
+
+
+def budget(definition: dict[str, Any], usage: dict[str, Any]) -> dict[str, Any]:
+    """What the session's limits leave for the next turn: `{"max_turns", "max_cost"}`, None for no limit.
+
+    It goes to the runtime as run metadata `bobos.budget`; the runtime then counts nothing itself."""
+    left: dict[str, Any] = {"max_turns": None, "max_cost": None}
+    if definition.get("max_turns") is not None:
+        left["max_turns"] = max(0, int(definition["max_turns"]) - int((usage or {}).get("num_turns", 0)))
+    if definition.get("max_cost") is not None:
+        left["max_cost"] = max(0.0, round(float(definition["max_cost"]) - float((usage or {}).get("total_cost", 0)), 6))
+    return left
+
+
+def used_up(left: dict[str, Any]) -> str | None:
+    """The limit a budget has nothing left of, else None."""
+    if left.get("max_turns") is not None and left["max_turns"] <= 0:
+        return "max_turns"
+    if left.get("max_cost") is not None and left["max_cost"] <= 0:
+        return "max_cost"
+    return None
 
 
 class SessionManager:
@@ -205,6 +237,8 @@ class SessionManager:
         # kept raw, in memory only: stored events and pending_approvals carry the redacted form,
         # which may not match what the runner waits for.
         self._calls: dict[str, dict[str, str]] = {}
+        # The run ids of turns a person interrupted: a cancelled turn is `interrupted` only then.
+        self._interrupted: set[str] = set()
         self._closing = False
 
     # -- helpers ------------------------------------------------------------
@@ -247,7 +281,8 @@ class SessionManager:
             raise ApiError(409, "missing_secret",
                            f"Secrets not in the vault: {', '.join(missing)}. Run: bobos secrets set {missing[0]}")
         env = {**environment["spec"].get("env", {}), **values, **self._extra_env()}
-        metadata: dict[str, Any] = {"bobos": {}}
+        # The session's limits are counted here, never in the sandbox: the turn gets what is left.
+        metadata: dict[str, Any] = {"bobos": {"budget": budget(definition, row["usage"])}}
         if row["repository"]:
             metadata["bobos"]["repository"] = row["repository"]
         return TurnRequest(
@@ -279,12 +314,13 @@ class SessionManager:
             bad = [k for k in repository if k not in ("url", "ref")]
             if bad:
                 raise ApiError(422, "unknown_key", f"unknown repository key: {bad[0]!r}")
-            if not REPO_URL.match(repository["url"]):
+            if not REPO_URL.fullmatch(repository["url"]):
                 raise ApiError(422, "invalid_repository",
                                "repository.url must be an HTTPS git URL without credentials in it")
             ref = repository.get("ref")
-            if ref is not None and (not isinstance(ref, str) or not ref or ref.startswith("-") or " " in ref):
-                raise ApiError(422, "invalid_repository", "repository.ref must be a branch, tag or commit")
+            if ref is not None and not (isinstance(ref, str) and REPO_REF.fullmatch(ref) and ".." not in ref
+                                        and "//" not in ref and not ref.endswith(("/", ".", ".lock"))):
+                raise ApiError(422, "invalid_repository", "repository.ref must be a branch, tag or commit name")
             repository = {"url": repository["url"], **({"ref": ref} if ref else {})}
         environment = body.get("environment") or DEFAULT
         title = body.get("title")
@@ -303,6 +339,7 @@ class SessionManager:
         }
         run_id = str(uuid4())
         request = await self._request(row, message, run_id)  # validates environment and secrets first
+        self._check_capacity(row["id"])
         await db.off_loop(self.store.insert, row)
         return await self._start_turn(row["id"], request, kind="message", user_text=message)
 
@@ -327,6 +364,7 @@ class SessionManager:
         request.redact = redact.text
         if session_id in self._archiving:
             raise ApiError(409, "session_ended", "The session is being archived")
+        self._check_capacity(session_id)
 
         def redacted(row: dict) -> tuple[list, dict]:
             items, updates = change(row)
@@ -370,6 +408,16 @@ class SessionManager:
         request = await self._request(row, PUSH, str(uuid4()))
         return await self._start_turn(session_id, request, kind="push", user_text=None)
 
+    def _check_capacity(self, session_id: str) -> None:
+        """Refuse a new turn when `max_sandboxes` turns are live. `_requests` holds every live turn,
+        and is set before the first await of a start, so two starts cannot both pass."""
+        limit = getattr(self, "max_sandboxes", DEFAULT_MAX_SANDBOXES)
+        live = sum(1 for sid in self._requests if sid != session_id)
+        if live >= limit:
+            raise ApiError(429, "too_many_sandboxes",
+                           f"The server already runs {live} sandboxes, its limit (BOBOS_MAX_SANDBOXES={limit}). "
+                           "Wait until a turn ends, or stop one with: bobos sandboxes stop <session>")
+
     def _check_free(self, row: dict) -> None:
         if row["state"] == "ended" or row["id"] in self._archiving:
             raise ApiError(409, "session_ended", "The session is archived")
@@ -385,6 +433,7 @@ class SessionManager:
         # Logged only while the turn is still live; a turn that has just ended is not cancelled.
         row = await self._append(session_id, [("user.interrupt", {})], expect_run=request.run_id)
         if row["run_id"] == request.run_id:
+            self._interrupted.add(request.run_id)
             await self.runner.cancel(request)
         return public(row)
 
@@ -442,6 +491,7 @@ class SessionManager:
             request = self._requests.get(session_id)
             task = self._tasks.get(session_id)
             if row["run_id"] is not None and request is not None:
+                self._interrupted.add(request.run_id)  # a person ends the session: as an interrupt
                 try:
                     await self.runner.cancel(request)
                 except Exception as error:  # the session ends either way
@@ -574,7 +624,12 @@ class SessionManager:
         failure: str | None = None
         started = time.monotonic()
         try:
-            async for item in self._stream(request):
+            limit = (used_up(request.metadata["bobos"]["budget"])
+                     if not request.input.startswith(PUSH) and "budget" in request.metadata.get("bobos", {}) else None)
+            if limit is not None:
+                # The session has used up a limit: no sandbox starts, and the turn ends at once.
+                final = self._limit_output(request, limit)
+            async for item in (self._stream(request) if limit is None else _nothing()):
                 if is_run_output(item):
                     final = item
                     continue
@@ -608,6 +663,15 @@ class SessionManager:
                 self._streams.pop(session_id, None)
                 self._translators.pop(session_id, None)
                 self._calls.pop(session_id, None)
+
+    @staticmethod
+    def _limit_output(request: TurnRequest, limit: str) -> RunOutput:
+        text = (f"This session reached its limit ({limit}). Bob was not started. "
+                "Start a new session to continue.")
+        result = {"stop_reason": limit, "workspace": {},
+                  "usage": {"cost": 0.0, "total_cost": 0.0, "num_turns": 0, "duration_ms": 0, "num_tool_calls": 0}}
+        return RunOutput(run_id=request.run_id, session_id=request.session_id, agent_id=request.agent_id,
+                         status=RunStatus.completed, content=text, metadata={"bobos": result})
 
     async def _stream(self, request: TurnRequest) -> AsyncIterator[Any]:
         """The runner's stream; a reattach waits while another owner's lease is still alive."""
@@ -696,24 +760,34 @@ class SessionManager:
             workspace["patch_base64"] = base64.b64encode(redact.bytes(raw)).decode()
         turn_usage = result.get("usage") if isinstance(result.get("usage"), dict) else None
         stop = outcome.stop_reason
-        if outcome.status == "completed":
+        error = outcome.error
+        if outcome.status == "cancelled" or (outcome.status == "completed" and stop == "cancelled"):
+            # A person's interrupt; else the sandbox stopped the turn (its watchdog, a lost host).
+            if request.run_id in self._interrupted:
+                reason = "interrupted"
+            else:
+                reason = "error"
+                warnings = [w for w in result.get("warnings") or [] if isinstance(w, str)]
+                error = "The turn was stopped before it finished" + (f": {warnings[-1]}" if warnings else "")
+        elif outcome.status == "completed":
             reason = "limit" if stop in LIMIT_REASONS else "end_turn"
-        elif outcome.status == "cancelled":
-            reason = "interrupted"
         else:
             reason = "error"
+        self._interrupted.discard(request.run_id)
 
         def change(row: dict) -> tuple[list, dict]:
             is_push = row["run_kind"] == "push"
             items = [(o.type, redact(o.data)) for o in outs]
             if reason == "error":
-                items.append(("session.error", {"message": redact(outcome.error or "The turn failed")}))
+                items.append(("session.error", {"message": redact(error or "The turn failed")}))
             else:
                 items.append(("turn.completed", {
                     "stop_reason": stop or ("cancelled" if reason == "interrupted" else "end_turn"),
                     "usage": turn_usage or {"duration_ms": int(seconds * 1000)},
                     "workspace": {"branch": (workspace or {}).get("branch"),
                                   "changed_files": (workspace or {}).get("changed_files") or []},
+                    # Why the sandbox stopped the turn, or what it did to resume Bob's conversation.
+                    **({"warnings": result["warnings"]} if result.get("warnings") else {}),
                 }))
             updates: dict[str, Any] = {
                 "run_id": None, "run_input": None, "run_kind": None, "run_events_seen": 0,
@@ -782,6 +856,11 @@ class SessionManager:
 
     def live_turns(self) -> int:
         return sum(1 for t in self._tasks.values() if not t.done())
+
+
+async def _nothing() -> AsyncIterator[Any]:
+    return
+    yield
 
 
 def dumps(event: dict[str, Any]) -> str:

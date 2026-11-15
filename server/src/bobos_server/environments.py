@@ -22,18 +22,25 @@ from bobos_server.errors import ApiError, not_found
 
 log = logging.getLogger("bobos.environments")
 
-NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+# Every pattern ends with \Z, not $: `$` also matches before a trailing newline.
+NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\Z")
 KEYS = ("name", "description", "image", "packages", "env", "secrets", "network")
 PACKAGE_KEYS = ("apt", "pip", "npm")
 NETWORK_KEYS = ("mode", "allow")
-ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-SECRET = re.compile(r"^[A-Z][A-Z0-9_]*$")
+ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+# Variables that switch the runtime, the sandbox or the dynamic loader; an environment may not set them.
+RESERVED_ENV = re.compile(r"^(BOBOS_.*|LD_.*|BOB_API_KEY)\Z")
+SECRET = re.compile(r"^[A-Z][A-Z0-9_]*\Z")
 # Package names and version specs. Each one is also shell-quoted in the Containerfile, so
 # characters such as < > * reach apt, pip and npm as part of the argument.
-PACKAGE = re.compile(r"^[A-Za-z0-9@][A-Za-z0-9@._+:/=<>~^!*-]{0,199}$")
+PACKAGE = re.compile(r"^[A-Za-z0-9@][A-Za-z0-9@._+:/=<>~^!*-]{0,199}\Z")
 # An image reference: [registry[:port]/]path[:tag][@digest], no whitespace or control characters.
 IMAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(:[0-9]+)?(/[A-Za-z0-9._-]+)*(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?"
-                   r"(@sha256:[0-9a-f]{64})?$")
+                   r"(@sha256:[0-9a-f]{64})?\Z")
+# A network.allow entry: a host name or IPv4 CIDR, with an optional TCP port.
+ALLOW = re.compile(r"^[A-Za-z0-9._/-]{1,253}(:[0-9]{1,5})?\Z")
+# Limits of an environment image build (flags that both podman and docker build accept).
+BUILD_LIMITS = ("--memory", "2g", "--cpu-period", "100000", "--cpu-quota", "200000")
 RESTRICTED_WARNING = (
     "network.mode 'restricted' is stored but not enforced by the agno sandbox backend: the sandbox can reach any host"
 )
@@ -57,12 +64,32 @@ def sandbox_network(spec: dict[str, Any], repository: dict | None, env: dict[str
     if network.get("mode") != "restricted":
         return "isolated"
     allow = list(network.get("allow") or [])
-    extra = list(BOB_HOSTS)
+    # Bob's hosts and the repository host: HTTPS only (or the URL's own port).
+    extra = [f"{host}:443" for host in BOB_HOSTS]
     for url in (env.get("BOB_GATEWAY_URL"), env.get("BOB_WEB_LOGIN_URL"), (repository or {}).get("url")):
-        host = urlparse(url).hostname if url else None
-        if host:
-            extra.append(host)
+        parsed = urlparse(url) if url else None
+        if parsed and parsed.hostname:
+            extra.append(f"{parsed.hostname}:{parsed.port or (80 if parsed.scheme == 'http' else 443)}")
     return {"mode": "restricted", "allow": list(dict.fromkeys(allow + extra))}
+
+
+def url_package(kind: str, item: str) -> bool:
+    """Whether a package entry fetches from a URL, a VCS or a path instead of the package index."""
+    if "://" in item or item.startswith(("git+", "git:", "file:")):
+        return True
+    if kind == "pip":
+        return ":" in item or "/" in item
+    if kind == "npm":
+        # `@scope/name[@version]` is a package; `user/repo`, `github:user/repo` and `x@file:..` are not.
+        name = item[1:] if item.startswith("@") else item
+        return ":" in item or name.count("/") > (1 if item.startswith("@") else 0)
+    return False
+
+
+def registry(image: str) -> str:
+    """The registry host of an image reference (docker.io when it names none)."""
+    first, sep, _ = image.partition("/")
+    return first if sep and ("." in first or ":" in first or first == "localhost") else "docker.io"
 DEFAULT = "default"
 
 
@@ -103,6 +130,10 @@ def normalize(body: Any) -> dict[str, Any]:
     env = body.get("env") or {}
     if not isinstance(env, dict) or not all(isinstance(k, str) and ENV_NAME.match(k) and isinstance(v, str) for k, v in env.items()):
         raise _invalid("env must be an object of NAME -> string")
+    reserved = [k for k in env if RESERVED_ENV.match(k)]
+    if reserved:
+        raise _invalid(f"env may not set {reserved[0]}: names that start with BOBOS_ or LD_, and BOB_API_KEY, "
+                       "are reserved")
     secrets = body.get("secrets") or []
     if not isinstance(secrets, list) or not all(isinstance(s, str) and SECRET.match(s) for s in secrets):
         raise _invalid("secrets must be a list of names matching [A-Z][A-Z0-9_]*")
@@ -118,6 +149,10 @@ def normalize(body: Any) -> dict[str, Any]:
     allow = network.get("allow") or []
     if not isinstance(allow, list) or not all(isinstance(h, str) and h for h in allow):
         raise _invalid("network.allow must be a list of host names")
+    for entry in allow:
+        port = entry.rpartition(":")[2] if ":" in entry else "443"
+        if not ALLOW.match(entry) or not 0 < int(port) < 65536:
+            raise _invalid(f"network: Invalid allow entry {entry!r}: use host, host:port, a CIDR or cidr:port")
     return {
         "name": name,
         "description": description,
@@ -149,6 +184,8 @@ def containerfile(base: str, packages: dict[str, list[str]]) -> str:
         lines.append("RUN pip install --no-cache-dir " + args(packages["pip"]))
     if packages.get("npm"):
         lines.append("RUN npm install -g " + args(packages["npm"]) + " && npm cache clean --force")
+    # A package may bring setuid or setgid files (sudo, for example); the sandbox gets none.
+    lines.append("RUN find / -xdev -type f -perm /6000 -exec chmod a-s {} +")
     # Agno's sandbox runs every container as 1000:1000 anyway.
     lines.append("USER 1000:1000")
     return "\n".join(lines) + "\n"
@@ -217,8 +254,26 @@ class EnvironmentStore:
             result["build_log"] = row.get("build_log") or ""
         return result
 
+    def _check_sources(self, spec: dict[str, Any]) -> None:
+        """The operator's rules for what an environment may pull: registries and package forms."""
+        allowed = self.settings.env_registries
+        image = spec.get("image")
+        if image and allowed:
+            host = registry(image)
+            if host not in allowed and host.split(":")[0] not in allowed:
+                raise _invalid(f"image: the registry {host} is not allowed here (BOBOS_ENV_REGISTRIES: "
+                               f"{', '.join(allowed)})", "registry_not_allowed")
+        if not self.settings.env_allow_url_packages:
+            for kind, items in spec.get("packages", {}).items():
+                for item in items:
+                    if url_package(kind, item):
+                        raise _invalid(f"packages.{kind}: {item!r} installs from a URL, a repository or a path; "
+                                       "only index packages are allowed unless the server sets "
+                                       "BOBOS_ENV_ALLOW_URL_PACKAGES=1", "url_package_not_allowed")
+
     async def apply(self, body: Any, dry_run: bool = False) -> dict[str, Any]:
         spec = normalize(body)
+        self._check_sources(spec)
         base = self._base(spec)
         spec_hash = _hash(spec, base)
         current = await db.off_loop(self._row, spec["name"])
@@ -276,7 +331,8 @@ class EnvironmentStore:
             # (pulled when missing), not the Bob OS sources.
             with tempfile.TemporaryDirectory(prefix="bobos-env-") as context:
                 Path(context, "Containerfile").write_text(containerfile(base, spec["packages"]))
-                code, output = await eng.run(self.binary, "build", *(["--no-cache"] if fresh else []), "-t", image,
+                code, output = await eng.run(self.binary, "build", *BUILD_LIMITS, *(["--no-cache"] if fresh else []),
+                                             "-t", image,
                                              "-f", str(Path(context, "Containerfile")), context, timeout=1800)
         except asyncio.CancelledError:
             raise  # superseded by a newer apply, which owns the row now
@@ -299,6 +355,7 @@ class EnvironmentStore:
         if not spec.get("packages"):
             raise ApiError(409, "nothing_to_build",
                            f"Environment {name!r} has no packages: it uses the image {row['image']} as it is")
+        self._check_sources(spec)
         await db.off_loop(self._set_status, name, row["spec_hash"], "building", None)
         self._start_build(spec, row["spec_hash"], self._base(spec), row["image"], fresh=True)
         return await db.off_loop(self.get, name)

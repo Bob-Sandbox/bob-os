@@ -11,7 +11,8 @@ helper container that joins the turn container's namespace (`--network container
 as root with only `NET_ADMIN`, no volumes, and exits:
 
     python -m bobos_sandbox.egress '{"mode": "isolated"}'
-    python -m bobos_sandbox.egress '{"mode": "restricted", "allow": ["pypi.org", "github.com"]}'
+    python -m bobos_sandbox.egress '{"mode": "restricted", "allow": ["pypi.org", "github.com:8443"]}'
+    python -m bobos_sandbox.egress '{"mode": "isolated", "block": ["9.0.0.0/8"]}'
 
 The turn container itself never has `NET_ADMIN` and runs as uid 1000, so Bob cannot change
 the rules, and without `NET_RAW` it cannot send raw packets past them.
@@ -25,11 +26,13 @@ The rules (table `inet bobos`, so the engine's own rules, such as Docker's DNS, 
   loopback). Without this rule `restricted` drops those queries and every name fails to resolve.
 - Outgoing to private, shared, link-local, loopback, multicast and reserved IPv4 ranges is
   dropped: other sandboxes, the server and Postgres, the engine's gateway, and the host
-  (`host.containers.internal` is 192.168.127.254 on a Podman machine).
+  (`host.containers.internal` is 192.168.127.254 on a Podman machine). The operator's `block`
+  list (`BOBOS_EGRESS_BLOCK`: the host's public addresses, internal networks) is dropped too.
 - All IPv6 except loopback is dropped (the sandbox networks are IPv4 only).
 - `isolated`: every other (public) address is allowed.
-- `restricted`: only the addresses the `allow` hosts resolve to now, and allowed public
-  CIDRs. A private address in the allow list is not allowed.
+- `restricted`: only TCP to the addresses the `allow` hosts resolve to now and to allowed public
+  CIDRs, on ports 80 and 443, or on the one port an entry names (`host:port`, `cidr:port`). A
+  private address in the allow list is not allowed.
 - Incoming connections are dropped; replies to the container's own connections pass.
 
 A blocked TCP connection gets a reset at once. A UDP datagram that netfilter drops makes
@@ -62,14 +65,52 @@ PROBES = ("10.0.0.1", "172.16.0.1", "192.168.127.254", "169.254.169.254")
 PROBE_PORT = 9
 # A public address used to check that `restricted` drops what is not allowed.
 RESTRICTED_PROBE = "192.88.99.1"
+# The TCP ports that an allow entry without `:port` opens.
+DEFAULT_PORTS = (80, 443)
 
 
 class EgressError(RuntimeError):
     """The policy is invalid or the firewall could not be set."""
 
 
+def split_port(entry: str) -> Tuple[str, Tuple[int, ...]]:
+    """`host`, `cidr`, `host:port` or `cidr:port` as (host or cidr, its TCP ports)."""
+    host, sep, port = entry.rpartition(":")
+    if not sep:
+        return entry, DEFAULT_PORTS
+    if not host or not port.isdigit() or not 0 < int(port) < 65536:
+        raise EgressError(f"Invalid allow entry {entry!r}: use host, host:port, a CIDR or cidr:port")
+    return host, (int(port),)
+
+
+def check_block(block: Any) -> List[str]:
+    """The operator's block list (IPv4 addresses or CIDRs) as networks."""
+    if not isinstance(block, (list, tuple)):
+        raise EgressError("block must be a list of IPv4 addresses or CIDRs")
+    networks = []
+    for entry in block:
+        try:
+            network = ipaddress.ip_network(str(entry).strip(), strict=False)
+        except ValueError:
+            network = None
+        if network is None or network.version != 4:
+            raise EgressError(f"Invalid block entry {entry!r}: use an IPv4 address or CIDR")
+        networks.append(str(network))
+    return networks
+
+
+def probe_addresses(block: Iterable[str]) -> List[str]:
+    """One address of each blocked network, for `verify`."""
+    probes = []
+    for entry in block:
+        network = ipaddress.ip_network(entry, strict=False)
+        probes.append(str(network.network_address + (1 if network.num_addresses > 1 else 0)))
+    return probes
+
+
 def check_policy(policy: Any) -> Dict[str, Any]:
-    """`{"mode": "isolated"}` or `{"mode": "restricted", "allow": [host or public CIDR, ...]}`."""
+    """`{"mode": "isolated"}` or `{"mode": "restricted", "allow": [host[:port] or public CIDR[:port], ...]}`,
+    each with an optional `"block": [IPv4 address or CIDR, ...]` that is dropped in every mode."""
     if not isinstance(policy, dict) or policy.get("mode") not in MODES:
         raise EgressError("The egress policy must be {'mode': 'isolated'} or {'mode': 'restricted', 'allow': [...]}")
     allow = policy.get("allow") or []
@@ -80,7 +121,11 @@ def check_policy(policy: Any) -> Dict[str, Any]:
     for entry in allow:
         if any(c.isspace() or c in ";{}\"'\\" for c in entry):
             raise EgressError(f"Invalid allow entry {entry!r}")
-    return {"mode": policy["mode"], "allow": list(allow)}
+        split_port(entry)
+    result: Dict[str, Any] = {"mode": policy["mode"], "allow": list(allow)}
+    if policy.get("block"):
+        result["block"] = check_block(policy["block"])
+    return result
 
 
 def is_blocked(address: str) -> bool:
@@ -127,14 +172,20 @@ def upstream_servers(resolv: str) -> List[str]:
 
 def resolve_allow(
     allow: Iterable[str], resolver: Any = socket.getaddrinfo, resolved: Optional[Dict[str, List[str]]] = None,
-) -> Tuple[List[str], List[str]]:
-    """The public IPv4 addresses and networks the allow list names, and warnings for what was left out.
+) -> Tuple[Dict[str, List[int]], List[str]]:
+    """The public IPv4 addresses and networks the allow list names, each with its TCP ports, and
+    warnings for what was left out.
 
     `resolved`, when given, receives every host name's answer (all its A records), for the report.
     """
-    allowed: List[str] = []
+    allowed: Dict[str, List[int]] = {}
     warnings: List[str] = []
-    for entry in allow:
+
+    def add(address: str, ports: Tuple[int, ...]) -> None:
+        allowed[address] = sorted(set(allowed.get(address, [])) | set(ports))
+
+    for item in allow:
+        entry, ports = split_port(item)
         try:
             network = ipaddress.ip_network(entry, strict=False)
         except ValueError:
@@ -143,7 +194,7 @@ def resolve_allow(
             if network.version != 4 or any(network.overlaps(ipaddress.ip_network(b)) for b in BLOCKED_V4):
                 warnings.append(f"{entry} is private or IPv6 and stays blocked")
             else:
-                allowed.append(str(network))
+                add(str(network), ports)
             continue
         try:
             infos = resolver(entry, None, socket.AF_INET, socket.SOCK_STREAM)
@@ -158,14 +209,20 @@ def resolve_allow(
             address = info[4][0]
             if is_blocked(address):
                 warnings.append(f"{entry} resolves to the private address {address}, which stays blocked")
-            elif address not in allowed:
-                allowed.append(address)
+            else:
+                add(address, ports)
     return allowed, warnings
 
 
-def ruleset(mode: str, dns: List[str], allowed: List[str]) -> str:
-    """The nftables script for one sandbox."""
-    blocked = ", ".join(BLOCKED_V4)
+def _networks(entries: Iterable[str]) -> str:
+    """Entries as the inside of one nft set, overlaps merged: nft refuses overlapping intervals."""
+    networks = ipaddress.collapse_addresses(ipaddress.ip_network(e, strict=False) for e in entries)
+    return ", ".join(str(n) for n in networks)
+
+
+def ruleset(mode: str, dns: List[str], allowed: Dict[str, List[int]], block: Iterable[str] = ()) -> str:
+    """The nftables script for one sandbox. `allowed` maps an address or CIDR to its TCP ports."""
+    blocked = _networks([*BLOCKED_V4, *block])
     lines = [
         f"table inet {TABLE} {{",
         "  chain output {",
@@ -184,8 +241,12 @@ def ruleset(mode: str, dns: List[str], allowed: List[str]) -> str:
     if mode == "isolated":
         lines.append("    accept")
     else:
-        if allowed:
-            lines.append(f"    ip daddr {{ {', '.join(allowed)} }} accept")
+        by_ports: Dict[Tuple[int, ...], List[str]] = {}
+        for address, ports in allowed.items():
+            by_ports.setdefault(tuple(ports), []).append(address)
+        for ports, addresses in sorted(by_ports.items()):
+            dports = ", ".join(str(p) for p in ports)
+            lines.append(f"    ip daddr {{ {_networks(addresses)} }} tcp dport {{ {dports} }} accept")
         lines.append("    meta l4proto tcp reject with tcp reset")
     lines += [
         "  }",
@@ -225,8 +286,9 @@ def apply(policy: Dict[str, Any], resolv_path: str = "/etc/resolv.conf", resolve
     if policy["mode"] == "restricted":
         allowed, warnings = resolve_allow(policy["allow"], resolver, resolved)
     else:
-        allowed, warnings = [], []
-    script = ruleset(policy["mode"], dns + [s for s in upstream if s not in dns], allowed)
+        allowed, warnings = {}, []
+    block = policy.get("block") or []
+    script = ruleset(policy["mode"], dns + [s for s in upstream if s not in dns], allowed, block)
     # Replace only our own table; a missing table is fine.
     subprocess.run(["nft", "delete", "table", "inet", TABLE], capture_output=True)
     result = subprocess.run(["nft", "-f", "-"], input=script, capture_output=True, text=True)
@@ -237,7 +299,8 @@ def apply(policy: Dict[str, Any], resolv_path: str = "/etc/resolv.conf", resolve
         raise EgressError("The firewall table is missing after it was installed")
     report: Dict[str, Any] = {
         "mode": policy["mode"], "dns": dns, "dns_upstream": upstream, "resolved": resolved,
-        "resolved_at": resolved_at, "allowed": allowed, "warnings": warnings,
+        "resolved_at": resolved_at, "allowed": list(allowed), "ports": allowed, "block": block,
+        "warnings": warnings,
     }
     if resolved:
         # The same lookup again, now behind the rules: does the sandbox's DNS still work?

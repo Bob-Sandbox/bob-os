@@ -64,6 +64,11 @@ Settings in `.env`:
 | `BOBOS_SERVER_IMAGE`, `BOBOS_SANDBOX_IMAGE` | yes | Full image references. `.env.example` sets both from `BOBOS_VERSION`. Change them to use another registry or a mirror. |
 | `BOBOS_SANDBOX_BACKEND` | no | `native` (default) or `agno`. |
 | `BOBOS_FAKE_BOB` | no | `1` runs sessions with fake Bob. For tests. |
+| `BOBOS_EGRESS_BLOCK` | no | IPv4 addresses or CIDRs, comma separated, that no sandbox reaches in any network mode: the server's public and VPN addresses, internal networks. `bobos local up` adds the machine's own addresses on every run. |
+| `BOBOS_SANDBOX_TMP_SIZE` | no | Size of `/tmp` in a sandbox. Default `1g`. |
+| `BOBOS_ENV_REGISTRIES` | no | Registry hosts an environment's `image:` may come from. Empty: any. |
+| `BOBOS_ENV_ALLOW_URL_PACKAGES` | no | `1` allows URL, repository and path packages in environments. |
+| `BOBOS_SERVER_MEMORY`, `BOBOS_SERVER_PIDS`, `BOBOS_POSTGRES_MEMORY`, `BOBOS_POSTGRES_PIDS` | no | Container limits. Default `1g`, `512`, `512m`, `256`. |
 
 A secret may also be given as a file: `BOBOS_API_TOKEN_FILE` and `BOBOS_VAULT_KEY_FILE`.
 
@@ -79,7 +84,7 @@ Run as `podman compose exec server bobos-admin <command>`, or with `compose run 
 | `token create` | Prints a new API token. It does not change the running server: the operator puts it in `.env`. |
 | `vault create-key` | Prints a new vault key. |
 | `vault rotate-key --new-key-file <f>` | Encrypts every secret again with a new key. |
-| `doctor` | Checks the database, the engine socket, the sandbox image and its version, and the configuration. Exit code 0 only if all pass. |
+| `doctor` | Checks the database, the engine socket, the sandbox image and its version, and the configuration. Exit code 0 only if all pass. A `WARN` line (a rootful engine) does not fail it. |
 | `backup --out <file>` and `restore --in <file>` | The database content that Bob OS owns, as one file. |
 | `version` | The server version and the schema version. |
 

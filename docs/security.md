@@ -8,18 +8,22 @@ This page says what Bob OS protects, what it does not, and how to lock an instal
 |---|---|
 | Your machine's files | Bob works in a container with its own workspace volume. It cannot see the host's files. |
 | Other sessions | Each session has its own container and volumes. Sandboxes cannot reach each other. |
-| The Bob OS server, the database and the host | The sandbox firewall drops every private, loopback and link-local address, in every network mode. |
-| The firewall rules | Bob runs as uid 1000 without `NET_ADMIN` or `NET_RAW`, so it cannot change the rules. The sandbox checks the rules before Bob starts. |
+| The Bob OS server, the database and the host | With the native sandbox backend (the default), the sandbox firewall drops every private, loopback and link-local address, and the addresses in `BOBOS_EGRESS_BLOCK`, in both network modes. The `agno` backend sets no firewall. |
+| The firewall rules | Bob runs as uid 1000 without `NET_ADMIN` or `NET_RAW`, so it cannot change the rules. The rules are set by a helper container from the server's own sandbox image, never from an environment's image. The sandbox checks the rules before Bob starts. |
+| The machine's resources | Each turn container has memory (no extra swap), CPU and process limits, and a `/tmp` of limited size (`BOBOS_SANDBOX_TMP_SIZE`). Environment image builds have memory and CPU limits. |
+| Root inside the sandbox | The sandbox image has no setuid or setgid files, and containers run with `no-new-privileges` and no capabilities. |
 | Incoming connections | Dropped. |
 
 ## What the sandbox does not isolate
 
 | Not protected | What it means |
 |---|---|
-| Secrets inside the sandbox | Bob and every program it runs can read `BOB_API_KEY`, `GIT_TOKEN` and every secret the agent and the environment name. |
-| The internet in `open` mode | The sandbox can reach every public address, so a secret can leave. |
-| DNS | DNS stays open in every mode. Data can leave through DNS queries. |
-| Names in a `restricted` allow list | Rules apply to addresses resolved when the turn starts. Another site on an allowed address is reachable. |
+| Secrets inside the sandbox | Bob and every program it runs can read `BOB_API_KEY`, `GIT_TOKEN` and every secret the agent and the environment name. The agent's own shell commands can read the model credential. |
+| Secrets on the engine | While a turn runs, anyone who can run `podman inspect` or `docker inspect` on the engine sees the secret values in the container's environment. |
+| Approval against a hostile command | Approval `ask` controls what Bob does. It is enforced inside the sandbox, by the Bob OS runner and Bob. A command that you approved, or that `approval: auto` let run, runs with Bob's rights. The sandbox boundary, not approval, contains such a command. See [Approval](#approval). |
+| The internet in `open` mode | The sandbox can reach every public address, so a secret can leave. That includes a public or VPN address of the host itself unless it is in `BOBOS_EGRESS_BLOCK`. |
+| DNS | DNS stays open in every mode, and it resolves any name, also in `restricted` mode. Data can leave through DNS queries. |
+| Names in a `restricted` allow list | The allow list works by IP address: rules apply to the addresses that a name resolves to when the turn starts. Every other site on such an address is reachable too. Shared CDN addresses make this wide: Bob's model API is on Cloudflare, so every site that Cloudflare serves from the same addresses is reachable on port 443 in every restricted sandbox. |
 | The repository | With `GIT_TOKEN`, Bob can push to every repository the token can reach. |
 | Bob's own judgment | With `approval: auto`, Bob decides alone which actions to take. |
 
@@ -29,9 +33,34 @@ This page says what Bob OS protects, what it does not, and how to lock an instal
 - A value can be set and deleted, never read back, by any surface.
 - A sandbox gets only `BOB_API_KEY`, the secrets that its agent and its environment name, and `GIT_TOKEN` when the session has a repository.
 - Every stored value is replaced with `[secret:NAME]` in the event log, titles and approval requests. Values shorter than 8 characters are refused, so that redaction does not hit ordinary words.
+- Redaction matches the exact value only. A changed form of the value, for example in base64, reversed or split by other text, is not replaced.
 - Redaction protects the log only. It does not stop Bob from using or sending a value.
 
 See [Secrets](guides/secrets.md).
+
+## Approval
+
+With `approval: ask`, Bob asks before it runs a tool, and the request waits for a person. The runner in the sandbox delivers the person's decision to Bob.
+
+The runner, Bob and the commands Bob runs have the same user (uid 1000) in the sandbox. Bob OS protects the runner and Bob from those commands:
+
+- The runner and Bob are not dumpable. Another process of the same user cannot trace them or open their `/proc` entries, such as the runner's input, where the server delivers decisions, or Bob's environment.
+- The hook bridge of bob-agent-sdk does not take decisions. A command that calls it can run the agent's own hooks, but it cannot answer a permission request or change the tool name that a request shows.
+
+These protections stop a command from approving later requests or changing Bob. They do not make an approved command safe. That command runs as Bob, with Bob's secrets and network. Only the sandbox and its network rules contain it.
+
+## What carries over between turns
+
+A session keeps its workspace volume and its home volume. Bob can change both. At the start of each turn, Bob OS resets what could change the next turn:
+
+| Item | At turn start |
+|---|---|
+| `~/.bob` | Cleared, except Bob's conversation store, so that Bob resumes the session's conversation. Rules, skills, modes, settings and MCP files are then only the agent's. |
+| `~/.gitconfig` | Written again. |
+| `.git/config` of the workspace | Rewritten with only plain keys, also at turn end. Bob OS's own git commands run no hooks, pagers, editors or filters, read no global config, and send `GIT_TOKEN` only to the session repository's host. |
+| Session limits | Counted by the server, from the usage of each turn. Nothing in the sandbox changes them. |
+
+The repository files and the rest of the home folder carry over: they are the session's work.
 
 ## The API token
 
@@ -50,7 +79,16 @@ See [Secrets](guides/secrets.md).
 
 ## The server's access to the container engine
 
-The server starts sandbox containers through the Podman or Docker socket of the host. Access to that socket is access to the host user's containers. On rootless Podman, only root inside the server container can open the user's socket, so the server runs as root in its container. That root has no more rights than the host user who runs Podman. The sandboxes do not run as root.
+The server starts sandbox containers through the Podman or Docker socket of the host. Access to that socket is access to the engine. The server runs as root in its container, because only root there can open the socket. The sandboxes do not run as root. What a process that takes over the server container can do depends on the engine:
+
+| Engine | `podman info` shows | Control over the host |
+|---|---|---|
+| Rootless Podman | `rootless: true` | The host user who runs Podman: that user's containers and files, no more. |
+| Rootful Podman, Docker | `rootless: false` | Root: the engine runs as root, and it can start a container that mounts any host folder. |
+
+A default `podman machine` on macOS can be rootful. `bobos local up` and `bobos-admin doctor` print a warning when the engine is rootful. Use rootless Podman on a server; see [Deploy](operate/deploy.md#rootless-or-rootful-engine).
+
+The server and Postgres containers run with `no-new-privileges`, without capabilities (Postgres keeps the five that its entrypoint needs), and with memory and process limits. The server's root file system is read-only.
 
 A later version moves the sandboxes behind a separate runner, so that the server needs no socket.
 
@@ -59,7 +97,7 @@ A later version moves the sandboxes behind a separate runner, so that the server
 | Mode | Use it for |
 |---|---|
 | `open` | Agents that need any public site, with secrets you accept could leave. |
-| `restricted` | Agents with valuable secrets: allow only the hosts the work needs. |
+| `restricted` | Agents with valuable secrets: allow only the hosts the work needs, on TCP ports 80 and 443 or one named port. |
 
 See [Environment reference](reference/environment.md#network) for the exact rules.
 
@@ -71,8 +109,11 @@ See [Environment reference](reference/environment.md#network) for the exact rule
 - [ ] Keep `.env` at mode 0600, and keep a copy of `BOBOS_VAULT_KEY` apart from the server and the backups.
 - [ ] Give the API token only to people who may see every session and secret name.
 - [ ] Use a fine-grained `GIT_TOKEN` that reaches only the repositories you give to agents.
+- [ ] Set `BOBOS_EGRESS_BLOCK` to the server's public and VPN addresses and to the internal networks that are not in a private range.
+- [ ] Set `BOBOS_ENV_REGISTRIES` to the registries you trust, and leave `BOBOS_ENV_ALLOW_URL_PACKAGES` off.
 - [ ] Use `network.mode: restricted` for environments whose agents hold valuable secrets.
 - [ ] Keep `approval: ask` for agents that run commands on code you care about, and add hooks that refuse dangerous commands.
 - [ ] Set `limits` on every agent.
+- [ ] Set `BOBOS_MAX_SANDBOXES` to the number of sandboxes your host can run at once (default 8).
 - [ ] Back up the database regularly with `bobos-admin backup`.
 - [ ] Never set `BOBOS_FAKE_BOB` or `BOBOS_ALLOW_VERSION_MISMATCH` in production.

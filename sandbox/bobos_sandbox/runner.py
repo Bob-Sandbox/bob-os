@@ -19,7 +19,12 @@ the whole turn the same way.
 The session data (Bob session id and directory, the workspace record) is also kept
 on the home volume, in `$HOME/.bobos/native-session.json`, after every change. A
 turn that was cut off can therefore be resumed by the next turn even if the host
-never received its result.
+never received its result. The agent can write to that file, so it only fills in
+what the host's record lacks; it never overrides the host, and it holds no limits.
+
+The runner makes itself non-dumpable at start (`prctl(PR_SET_DUMPABLE, 0)`): the
+commands Bob runs have the same uid, and must not ptrace the runner or reach its
+`/proc` entries, such as its stdin, where the host delivers approval decisions.
 """
 
 from __future__ import annotations
@@ -61,14 +66,28 @@ def save_volume_state(data: Dict[str, Any]) -> None:
 
 
 def merge_session_data(host: Dict[str, Any], volume: Dict[str, Any]) -> Dict[str, Any]:
-    """The session data for this turn: the host's record, overridden by the volume's.
+    """The session data for this turn: the host's record, with the volume's copy for keys it lacks.
 
-    The runner writes the volume copy during a turn, so it is never older than the
-    host's copy; it is newer when the host lost the previous turn's result.
+    The volume copy matters when the host lost the first turn's result (no Bob session id
+    yet). The agent can write to it, so it never replaces what the host sent.
     """
-    data = {k: v for k, v in host.items() if k in protocol.SESSION_KEYS}
-    data.update({k: v for k, v in volume.items() if k in protocol.SESSION_KEYS})
+    data = {k: v for k, v in volume.items() if k in protocol.SESSION_KEYS}
+    data.update({k: v for k, v in host.items() if k in protocol.SESSION_KEYS and v not in (None, "", {})})
     return data
+
+
+PR_SET_DUMPABLE = 4
+
+
+def make_undumpable() -> bool:
+    """`prctl(PR_SET_DUMPABLE, 0)`: no ptrace and no /proc/<pid> access from other uid-1000 processes."""
+    import ctypes
+
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == 0
+    except (OSError, AttributeError):
+        return False  # Not Linux (unit tests on a Mac).
 
 
 # Limits for what one message carries. The event log keeps 16 KB of a tool result anyway.
@@ -145,6 +164,7 @@ class Runner:
         self.decisions: Dict[str, asyncio.Future] = {}
         self.turn_task: Optional[asyncio.Task] = None
         self.stop_reason_override: Optional[str] = None
+        self.stop_error: Optional[str] = None
         self.warnings: List[str] = []
         self.host_gone = False
 
@@ -224,6 +244,9 @@ class Runner:
             return
         if warning:
             self.warnings.append(warning)
+            # The runner stopped the turn itself (silent host, time limit, SIGTERM, closed input):
+            # an error that says why, not an interrupt.
+            self.stop_error = self.stop_error or warning
         self.stop_reason_override = "cancelled"
         self.turn_task.cancel()
 
@@ -325,6 +348,9 @@ class Runner:
         output = turn.output
         if status == "cancelled" or (self.stop_reason_override and not output.get("stop_reason")):
             output["stop_reason"] = self.stop_reason_override or "cancelled"
+        if self.stop_error and status != "error":
+            # Bob's usage so far is in the output (Turn reads it when it is cancelled).
+            status, error = "error", self.stop_error
         if self.warnings:
             output["warnings"] = [*output.get("warnings", []), *self.warnings]
         cap_output(output)
@@ -338,6 +364,8 @@ class Runner:
 
 
 def main() -> int:
+    if not make_undumpable() and sys.platform.startswith("linux"):
+        print("bobos runner: could not make the runner non-dumpable", file=sys.stderr)
     # Only protocol lines may reach the host on stdout. Everything else written to
     # stdout (Bob, git, libraries) goes to stderr instead.
     protocol_fd = os.dup(1)

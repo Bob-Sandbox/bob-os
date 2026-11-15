@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { egressBlock, hostAddresses } from "../src/lib/engine.js";
 import { parseEnv } from "../src/lib/envfile.js";
 import { runCli, tempHome } from "./helpers.js";
 import { startMockServer, type MockServer } from "./mock-server.js";
@@ -72,7 +73,10 @@ describe("bobos local up --dry-run", () => {
       { argv: ["podman", ...compose("up", "-d").split(" ")], cwd: dir },
     ]);
     const envText = plan.files.find((f: any) => f.path.endsWith(".env")).content;
-    expect(parseEnv(envText)).toEqual({
+    // This machine's own non-private addresses (none on a plain CI runner).
+    const { BOBOS_EGRESS_BLOCK: block, ...written } = parseEnv(envText);
+    expect(block).toBe(egressBlock("", hostAddresses()) || undefined);
+    expect(written).toEqual({
       COMPOSE_PROJECT_NAME: STACK,
       BOBOS_VERSION: "0.2.0",
       BOBOS_API_TOKEN: "<generated>",
@@ -441,12 +445,12 @@ describe("bobos local down, status, path, upgrade", () => {
     const { cli, port, dir } = setup();
     expect((await cli(["local", "upgrade", "--stack", STACK])).stderr).toMatch(/no local stack/);
     await cli(["local", "up", "--stack", STACK, "--port", port, "--version", "0.2.0"]);
-    const r = await cli(["local", "upgrade", "--stack", STACK, "--version", "0.2.1", "--dry-run"]);
+    const r = await cli(["local", "upgrade", "--stack", STACK, "--version", "0.3.0", "--dry-run"]);
     expect(r.code).toBe(0);
     const plan = JSON.parse(r.stdout);
-    expect(plan.version).toBe("0.2.1");
+    expect(plan.version).toBe("0.3.0");
     expect(plan.commands.map((c: any) => c.argv.at(-1))).toEqual(["pull", "-d"]);
-    expect(parseEnv(plan.files.find((f: any) => f.path.endsWith(".env")).content)).toMatchObject({ BOBOS_VERSION: "0.2.1", BOBOS_PORT: port, BOBOS_API_TOKEN: "<kept>" });
+    expect(parseEnv(plan.files.find((f: any) => f.path.endsWith(".env")).content)).toMatchObject({ BOBOS_VERSION: "0.3.0", BOBOS_PORT: port, BOBOS_API_TOKEN: "<kept>" });
     expect(parseEnv(readFileSync(join(dir, ".env"), "utf8")).BOBOS_VERSION).toBe("0.2.0");
   });
 });

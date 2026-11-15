@@ -13,9 +13,13 @@ Where each part goes (`HOME` is the checkpointed native root in a sandbox):
 | MCP servers | ACP session options, in memory | Values after `${NAME}` expansion can hold secrets, which must not be written to disk |
 | hooks | SDK hook callbacks that run the commands | The SDK's hook bridge, in `$HOME/.bob/settings/settings.json` (`hook_scope="global"`); no file in the repository |
 
-Files are replaced on every turn. Only paths listed in the previous turn's
-manifest (`$HOME/.bobos/installed.json`) are removed, and a file that exists
-but was not written by Bob OS is never overwritten.
+Files are replaced on every turn. The home volume outlives a turn and Bob can write to it,
+so at the start of every turn `$HOME/.bob` is cleared down to what Bob needs to resume its
+conversation (`BOB_STATE_KEPT`): rules, skills, settings, MCP and modes files are then exactly
+what the definition gives. `$HOME/.gitconfig` is always rewritten. In the workspace, only paths
+listed in the previous turn's manifest (`$HOME/.bobos/installed.json`) are removed, and only
+when they are inside `.bob/agents/`; a file there that was not written by Bob OS is never
+overwritten.
 """
 
 from __future__ import annotations
@@ -43,6 +47,9 @@ _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 HOOK_TIMEOUT_SECONDS = 60.0
 MAX_HOOK_TIMEOUT_SECONDS = 600.0
 MAX_DEFINITION_BYTES = 700 * 1024
+# What stays in $HOME/.bob from one turn to the next: Bob's conversation store, so that a
+# turn resumes the session's conversation. Everything else there is removed at turn start.
+BOB_STATE_KEPT = ("bob.db", "bob.db-shm", "bob.db-wal", "db", "tmp", "installation_id", "logs")
 
 
 class DefinitionError(ValueError):
@@ -349,6 +356,49 @@ def _write(path: Path, text: str, mode: Optional[int] = None) -> None:
     os.replace(temporary, path)
 
 
+def _remove(target: Path) -> None:
+    """Remove a file, a link (never what it points to) or a real folder."""
+    if target.is_symlink() or not target.is_dir():
+        target.unlink(missing_ok=True)
+    else:
+        shutil.rmtree(target, ignore_errors=True)
+
+
+def reset_bob_home(home: Path) -> None:
+    """Clear `$HOME/.bob` down to `BOB_STATE_KEPT`, so nothing an earlier turn put there stays active."""
+    bob = home / ".bob"
+    if bob.is_symlink() or (bob.exists() and not bob.is_dir()):
+        bob.unlink()
+    if not bob.exists():
+        return
+    for entry in bob.iterdir():
+        if entry.name not in BOB_STATE_KEPT or entry.is_symlink():
+            _remove(entry)
+
+
+def _stale_paths(manifest: Path, root: Path) -> list[Path]:
+    """The paths of the previous turn's manifest that are direct entries of `root`, deepest first.
+
+    The manifest is on the home volume, which Bob can write: anything outside `root`, or under a
+    link, is ignored.
+    """
+    try:
+        listed = json.loads(manifest.read_text()) if manifest.is_file() and not manifest.is_symlink() else []
+    except (OSError, ValueError):
+        listed = []
+    if not isinstance(listed, list) or root.is_symlink() or not root.is_dir():
+        return []
+    real = root.resolve()
+    paths = []
+    for item in listed:
+        if not isinstance(item, str):
+            continue
+        target = Path(item)
+        if target.parent == root and target.parent.resolve() == real and target.name not in ("", ".", ".."):
+            paths.append(target)
+    return paths
+
+
 def materialize(agent: Any, *, home: Path, workspace: Any) -> Layout:
     """Write the agent's files for one turn. `workspace` is a `Workspace` (for subagents and excludes)."""
     files: dict[str, str] = dict(agent.files or {})
@@ -357,14 +407,11 @@ def materialize(agent: Any, *, home: Path, workspace: Any) -> Layout:
         raise DefinitionError(f"Agent files are {size} bytes; the limit is {MAX_DEFINITION_BYTES}")
     paths = {path: safe_relative(path) for path in files}
 
+    reset_bob_home(home)
     manifest_path = home / ".bobos" / "installed.json"
-    previous: list[str] = json.loads(manifest_path.read_text()) if manifest_path.exists() else []
-    for stale in sorted(previous, key=len, reverse=True):
-        target = Path(stale)
-        if target.is_dir() and not target.is_symlink():
-            shutil.rmtree(target, ignore_errors=True)
-        else:
-            target.unlink(missing_ok=True)
+    previous = [str(t) for t in _stale_paths(manifest_path, workspace.path / ".bob" / "agents")]
+    for stale in previous:
+        _remove(Path(stale))
     installed: list[str] = []
     try:
         return _materialize(agent, files, paths, home, workspace, previous, installed)
@@ -403,7 +450,7 @@ def _materialize(
 
     # Skills.
     for skill in agent.skills or []:
-        if not _SLUG.match(skill) or len(skill) > 64:
+        if not _SLUG.fullmatch(skill) or len(skill) > 64:
             raise DefinitionError(f"Invalid skill name {skill!r}: use lowercase letters, digits and single dashes")
         prefix = f"skills/{skill}/"
         members = [p for p in files if p.startswith(prefix)]
@@ -425,7 +472,7 @@ def _materialize(
     excluded: list[str] = []
     warnings: list[str] = []
     for name in agent.subagents or []:
-        if not _SUBAGENT.match(name):
+        if not _SUBAGENT.fullmatch(name):
             raise DefinitionError(f"Invalid subagent name {name!r}")
         source = f"agents/{name}.md"
         if source not in files:
@@ -453,10 +500,12 @@ def _materialize(
     if rule:
         install(home / ".bob" / "rules" / WORKSPACE_RULE, rule)
 
-    # Bob can commit by itself; give its commits the same author.
+    # Bob can commit by itself; give its commits the same author. Always rewritten: an earlier
+    # turn may have changed it.
     gitconfig = home / ".gitconfig"
-    if not gitconfig.exists():
-        _write(gitconfig, "[user]\n\tname = Bob OS\n\temail = bobos@localhost\n")
+    if gitconfig.is_symlink() or gitconfig.is_dir():
+        _remove(gitconfig)
+    _write(gitconfig, "[user]\n\tname = Bob OS\n\temail = bobos@localhost\n")
 
     hooks: dict[str, list[tuple[Optional[str], str, float]]] = {}
     for event, entries in (agent.hooks or {}).items():

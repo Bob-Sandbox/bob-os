@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { buildPlan, redactEnv } from "../src/commands/local.js";
 import { bundleFiles, composeArgs, composeFiles, composeProvider, parseComposePs } from "../src/lib/compose.js";
-import { environmentImages, stackNames } from "../src/lib/engine.js";
+import { egressBlock, environmentImages, stackNames } from "../src/lib/engine.js";
 
 const BUNDLE = resolve(import.meta.dirname, "fixtures", "deploy");
 
@@ -94,5 +94,16 @@ describe("environmentImages", () => {
       "bobos-cli-test-env-node:abc",
     ]);
     expect(environmentImages("bobos", listed)).toEqual(["localhost/bobos-env-python-dev:1"]);
+  });
+});
+
+describe("egress block list", () => {
+  it("adds this machine's addresses that the firewall does not drop, and keeps the operator's entries", () => {
+    const addresses = ["192.168.1.20", "10.0.0.5", "9.12.34.56", "172.20.1.1", "100.64.3.4", "203.0.114.7", "not-ip"];
+    expect(egressBlock("", addresses)).toBe("9.12.34.56,203.0.114.7");
+    expect(egressBlock(undefined, ["192.168.1.20"])).toBe("");
+    // Operator entries stay first; an address already listed is not added again.
+    expect(egressBlock("198.51.99.0/24, 9.12.34.56", addresses)).toBe("198.51.99.0/24,9.12.34.56,203.0.114.7");
+    expect(egressBlock("9.12.34.56/32", ["9.12.34.56"])).toBe("9.12.34.56/32");
   });
 });

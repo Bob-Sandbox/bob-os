@@ -1,7 +1,7 @@
 # Documentation: docs/operate/release-and-pipeline.md
 # Starts the deployment bundle (deploy/) on the runner's Docker with the images just built and fake
-# Bob, then runs e2e/api-smoke.sh and the acceptance script e2e/run.sh against it
-# (docs/DISTRIBUTION.md section 6). Runs after images.yml on main, by hand with an image tag, and
+# Bob, then runs e2e/api-smoke.sh, the acceptance script e2e/run.sh and the security regression
+# suite e2e/security/run.py against it (docs/DISTRIBUTION.md section 6). Runs after images.yml on main, by hand with an image tag, and
 # from release.yml.
 name: e2e
 
@@ -125,6 +125,8 @@ jobs:
           BOBOS_PORT=7700
           BOBOS_SANDBOX_BACKEND=native
           BOBOS_FAKE_BOB=1
+          BOBOS_MAX_SANDBOXES=2
+          BOBOS_EGRESS_BLOCK=1.1.1.1/32
           ENV
           sed -i 's/^ *//' deploy/.env
           echo "BOBOS_API_TOKEN=$token" >> "$GITHUB_ENV"
@@ -149,6 +151,9 @@ jobs:
         run: sh e2e/api-smoke.sh
       - name: Acceptance test
         run: sh e2e/run.sh
+      # e2e/security/README.md. Needs BOBOS_MAX_SANDBOXES=2 and 1.1.1.1/32 in BOBOS_EGRESS_BLOCK (above).
+      - name: Security regression suite
+        run: python3 e2e/security/run.py
 
       - name: Collect logs
         if: failure()
