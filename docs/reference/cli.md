@@ -74,7 +74,7 @@ Global options go before or after the command, except `--json` (see [Output](#ou
 
 | Command | Options | Does |
 |---|---|---|
-| `sessions start <agent>` | `-m, --message <text>`, `--repo <url>`, `--ref <ref>`, `--env <environment>`, `--title <title>`, `--agent-version <n>`, `--connect` | Starts a session. See [Run sessions](../guides/run-sessions.md#start-a-session). |
+| `sessions start <agent>` | `-m, --message <text>`, `--repo <url>`, `--ref <ref>`, `--push <branches\|session\|all\|off>`, `--read-only`, `--env <environment>`, `--title <title>`, `--agent-version <n>`, `--connect` | Starts a session. See [Run sessions](../guides/run-sessions.md#start-a-session). |
 | `sessions list` | `--agent <agent>`, `--state <running\|idle\|ended>`, `--limit <n>` | Lists sessions, newest first. |
 | `sessions get <id>` | | Shows a session and its pending approvals. |
 | `sessions connect <id>` | | Attaches the terminal: follow, talk, approve. |
@@ -84,7 +84,7 @@ Global options go before or after the command, except `--json` (see [Output](#ou
 | `sessions deny <id> <approval-id>` | | Refuses it. |
 | `sessions events <id>` | `--after <seq>` (default 0), `-f, --follow` | Prints the event log. With `--follow` and piped output, one JSON event per line. |
 | `sessions result <id>` | `--patch` | Shows the answer, the usage, the branch and the changed files; `--patch` adds the diff. |
-| `sessions push <id>` | | Commits pending changes and pushes the session branch. Needs `GIT_TOKEN` in the vault. |
+| `sessions push <id>` | | Commits pending changes and pushes the session branch through the git proxy. Needs `GIT_TOKEN` in the vault; refused for a read-only session. |
 | `sessions archive <id>` | | Ends a session for good and deletes its volumes. Its events stay readable. |
 
 ## Local stack

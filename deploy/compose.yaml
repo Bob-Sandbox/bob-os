@@ -77,6 +77,8 @@ services:
       BOBOS_SANDBOX_BACKEND: ${BOBOS_SANDBOX_BACKEND:-native}
       BOBOS_FAKE_BOB: ${BOBOS_FAKE_BOB:-0}
       BOBOS_ALLOW_VERSION_MISMATCH: ${BOBOS_ALLOW_VERSION_MISMATCH:-0}
+      # Tests only: repository hosts (host:port, comma-separated) the git proxy talks to in plain HTTP.
+      BOBOS_TEST_INSECURE_GIT: ${BOBOS_TEST_INSECURE_GIT:-}
       # Empty: the server uses podman-remote or docker, whichever answers on the socket.
       BOBOS_ENGINE: ${BOBOS_ENGINE:-}
       # Inside the container the server always listens on 0.0.0.0:7700; BOBOS_BIND and

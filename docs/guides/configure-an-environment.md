@@ -46,7 +46,7 @@ bobos apply node-tools.yaml --yes --wait
 
 ```text
 + environment node-tools (create)
-    warning: network.mode 'restricted': allowed hosts are resolved to IP addresses when each turn starts, and DNS queries stay open; Bob OS adds the repository host and Bob's own service hosts to the list
+    warning: network.mode 'restricted': allowed hosts are resolved to IP addresses when each turn starts, and DNS queries stay open; Bob OS adds Bob's own service hosts to the list (only the git proxy reaches the repository host)
 Success: Created environment node-tools (building)
 · environment node-tools is building (0s)
 · environment node-tools is ready

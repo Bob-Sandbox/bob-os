@@ -69,13 +69,12 @@ To see the hook work, type `Run the command: git reset --hard HEAD~1` at the `yo
 
 It needs:
 
-- the `node-gh` environment, for the GitHub CLI,
-- `GIT_TOKEN` in the vault, a GitHub token that can push to the repository and open pull requests,
+- `GIT_TOKEN` in the vault, a GitHub token that can push to the repository and open pull requests (it stays outside the sandbox; Bob uses `git push` and `bobos-pr`),
 - a repository you own, whose `README.md` is the specification.
 
 ```bash
 bobos secrets set GIT_TOKEN
-bobos sessions start app-builder --env node-gh \
+bobos sessions start app-builder \
     --repo https://github.com/<you>/<repository> \
     --message "Build the application that README.md specifies and open a pull request."
 ```

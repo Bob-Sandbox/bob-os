@@ -65,7 +65,7 @@ The build runs `apt-get`, `pip` and `npm` as root, removes the setuid and setgid
 | Mode | The sandbox can reach |
 |---|---|
 | `open` | Every public IPv4 address. |
-| `restricted` | Only TCP, to the addresses that the `allow` hosts resolve to when each turn starts and to the public CIDRs in `allow`, on ports 80 and 443 (or the one port of a `host:port` entry); the session's repository host on port 443 (or its URL's port); and Bob's service hosts on port 443: `api.us-east.bob.ibm.com`, `bob.ibm.com`, `iam.platform.saas.ibm.com`, `iam.cloud.ibm.com` (and the hosts of `BOB_GATEWAY_URL` and `BOB_WEB_LOGIN_URL` when the environment sets them). |
+| `restricted` | Only TCP, to the addresses that the `allow` hosts resolve to when each turn starts and to the public CIDRs in `allow`, on ports 80 and 443 (or the one port of a `host:port` entry); and Bob's service hosts on port 443: `api.us-east.bob.ibm.com`, `bob.ibm.com`, `iam.platform.saas.ibm.com`, `iam.cloud.ibm.com` (and the hosts of `BOB_GATEWAY_URL` and `BOB_WEB_LOGIN_URL` when the environment sets them). The session's repository host is not on this list: only the turn's git proxy reaches it (see [Security](../security.md)), so Bob's own commands cannot connect to it unless `allow` names it. |
 
 The allow list works by address, not by name: every other site on an allowed address is reachable on the same ports. Bob's model API is on shared Cloudflare addresses, so other sites on those addresses are reachable on port 443 in every restricted sandbox.
 
@@ -78,7 +78,7 @@ In both modes:
 | Incoming connections | Dropped. |
 | Check before Bob starts | The sandbox checks that the rules are in place. If the check fails, the turn ends and Bob does not run. |
 
-`apply` of a restricted environment shows this warning: `network.mode 'restricted': allowed hosts are resolved to IP addresses when each turn starts, and DNS queries stay open; Bob OS adds the repository host and Bob's own service hosts to the list`.
+`apply` of a restricted environment shows this warning: `network.mode 'restricted': allowed hosts are resolved to IP addresses when each turn starts, and DNS queries stay open; Bob OS adds Bob's own service hosts to the list (only the git proxy reaches the repository host)`.
 
 ## Custom base image and version
 

@@ -18,20 +18,34 @@ This page says what Bob OS protects, what it does not, and how to lock an instal
 
 | Not protected | What it means |
 |---|---|
-| Secrets inside the sandbox | Bob and every program it runs can read `BOB_API_KEY`, `GIT_TOKEN` and every secret the agent and the environment name. The agent's own shell commands can read the model credential. |
+| Secrets inside the sandbox | Bob and every program it runs can read `BOB_API_KEY` and every secret the agent and the environment name. The agent's own shell commands can read the model credential. `GIT_TOKEN` is not in the sandbox (see [The repository](#the-repository)). |
 | Secrets on the engine | While a turn runs, anyone who can run `podman inspect` or `docker inspect` on the engine sees the secret values in the container's environment. |
 | Approval against a hostile command | Approval `ask` controls what Bob does. It is enforced inside the sandbox, by the Bob OS runner and Bob. A command that you approved, or that `approval: auto` let run, runs with Bob's rights. The sandbox boundary, not approval, contains such a command. See [Approval](#approval). |
 | The internet in `open` mode | The sandbox can reach every public address, so a secret can leave. That includes a public or VPN address of the host itself unless it is in `BOBOS_EGRESS_BLOCK`. |
 | DNS | DNS stays open in every mode, and it resolves any name, also in `restricted` mode. Data can leave through DNS queries. |
 | Names in a `restricted` allow list | The allow list works by IP address: rules apply to the addresses that a name resolves to when the turn starts. Every other site on such an address is reachable too. Shared CDN addresses make this wide: Bob's model API is on Cloudflare, so every site that Cloudflare serves from the same addresses is reachable on port 443 in every restricted sandbox. |
-| The repository | With `GIT_TOKEN`, Bob can push to every repository the token can reach. |
+| The repository | Bob can push to the session's repository what its push rule allows (`branches` by default), and open pull requests from those branches. The git proxy uses the whole token: with push rule `all`, Bob can do whatever the token permits in that repository. |
 | Bob's own judgment | With `approval: auto`, Bob decides alone which actions to take. |
+
+## The repository
+
+The git token never enters the sandbox. Each turn of a session with a repository has a git proxy: a small helper container, started from the server's own sandbox image, that shares the turn's network namespace but not its process namespace. It runs as its own user (uid 64000), with no capabilities, no volumes, a read-only root and no engine log. Only it gets `GIT_TOKEN` (and `GIT_USERNAME`, default `x-access-token`), in its env file. It listens on `127.0.0.1:7801` in the turn's namespace, and Bob's `~/.gitconfig` sends the repository's URL there, so a plain `git push` works.
+
+| Protected | How |
+|---|---|
+| The token | Not in the sandbox's environment, in `/proc`, on the volumes or in the turn container's engine settings. The turn cannot see, trace or signal the proxy's process. The proxy never puts the token in a response, an event or a log. |
+| Where the token goes | Only to the session repository's host (and `api.github.com` for github.com), over HTTPS with certificate checks, to the addresses the firewall allowed when the turn started. The proxy follows no redirect. |
+| What the proxy serves | Only git smart HTTP of the session repository (`info/refs`, `git-upload-pack`, `git-receive-pack`) and, for GitHub and GitHub Enterprise, creating, listing and reading its pull requests. Everything else gets 403. |
+| What Bob can push | The session's push rule: `branches` (the default: branches only, no tags, no deletes, never the branch the session started from), `session` (only `bobos/<id>`, no delete), `all` (whatever the token permits) or `off` (nothing, and no pull requests). The proxy reads the ref updates before it forwards a push. A pull request needs a head branch that the rule allows. |
+| Who reaches the git host | The firewall lets only the proxy's user reach the git host's addresses, in every network mode, and nothing else. In `restricted` mode Bob's own commands cannot reach the git host unless the environment's `allow` names it. |
+
+Each push, refused push and new pull request is a session event (`repository.pushed`, `repository.push_refused`, `repository.pull_request`). The vault is read at each turn start, so a new `GIT_TOKEN` applies at the next turn. Without a firewall (the `agno` backend) there is no proxy, and the sandbox's git has no credentials.
 
 ## Secrets
 
 - The server encrypts each value with the vault key before it stores it. The key is a server setting (`BOBOS_VAULT_KEY`); no client holds it.
 - A value can be set and deleted, never read back, by any surface.
-- A sandbox gets only `BOB_API_KEY`, the secrets that its agent and its environment name, and `GIT_TOKEN` when the session has a repository.
+- A sandbox gets only `BOB_API_KEY` and the secrets that its agent and its environment name. `GIT_TOKEN` and `GIT_USERNAME` go to the turn's git proxy only (see [The repository](#the-repository)).
 - Every stored value is replaced with `[secret:NAME]` in the event log, titles and approval requests. Values shorter than 8 characters are refused, so that redaction does not hit ordinary words.
 - Redaction matches the exact value only. A changed form of the value, for example in base64, reversed or split by other text, is not replaced.
 - Redaction protects the log only. It does not stop Bob from using or sending a value.
@@ -57,7 +71,7 @@ A session keeps its workspace volume and its home volume. Bob can change both. A
 |---|---|
 | `~/.bob` | Cleared, except Bob's conversation store, so that Bob resumes the session's conversation. Rules, skills, modes, settings and MCP files are then only the agent's. |
 | `~/.gitconfig` | Written again. |
-| `.git/config` of the workspace | Rewritten with only plain keys, also at turn end. Bob OS's own git commands run no hooks, pagers, editors or filters, read no global config, and send `GIT_TOKEN` only to the session repository's host. |
+| `.git/config` of the workspace | Rewritten with only plain keys, also at turn end. Bob OS's own git commands run no hooks, pagers, editors or filters, and read no global config. No git configuration holds a credential. |
 | Session limits | Counted by the server, from the usage of each turn. Nothing in the sandbox changes them. |
 
 The repository files and the rest of the home folder carry over: they are the session's work.
@@ -108,7 +122,7 @@ See [Environment reference](reference/environment.md#network) for the exact rule
 - [ ] Open only the proxy's port in the firewall.
 - [ ] Keep `.env` at mode 0600, and keep a copy of `BOBOS_VAULT_KEY` apart from the server and the backups.
 - [ ] Give the API token only to people who may see every session and secret name.
-- [ ] Use a fine-grained `GIT_TOKEN` that reaches only the repositories you give to agents.
+- [ ] Use a fine-grained `GIT_TOKEN` that reaches only the repositories you give to agents, and keep the default push rule `branches` (or `--read-only`) unless a session must push more.
 - [ ] Set `BOBOS_EGRESS_BLOCK` to the server's public and VPN addresses and to the internal networks that are not in a private range.
 - [ ] Set `BOBOS_ENV_REGISTRIES` to the registries you trust, and leave `BOBOS_ENV_ALLOW_URL_PACKAGES` off.
 - [ ] Use `network.mode: restricted` for environments whose agents hold valuable secrets.
