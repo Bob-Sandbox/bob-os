@@ -51,7 +51,7 @@ export function Secrets() {
           </Field>
         </div>
         <div className="muted small">
-          <code>GIT_TOKEN</code> lets Bob clone, push and open pull requests in a session's repository. <code>GIT_USERNAME</code> is optional (default <code>x-access-token</code>). Only the git proxy of a session with a repository uses them, and they never enter the sandbox.
+          <code>GIT_TOKEN</code>, with the optional <code>GIT_USERNAME</code> (default <code>x-access-token</code>), lets Bob clone, push and open pull requests in a session's repository. Only the git proxy of a session with a repository uses them, and they never enter the sandbox.
         </div>
         <div className="form-actions">
           <Button variant="primary" type="submit" disabled={!nameOk || !value || save.busy}>{save.busy ? "Saving…" : list.some((s) => s.name === name) ? "Replace the value" : "Set secret"}</Button>
