@@ -114,6 +114,9 @@ class Settings:
     env_allow_url_packages: bool = False
     # Live sandboxes (running turns) at most; a turn beyond it is refused with HTTP 429.
     max_sandboxes: int = 8
+    # Tests only: repository hosts (`host:port`) that the git proxy talks to in plain HTTP
+    # (BOBOS_TEST_INSECURE_GIT, comma-separated).
+    test_insecure_git: tuple[str, ...] = ()
 
     @property
     def sandbox_prefix(self) -> str:
@@ -193,4 +196,5 @@ class Settings:
             env_registries=tuple(_list(env.get("BOBOS_ENV_REGISTRIES"))),
             env_allow_url_packages=_bool(env.get("BOBOS_ENV_ALLOW_URL_PACKAGES")),
             max_sandboxes=max_sandboxes,
+            test_insecure_git=tuple(_list(env.get("BOBOS_TEST_INSECURE_GIT"))),
         )

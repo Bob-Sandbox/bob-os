@@ -46,7 +46,7 @@ RESTRICTED_WARNING = (
 )
 RESTRICTED_NATIVE_NOTE = (
     "network.mode 'restricted': allowed hosts are resolved to IP addresses when each turn starts, and DNS "
-    "queries stay open; Bob OS adds the repository host and Bob's own service hosts to the list"
+    "queries stay open; Bob OS adds Bob's own service hosts to the list (only the git proxy reaches the repository host)"
 )
 # The hosts Bob Shell 2.1.0 needs, added to every restricted allow list. Found by reading the
 # @ibm/bob bundle in the sandbox image: the gateway default `https://api.us-east.bob.ibm.com`
@@ -56,17 +56,19 @@ RESTRICTED_NATIVE_NOTE = (
 BOB_HOSTS = ("api.us-east.bob.ibm.com", "bob.ibm.com", "iam.platform.saas.ibm.com", "iam.cloud.ibm.com")
 
 
-def sandbox_network(spec: dict[str, Any], repository: dict | None, env: dict[str, str]) -> Any:
-    """The native sandbox network for a session in this environment."""
+def sandbox_network(spec: dict[str, Any], env: dict[str, str]) -> Any:
+    """The native sandbox network for a session in this environment.
+
+    The repository host is not added: only the turn's git proxy reaches it (bobos_sandbox.egress)."""
     from urllib.parse import urlparse
 
     network = spec.get("network") or {}
     if network.get("mode") != "restricted":
         return "isolated"
     allow = list(network.get("allow") or [])
-    # Bob's hosts and the repository host: HTTPS only (or the URL's own port).
+    # Bob's hosts: HTTPS only (or the URL's own port).
     extra = [f"{host}:443" for host in BOB_HOSTS]
-    for url in (env.get("BOB_GATEWAY_URL"), env.get("BOB_WEB_LOGIN_URL"), (repository or {}).get("url")):
+    for url in (env.get("BOB_GATEWAY_URL"), env.get("BOB_WEB_LOGIN_URL")):
         parsed = urlparse(url) if url else None
         if parsed and parsed.hostname:
             extra.append(f"{parsed.hostname}:{parsed.port or (80 if parsed.scheme == 'http' else 443)}")
