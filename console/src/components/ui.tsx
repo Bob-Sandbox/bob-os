@@ -102,14 +102,19 @@ export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: { id: 
 
 export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  // onClose is often a new function on each render of the parent (a page that polls renders
+  // every few seconds): keep the latest in a ref, so the first field is focused only once and
+  // a re-render does not take the focus away (and close an open menu).
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") close.current();
     };
     document.addEventListener("keydown", onKey);
     ref.current?.querySelector<HTMLElement>("input, textarea, .select-trigger, button.btn-primary")?.focus();
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`modal${wide ? " modal-wide" : ""}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
@@ -205,12 +210,15 @@ export function Select<T extends string>({ value, onChange, options, placeholder
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(-1);
+  // null: the chosen row (or the first that can be chosen), worked out at render time, so it
+  // follows a value that changed after the event handler was made.
+  const [activeRow, setActive] = useState<number | null>(null);
   const [place, setPlace] = useState<Placement>();
   // Scroll the active row into view only when the keyboard moved it, not under the mouse.
   const scrollToActive = useRef(false);
   const typed = useRef({ query: "", at: 0 });
   const selected = options.findIndex((o) => o.value === value);
+  const active = activeRow ?? (selected >= 0 && !options[selected].disabled ? selected : edgeEnabled(options, 1));
 
   const close = useCallback((refocus: boolean) => {
     setOpen(false);
@@ -221,8 +229,7 @@ export function Select<T extends string>({ value, onChange, options, placeholder
 
   const show = (at?: number) => {
     closeOpenMenu?.();
-    const start = at ?? (selected >= 0 && !options[selected].disabled ? selected : edgeEnabled(options, 1));
-    setActive(start);
+    setActive(at ?? null);
     scrollToActive.current = true;
     setOpen(true);
   };
@@ -424,13 +431,20 @@ export function Select<T extends string>({ value, onChange, options, placeholder
               role="option"
               aria-selected={i === selected}
               aria-disabled={o.disabled || undefined}
+              aria-labelledby={o.hint ? `${optionId(i)}-label` : undefined}
+              aria-describedby={o.hint ? `${optionId(i)}-hint` : undefined}
               className={`select-option${i === active ? " select-option-active" : ""}${o.disabled ? " select-option-disabled" : ""}`}
-              onMouseMove={() => !o.disabled && i !== active && setActive(i)}
+              onMouseMove={(e) => {
+                // The browser also sends a mouse move when the menu appears or scrolls under a
+                // still pointer: that must not take the active row from the keyboard.
+                if (e.movementX === 0 && e.movementY === 0) return;
+                if (!o.disabled && i !== active) setActive(i);
+              }}
               onClick={() => choose(i)}
             >
               <span className="select-option-text">
-                <span className="select-option-label">{o.label}</span>
-                {o.hint && <span className="select-option-hint">{o.hint}</span>}
+                <span className="select-option-label" id={`${optionId(i)}-label`}>{o.label}</span>
+                {o.hint && <span className="select-option-hint" id={`${optionId(i)}-hint`}>{o.hint}</span>}
               </span>
               <span className="select-check" aria-hidden>
                 {i === selected && <svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg>}

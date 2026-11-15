@@ -434,7 +434,7 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
   .nav-link { padding: 6px 8px; }
   .nav-link span { display: none; }
   .nav-link.active::before { left: 6px; right: 6px; top: auto; bottom: 0; width: auto; height: 2px; }
-  .sidebar-foot { margin: 0 0 0 auto; }
+  .sidebar-foot { margin: 0 0 0 auto; flex: none; }
   .page { padding: 14px 16px 30px; }
   .files-view { grid-template-columns: minmax(0, 1fr); }
   .fact { grid-template-columns: 90px minmax(0, 1fr); }
