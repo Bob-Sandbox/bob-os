@@ -92,8 +92,8 @@ The console works only through the API. It cannot start, stop or upgrade the sta
 
 ## The menu
 
-The button at the top of the menu, beside the Bob OS name, reduces the menu to its icons. The same button shows the full menu again. The browser remembers your choice.
+The button at the top of the menu, beside the Bob OS name, hides the menu, and the page then uses the full width. A bar at the top of the page holds the button that shows the menu again. The browser remembers your choice.
 
 ## Themes
 
-The list at the bottom of the menu switches between **Bob Dark** and **Bob Light**. Expand the menu to see it. The browser remembers your choice.
+The list at the bottom of the menu switches between **Bob Dark** and **Bob Light**. Show the menu to see it. The browser remembers your choice.
