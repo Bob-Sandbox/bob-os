@@ -92,13 +92,18 @@ export function Layout({ children, onSignOut }: { children: ReactNode; onSignOut
   return (
     <div className={`shell${navOpen ? "" : " nav-closed"}`}>
       <nav className="sidebar" aria-label="Main">
-        <Link to="/" className="brand" aria-label="Bob OS home">
-          <Logo />
-          <div className="brand-text">
-            <span className="brand-name">Bob OS</span>
-            <span className="brand-sub">Console</span>
-          </div>
-        </Link>
+        <div className="sidebar-head">
+          <Link to="/" className="brand" aria-label="Bob OS home">
+            <Logo />
+            <div className="brand-text">
+              <span className="brand-name">Bob OS</span>
+              <span className="brand-sub">Console</span>
+            </div>
+          </Link>
+          <button type="button" className="nav-toggle" onClick={toggleNav} aria-expanded={navOpen} aria-label={navOpen ? "Collapse the menu" : "Expand the menu"} title={navOpen ? "Collapse the menu" : "Expand the menu"}>
+            <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d="M4 5h16v14H4zM9 5v14" /></svg>
+          </button>
+        </div>
         <ul className="nav">
           {NAV.map((n) => (
             <li key={n.to}>
@@ -111,10 +116,6 @@ export function Layout({ children, onSignOut }: { children: ReactNode; onSignOut
         </ul>
         <div className="sidebar-foot">
           <ThemeSwitcher />
-          <button type="button" className="side-toggle nav-toggle" onClick={toggleNav} aria-expanded={navOpen} title={navOpen ? "Collapse the menu" : "Expand the menu"}>
-            <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d={navOpen ? "M14 6l-6 6 6 6" : "M10 6l6 6-6 6"} /></svg>
-            {navOpen && <span>Collapse</span>}
-          </button>
         </div>
       </nav>
       <main className="main">{children}</main>

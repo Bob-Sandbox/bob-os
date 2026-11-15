@@ -92,7 +92,7 @@ The console works only through the API. It cannot start, stop or upgrade the sta
 
 ## The menu
 
-**Collapse**, at the bottom of the menu on the left, reduces the menu to its icons. The same button shows the full menu again. The browser remembers your choice.
+The button at the top of the menu, beside the Bob OS name, reduces the menu to its icons. The same button shows the full menu again. The browser remembers your choice.
 
 ## Themes
 
