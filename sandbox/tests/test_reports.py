@@ -33,6 +33,9 @@ def test_a_good_result_keeps_known_fields_only() -> None:
     lambda m: m["output"]["usage"].update(cost=float("nan")),
     lambda m: m["output"]["usage"].update(cost=-1),
     lambda m: m["output"]["usage"].update(num_turns="3"),
+    lambda m: m["output"]["usage"].update(num_turns=True),  # fake Bob's approval path sent this
+    lambda m: m["output"]["usage"].update(num_turns=1.5),
+    lambda m: m["output"]["usage"].update(duration_ms=None),
     lambda m: m["output"]["usage"].update(cost=True),
     lambda m: m["output"]["workspace"].update(changed_files=[{"path": "a", "status": "M"}] * 2001),
     lambda m: m["output"]["workspace"].update(patch="x" * (protocol.PATCH_LIMIT + 1)),

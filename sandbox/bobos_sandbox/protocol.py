@@ -191,6 +191,10 @@ def _text(value: Any, name: str, limit: int, optional: bool = False) -> Optional
     return value
 
 
+USAGE_FIELDS = ("cost", "total_cost", "num_turns", "duration_ms", "num_tool_calls")
+USAGE_COUNTS = ("num_turns", "num_tool_calls")
+
+
 def _count(value: Any, name: str, optional: bool = True) -> Any:
     """A finite number of 0 or more."""
     import math
@@ -261,8 +265,14 @@ def check_output(value: Any) -> Optional[Dict[str, Any]]:
     output = _object(value, "output")
     out: Dict[str, Any] = {"stop_reason": _text(output.get("stop_reason"), "stop_reason", NAME_LIMIT, optional=True)}
     usage = _object(output.get("usage") or {}, "usage")
-    out["usage"] = {k: _count(usage.get(k), f"usage.{k}")
-                    for k in ("cost", "total_cost", "num_turns", "duration_ms", "num_tool_calls") if k in usage}
+    # PROTOCOL.md: every usage field is a finite number of 0 or more (never null); the counts are integers.
+    out["usage"] = {}
+    for key in USAGE_FIELDS:
+        if key in usage:
+            value = _count(usage[key], f"usage.{key}", optional=False)
+            if key in USAGE_COUNTS and not isinstance(value, int):
+                raise ProtocolError(f"usage.{key} must be a whole number")
+            out["usage"][key] = value
     workspace = _object(output.get("workspace") or {}, "workspace")
     checked: Dict[str, Any] = {}
     for key in ("branch", "base_commit", "head_commit"):

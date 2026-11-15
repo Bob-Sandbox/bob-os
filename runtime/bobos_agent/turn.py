@@ -24,9 +24,11 @@ Events (each a dict with `type`):
 conversation that could not be resumed, see `Turn.bob`). The caller
 must store it after the turn, also after a failed turn.
 
-Limits: the definition's `max_turns` and `max_cost` are this turn's budget. The server
-keeps the session's totals and sends what is left. The sandbox keeps no totals, because
-the agent can write to everything in it; `bobos_usage` is no longer read or written.
+Limits (`max_turns`, `max_cost`) are for the whole session, see `Turn.remaining`. The Bob
+OS server keeps the session's totals itself and sends what is left in the run metadata
+(`bobos.budget`); then nothing in session data changes the budget, because the agent can
+write to everything in the sandbox. Without a server (the adapter used on its own), the
+turn counts the totals in session data (`bobos_usage`).
 `turn.output["usage"]` carries Bob's usage on every way a turn ends, also when it is
 cancelled or fails after Bob started (`Turn._query`).
 
@@ -152,6 +154,13 @@ def _note(text: str) -> sdk.StreamEvent:
         "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text + "\n\n"}})
 
 
+def _number(value: Any) -> Any:
+    """A count from session data, 0 when it is not a number of 0 or more."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value >= 0:
+        return 0
+    return value
+
+
 def empty_output() -> Dict[str, Any]:
     return {
         "stop_reason": None,
@@ -211,9 +220,9 @@ class Turn:
             "cwd": data.get(CWD_KEY) if earlier and data.get(CWD_KEY) else str(path),
             "mode": layout.mode,
             "auto_approve": definition.approval == "auto",
-            # What the server says the session's limits leave for this turn.
-            "max_turns": definition.max_turns,
-            "max_cost": definition.max_cost,
+            # What the session's limits leave for this turn.
+            "max_turns": self.remaining()[0],
+            "max_cost": self.remaining()[1],
             "mcp_servers": layout.mcp_servers,
             # Always on: hooks also give Bob's tool names (execute_command) to events and approvals.
             "hooks": hooks,
@@ -238,11 +247,33 @@ class Turn:
             options["can_use_tool"] = can_use_tool
         return sdk.BobAgentOptions(**options)
 
+    @property
+    def server_budget(self) -> Optional[Dict[str, Any]]:
+        """`bobos.budget` of the run metadata: what the Bob OS server says the session has left."""
+        budget = self.request.get("budget")
+        return budget if isinstance(budget, dict) else None
+
+    def remaining(self) -> tuple[Optional[int], Optional[float]]:
+        """What the session's `max_turns` (model requests) and `max_cost` leave for this turn.
+
+        With the server's budget, that budget. Without it, the definition's limits less the
+        session's totals in session data (`bobos_usage`)."""
+        budget = self.server_budget
+        if budget is not None:
+            return budget.get("max_turns"), budget.get("max_cost")
+        used = self.session_data.get(USAGE_KEY) or {}
+        turns = None if self.definition.max_turns is None else max(
+            0, self.definition.max_turns - _number(used.get("num_turns")))
+        cost = None if self.definition.max_cost is None else max(
+            0.0, self.definition.max_cost - _number(used.get("cost")))
+        return turns, cost
+
     def exhausted(self) -> Optional[str]:
-        """The stop reason when nothing is left of this turn's budget, else None."""
-        if self.definition.max_turns is not None and self.definition.max_turns <= 0:
+        """The stop reason when the session has used up a limit, else None."""
+        turns, cost = self.remaining()
+        if turns is not None and turns <= 0:
             return "max_turns"
-        if self.definition.max_cost is not None and self.definition.max_cost <= 0:
+        if cost is not None and cost <= 0:
             return "max_cost"
         return None
 
@@ -258,6 +289,14 @@ class Turn:
             "duration_ms": message.duration_ms,
             "num_tool_calls": message.num_tool_calls,
         }
+        if self.server_budget is None:
+            # No server counts this session: keep its totals in session data.
+            used = self.session_data.get(USAGE_KEY)
+            used = used if isinstance(used, dict) else {}
+            self.session_data[USAGE_KEY] = {
+                "num_turns": _number(used.get("num_turns")) + (message.num_turns or 0),
+                "cost": _number(used.get("cost")) + (message.cost or 0.0),
+            }
 
     async def _query(self, *, prompt: str, options: sdk.BobAgentOptions) -> AsyncIterator[Any]:
         """`bob_agent_sdk.query()` (or the fake's), which also reads Bob's usage when the turn is

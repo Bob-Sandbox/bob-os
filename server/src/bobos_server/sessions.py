@@ -200,20 +200,22 @@ def _usage(old: dict[str, Any], turn: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def budget(definition: dict[str, Any], usage: dict[str, Any]) -> dict[str, Any]:
-    """The definition for the next turn: `max_turns` and `max_cost` become what the session has left."""
-    definition = dict(definition)
+    """What the session's limits leave for the next turn: `{"max_turns", "max_cost"}`, None for no limit.
+
+    It goes to the runtime as run metadata `bobos.budget`; the runtime then counts nothing itself."""
+    left: dict[str, Any] = {"max_turns": None, "max_cost": None}
     if definition.get("max_turns") is not None:
-        definition["max_turns"] = max(0, int(definition["max_turns"]) - int((usage or {}).get("num_turns", 0)))
+        left["max_turns"] = max(0, int(definition["max_turns"]) - int((usage or {}).get("num_turns", 0)))
     if definition.get("max_cost") is not None:
-        definition["max_cost"] = max(0.0, round(float(definition["max_cost"]) - float((usage or {}).get("total_cost", 0)), 6))
-    return definition
+        left["max_cost"] = max(0.0, round(float(definition["max_cost"]) - float((usage or {}).get("total_cost", 0)), 6))
+    return left
 
 
-def used_up(definition: dict[str, Any]) -> str | None:
-    """The limit a budgeted definition has nothing left of, else None."""
-    if definition.get("max_turns") is not None and definition["max_turns"] <= 0:
+def used_up(left: dict[str, Any]) -> str | None:
+    """The limit a budget has nothing left of, else None."""
+    if left.get("max_turns") is not None and left["max_turns"] <= 0:
         return "max_turns"
-    if definition.get("max_cost") is not None and definition["max_cost"] <= 0:
+    if left.get("max_cost") is not None and left["max_cost"] <= 0:
         return "max_cost"
     return None
 
@@ -279,13 +281,13 @@ class SessionManager:
             raise ApiError(409, "missing_secret",
                            f"Secrets not in the vault: {', '.join(missing)}. Run: bobos secrets set {missing[0]}")
         env = {**environment["spec"].get("env", {}), **values, **self._extra_env()}
-        metadata: dict[str, Any] = {"bobos": {}}
+        # The session's limits are counted here, never in the sandbox: the turn gets what is left.
+        metadata: dict[str, Any] = {"bobos": {"budget": budget(definition, row["usage"])}}
         if row["repository"]:
             metadata["bobos"]["repository"] = row["repository"]
         return TurnRequest(
             session_id=row["id"], run_id=run_id, agent_id=row["agent"], agent_version=row["agent_version"],
-            # The session's limits are counted here, never in the sandbox: the turn gets what is left.
-            definition=budget(definition, row["usage"]), image=environment["image"], env=env, input=text,
+            definition=definition, image=environment["image"], env=env, input=text,
             metadata=metadata, reattach=reattach,
             network=sandbox_network(environment["spec"], row["repository"], env),
         )
@@ -622,7 +624,8 @@ class SessionManager:
         failure: str | None = None
         started = time.monotonic()
         try:
-            limit = used_up(request.definition) if not request.input.startswith(PUSH) else None
+            limit = (used_up(request.metadata["bobos"]["budget"])
+                     if not request.input.startswith(PUSH) and "budget" in request.metadata.get("bobos", {}) else None)
             if limit is not None:
                 # The session has used up a limit: no sandbox starts, and the turn ends at once.
                 final = self._limit_output(request, limit)

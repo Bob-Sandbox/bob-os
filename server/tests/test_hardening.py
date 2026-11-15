@@ -16,14 +16,15 @@ from test_api import AGENT, setup_agent, wait_idle
 
 
 class RecordingRunner(FakeRunner):
-    """The fake runner, recording the definition each turn gets."""
+    """The fake runner, recording the budget each turn gets (run metadata `bobos.budget`)."""
 
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self.definitions: list[dict] = []
 
     async def stream(self, request):
-        self.definitions.append(dict(request.definition))
+        assert request.definition["max_turns"] == 2, "the definition is sent as compiled"
+        self.definitions.append(dict(request.metadata["bobos"]["budget"]))
         async for item in super().stream(request):
             yield item
 

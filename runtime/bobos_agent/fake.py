@@ -209,13 +209,14 @@ async def _turn(
             input={"command": "echo approved"}, name="execute_command",
         )
         if options.auto_approve:
-            allowed = True
+            approved = True
         elif options.can_use_tool is not None:
             decision = await options.can_use_tool(tool, sdk.ToolPermissionContext(session_id=session_id, options=[]))
-            allowed = isinstance(decision, sdk.PermissionResultAllow)
+            approved = isinstance(decision, sdk.PermissionResultAllow)
         else:
-            allowed = False
-        if allowed:
+            approved = False
+        # Not `allowed`: that is the number of model requests, reported as num_turns below.
+        if approved:
             yield sdk.AssistantMessage(content=[tool])
             (cwd / f"approved-{n}.txt").write_text("approved\n")
             tool_calls += 1
