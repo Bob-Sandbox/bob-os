@@ -6,6 +6,7 @@ import { DiffView, Markdown } from "../components/views";
 import type { PendingApproval, Session, SessionEvent, SessionResult } from "../lib/api";
 import { dateTime, duration, money, time } from "../lib/format";
 import { useAction, useApi } from "../lib/hooks";
+import { safeHref } from "../lib/markdown";
 import { followEvents, type StreamStatus } from "../lib/sse";
 import { applyEvent, emptyTranscript, reasonText, toolSummary, type Item, type PlanEntry, type Transcript } from "../lib/transcript";
 
@@ -235,6 +236,34 @@ function TranscriptItem({ item, session, pending, onSession }: { item: Item; ses
       return <div className="notice notice-error"><div><strong>Error</strong><div className="notice-text">{item.message}</div></div></div>;
     case "interrupt":
       return <div className="divider"><span>You interrupted the turn</span></div>;
+    case "pushed":
+      return (
+        <div className="notice">
+          <div>
+            {item.refs.map((r, i) => (
+              <div key={i} className="mono">
+                <strong>{r.deleted ? "Deleted" : "Pushed"}</strong> {r.name}{r.created && !r.name.startsWith("tag ") ? " (new branch)" : ""} <span className="muted">{r.sha}</span>
+                {r.compare && <> · <a href={safeHref(r.compare)} target="_blank" rel="noreferrer">Compare</a></>}
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    case "push_refused":
+      return (
+        <div className="notice notice-error">
+          <div><strong>Push refused</strong>{item.refs.length ? <span className="mono"> {item.refs.join(", ")}</span> : null}<div className="notice-text">{item.reason}</div></div>
+        </div>
+      );
+    case "pull_request":
+      return (
+        <div className="notice">
+          <div>
+            <strong>Pull request {item.number != null ? `#${item.number}` : ""}</strong> {item.title} <span className="mono muted">{item.head} → {item.base}</span>
+            {item.url && <div><a href={safeHref(item.url)} target="_blank" rel="noreferrer" className="mono break">{item.url}</a></div>}
+          </div>
+        </div>
+      );
   }
 }
 
@@ -469,6 +498,7 @@ function SidePanel({ session, result, plan, onSession, onShowChanges }: {
   const files = ws.changed_files ?? [];
   const usage = session.usage ?? {};
   const free = session.state === "idle" && session.reason !== "awaiting_approval";
+  const readOnly = session.repository?.push === "off";
   return (
     <aside className="side">
       <div className="card">
@@ -477,6 +507,7 @@ function SidePanel({ session, result, plan, onSession, onShowChanges }: {
           ["Agent", <><Link to={`/agents/${encodeURIComponent(session.agent)}`}>{session.agent}</Link> <Link className="muted" to={`/agents/${encodeURIComponent(session.agent)}?version=${session.agent_version}`}>v{session.agent_version}</Link></>],
           ["Environment", <Link to={`/environments/${encodeURIComponent(session.environment)}`}>{session.environment}</Link>],
           ["Repository", session.repository ? <span className="mono break">{session.repository.url}{session.repository.ref ? ` @ ${session.repository.ref}` : ""}</span> : <span className="muted">none (Bob works in an empty folder)</span>],
+          ["Push", session.repository ? <span className="mono">{session.repository.push ?? "branches"}{readOnly ? " (read-only)" : ""}</span> : undefined],
           ["Branch", ws.branch ? <span className="mono">{ws.branch}</span> : undefined],
           ["State", session.reason ? reasonText(session.reason) : session.state === "running" ? "Bob is working on a turn" : undefined],
           ["Created", dateTime(session.created_at)],
@@ -513,14 +544,15 @@ function SidePanel({ session, result, plan, onSession, onShowChanges }: {
       <div className="card">
         <div className="card-title">Actions</div>
         <div className="side-actions">
-          <Button onClick={() => setConfirm("push")} disabled={!free || !session.repository} title={!session.repository ? "The session has no repository" : !free ? "Wait until the session is idle" : ""}>Push branch</Button>
+          <Button onClick={() => setConfirm("push")} disabled={!free || !session.repository || readOnly} title={!session.repository ? "The session has no repository" : readOnly ? "The session is read-only (push rule off)" : !free ? "Wait until the session is idle" : ""}>Push branch</Button>
           <Button variant="danger" onClick={() => setConfirm("archive")} disabled={session.state === "ended"}>Archive</Button>
         </div>
-        {!session.repository && <div className="muted small">Push needs a session with a repository and a <code>GIT_TOKEN</code> secret.</div>}
+        {!session.repository && <div className="muted small">Push needs a session with a repository.</div>}
+        {readOnly && <div className="muted small">This session is read-only (push rule <code>off</code>): it cannot push.</div>}
       </div>
       {confirm === "push" && (
         <Confirm title="Push the branch" confirmLabel="Push" onClose={() => setConfirm(undefined)} onConfirm={async () => onSession(await api.push(session.id))}>
-          Bob OS commits any pending changes and pushes <span className="mono">{ws.branch || "the session branch"}</span> to <span className="mono break">{session.repository?.url}</span>. This needs a <code>GIT_TOKEN</code> secret with write access.
+          Bob OS commits any pending changes and pushes <span className="mono">{ws.branch || "the session branch"}</span> to <span className="mono break">{session.repository?.url}</span>, through the session's git proxy. The proxy uses the <code>GIT_TOKEN</code> secret, which needs write access.
         </Confirm>
       )}
       {confirm === "archive" && (

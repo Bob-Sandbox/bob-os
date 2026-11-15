@@ -14,7 +14,7 @@ export interface Session {
   agent: string;
   agent_version?: number;
   environment?: string;
-  repository?: { url: string; ref?: string | null } | null;
+  repository?: { url: string; ref?: string | null; push?: string } | null;
   state: "running" | "idle" | "ended";
   reason?: string | null;
   pending_approvals?: { id: string; tool: string; input: unknown }[];

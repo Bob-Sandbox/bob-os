@@ -14,7 +14,9 @@ export function describeSession(cmd: Command, s: Session): void {
     display: {
       ...s,
       agent: `${s.agent}${s.agent_version !== undefined ? ` (version ${s.agent_version})` : ""}`,
-      repository: s.repository ? `${s.repository.url}${s.repository.ref ? ` @ ${s.repository.ref}` : ""}` : "",
+      repository: s.repository
+        ? `${s.repository.url}${s.repository.ref ? ` @ ${s.repository.ref}` : ""}${s.repository.push ? ` (push: ${s.repository.push})` : ""}`
+        : "",
       state: sessionStateText(s.state, s.reason),
       cost: money(s.usage?.total_cost),
     },
@@ -24,6 +26,8 @@ export function describeSession(cmd: Command, s: Session): void {
     print(chalk.yellow(`approval ${a.id}: ${a.tool} ${JSON.stringify(a.input)}`));
   }
 }
+
+const PUSH_RULES = ["branches", "session", "all", "off"];
 
 function stateText(s: Session | undefined): string {
   return `${s?.state ?? "?"}${s?.reason ? ` (${s.reason})` : ""}`;
@@ -90,6 +94,8 @@ export function registerSessions(program: Command): void {
     .requiredOption("-m, --message <text>", "the first message (the task)")
     .option("--repo <url>", "an HTTPS git repository to clone into the workspace")
     .option("--ref <ref>", "branch, tag or commit of the repository")
+    .option("--push <rule>", `what Bob may push: ${PUSH_RULES.join(", ")} (default: branches)`)
+    .option("--read-only", "Bob may not push or open pull requests (the same as --push off)")
     .option("--env <environment>", "the environment (default: default)")
     .option("--title <title>", "a title for the session")
     .option("--agent-version <n>", "a specific agent version")
@@ -97,11 +103,19 @@ export function registerSessions(program: Command): void {
     .action(
       act(async (agent: string, opts, cmd: Command) => {
         if (opts.ref && !opts.repo) throw new Error("--ref needs --repo.");
+        if (opts.push !== undefined && !PUSH_RULES.includes(opts.push)) {
+          throw new Error(`Invalid --push ${opts.push}: use ${PUSH_RULES.join(", ")}.`);
+        }
+        if (opts.readOnly && opts.push !== undefined && opts.push !== "off") {
+          throw new Error(`--read-only means --push off; it cannot be used with --push ${opts.push}.`);
+        }
+        const push: string | undefined = opts.readOnly ? "off" : opts.push;
+        if (push && !opts.repo) throw new Error(`${opts.readOnly ? "--read-only" : "--push"} needs --repo.`);
         const body: Record<string, unknown> = { agent, message: opts.message };
         if (opts.agentVersion) body.agent_version = Number(opts.agentVersion);
         if (opts.env) body.environment = opts.env;
         if (opts.title) body.title = opts.title;
-        if (opts.repo) body.repository = { url: opts.repo, ...(opts.ref ? { ref: opts.ref } : {}) };
+        if (opts.repo) body.repository = { url: opts.repo, ...(opts.ref ? { ref: opts.ref } : {}), ...(push ? { push } : {}) };
         const client = clientOf(cmd);
         let s: Session;
         try {
@@ -119,7 +133,8 @@ export function registerSessions(program: Command): void {
           info(chalk.dim(`Started session ${s.id}.`));
           return connect(client, cmd, s.id);
         }
-        reportMutation(cmd, s, `Started session ${chalk.bold(s.id)} (${s.state}).`);
+        const rule = s.repository ? `, push: ${s.repository.push ?? "branches"}` : "";
+        reportMutation(cmd, s, `Started session ${chalk.bold(s.id)} (${s.state}${rule}).`);
         if (wantsJson(cmd)) return;
         const p = targetFlag(cmd);
         info("");
