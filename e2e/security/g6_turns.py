@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 
-from lib import (R, RUN, api, apply_agent, get_session, probe, start_session, stop, wait_container, wait_idle,
+from lib import (R, RUN, api, apply_agent, get_session, probe, start_session, stop, stream, wait_container, wait_idle,
                  wait_state)
 
 C = "state between turns"
@@ -64,6 +64,19 @@ def _sections(text: str) -> dict:
     return out
 
 
+def _bob_started(sid: str, turn: int, timeout: float = 90) -> bool:
+    """True once fake Bob works on the current turn. The turn container exists before the runtime
+    has prepared the home folder and the workspace; a change made before that is not a change "by
+    the turn". The sign is a text delta on the live stream: deltas are sent only while Bob answers
+    and are never stored, so one cannot come from an earlier turn."""
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if "agent.message_delta" in stream(f"/v1/sessions/{sid}/events/stream?after=0", 3):
+            return True
+    return False
+
+
 def run() -> None:
     agent = f"sec-turns-{RUN}"
     # Each fake turn is one model request: a limit of 2 allows two turns and ends the third.
@@ -74,6 +87,7 @@ def run() -> None:
         if not name:
             R.check(False, C, "find the turn 1 container", "running", "not found")
             return
+        R.check(_bob_started(sid, 1), C, "turn 1: Bob has started (setup)", "started", "see events")
         code, out, err = probe(name, CHANGE, 120)
         R.check(code == 0 and "CHANGED" in out, C, "turn 1: change the managed files (setup)", "changed",
                 "changed" if "CHANGED" in out else err.strip()[-160:])
@@ -86,6 +100,7 @@ def run() -> None:
         if not name:
             R.check(False, C, "find the turn 2 container", "running", "not found")
             return
+        R.check(_bob_started(sid, 2), C, "turn 2: Bob has started (setup)", "started", "see events")
         _, out, _ = probe(name, LOOK, 60)
         found = _sections(out)
         rules = found.get("rules", "").split()
