@@ -100,8 +100,10 @@ Rules:
 The server passes session data to the runtime on each run in run metadata, key `bobos`:
 
 ```json
-{"repository": {"url": "https://github.com/acme/shop-api", "ref": "main"}}
+{"repository": {"url": "https://github.com/acme/shop-api", "ref": "main"}, "budget": {"max_turns": 12, "max_cost": 3.5}}
 ```
+
+`budget` is what the session has left of the agent's limits (`null` for no limit). The server owns the totals: it adds up the usage that each turn reports, and it ends a turn at once with reason `limit` when nothing is left. With a `budget`, the runtime uses it and ignores the totals on the session volume. Without one (a `BobAgent` used without the Bob OS server), the runtime counts the totals itself.
 
 On the first turn of a session, if `repository` is set, the runtime clones it into `/workspace/repository` (any HTTPS git URL; no other scheme), checks out `ref` (default: the remote default branch), and creates the branch `bobos/<session-id-prefix>`. Bob works there. If the environment variable `GIT_TOKEN` is set, the runtime uses it for clone and push through a credential helper, never in a URL and never in git config on disk. Without `repository`, Bob works in `/workspace`, which the runtime makes a git repository so that changes can be reported.
 
