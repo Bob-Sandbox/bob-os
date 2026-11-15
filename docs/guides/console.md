@@ -41,7 +41,7 @@ Keyboard shortcuts on Home:
 
 ## Sessions
 
-**Sessions** lists every session with its state, agent, turns and cost. **New session** asks for the agent, the environment, the repository and the first message.
+**Sessions** lists every session with its state, agent, turns and cost. **New session** asks for the agent, the environment, the repository and the first message. With a repository, it also asks what Bob can push, and it shows if the vault has a `GIT_TOKEN`.
 
 Open a session to work with it:
 
