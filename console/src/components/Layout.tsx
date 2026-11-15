@@ -94,7 +94,7 @@ export function Layout({ children, onSignOut }: { children: ReactNode; onSignOut
       <nav className="sidebar" aria-label="Main">
         <div className="sidebar-head">
           <Link to="/" className="brand" aria-label="Bob OS home">
-            <Logo />
+            <Logo size={navOpen ? 30 : 18} />
             <div className="brand-text">
               <span className="brand-name">Bob OS</span>
               <span className="brand-sub">Console</span>

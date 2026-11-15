@@ -100,13 +100,14 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 .nav-toggle:hover { background: var(--bg-hover); color: var(--text-strong); }
 /* The collapsed menu: icons only. A narrow window has its own menu row (below). */
 @media (min-width: 761px) {
-  .shell.nav-closed { grid-template-columns: 54px minmax(0, 1fr); }
+  .shell.nav-closed { grid-template-columns: 68px minmax(0, 1fr); }
   .shell.nav-closed .sidebar { padding: 14px 8px; }
   .shell.nav-closed .nav-link span, .shell.nav-closed .theme-switch { display: none; }
   .shell.nav-closed .nav-link { justify-content: center; padding: 7px 0; }
-  /* No logo: the button keeps its height and only moves to the left. */
-  .shell.nav-closed .sidebar-head { justify-content: center; }
-  .shell.nav-closed .brand { display: none; }
+  /* A small logo beside the button: the button keeps its height and only moves to the left. */
+  .shell.nav-closed .sidebar-head { gap: 2px; }
+  .shell.nav-closed .brand { padding: 8px 0 0 1px; }
+  .shell.nav-closed .brand-text { display: none; }
 }
 .theme-switch .select-trigger { width: 100%; font-size: 12px; }
 
