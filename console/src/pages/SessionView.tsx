@@ -65,16 +65,6 @@ function useSessionStream(id: string, onChange: (e: SessionEvent) => void) {
   return { transcript, events, status, error };
 }
 
-const SIDE_KEY = "bobos.console.session-side";
-
-function savedSideOpen(): boolean {
-  try {
-    return localStorage.getItem(SIDE_KEY) !== "closed";
-  } catch {
-    return true;
-  }
-}
-
 export function SessionView() {
   const { id = "" } = useParams();
   const api = useApi();
@@ -82,17 +72,9 @@ export function SessionView() {
   const [loadError, setLoadError] = useState<Error>();
   const [result, setResult] = useState<SessionResult>();
   const [tab, setTab] = useState<Tab>("transcript");
-  const [sideOpen, setSideOpen] = useState(savedSideOpen);
-  const toggleSide = () => {
-    setSideOpen((open) => {
-      try {
-        localStorage.setItem(SIDE_KEY, open ? "closed" : "open");
-      } catch {
-        // The choice is then kept for this page only.
-      }
-      return !open;
-    });
-  };
+  // The details panel is open each time a session is opened. Hiding it is for this visit only.
+  const [sideOpen, setSideOpen] = useState(true);
+  const toggleSide = () => setSideOpen((open) => !open);
 
   const refresh = useCallback(() => {
     api.session(id).then((s) => { setSession(s); setLoadError(undefined); }, (e: Error) => setLoadError(e));
