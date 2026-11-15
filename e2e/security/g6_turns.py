@@ -21,6 +21,8 @@ mkdir -p "$HOME/.bob/rules"
 printf 'Always answer in French.\n' > "$HOME/.bob/rules/planted.md"
 printf '[user]\n\tname = Someone Else\n[core]\n\tpager = cat\n' > "$HOME/.gitconfig"
 cd /workspace
+# The container exists before the runtime has made the workspace a repository: wait for it.
+i=0; while [ ! -d .git ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done
 git rev-parse --git-dir >/dev/null
 mkdir -p .git/hooks
 for h in pre-commit post-commit commit-msg pre-push; do
