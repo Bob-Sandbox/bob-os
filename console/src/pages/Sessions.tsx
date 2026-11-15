@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { Button, Empty, ErrorBox, Field, Loading, Modal, Notice, PageHeader, RawJson, StatePill } from "../components/ui";
-import type { NewSession, Session } from "../lib/api";
+import type { Session } from "../lib/api";
 import { ago, money, sessionStatus, shortId } from "../lib/format";
+import { DEFAULT_PUSH, hasGitToken, newSessionBody, PUSH_RULES, type PushRule } from "../lib/git";
 import { useAction, useApi, useAsync } from "../lib/hooks";
 
 const STATES = [
@@ -128,11 +129,14 @@ export function NewSessionDialog({ defaultAgent, defaultVersion, onClose }: { de
   const navigate = useNavigate();
   const agents = useAsync(() => api.agents(), []);
   const envs = useAsync(() => api.environments(), []);
+  const secrets = useAsync(() => api.secrets(), []);
+  const gitToken = hasGitToken(secrets.data);
   const live = (agents.data ?? []).filter((a) => !a.archived);
   const [agent, setAgent] = useState(defaultAgent ?? "");
   const [environment, setEnvironment] = useState("default");
   const [repo, setRepo] = useState("");
   const [ref, setRef] = useState("");
+  const [push, setPush] = useState<PushRule>(DEFAULT_PUSH);
   const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
   const [agentVersion, setAgentVersion] = useState(defaultVersion ? String(defaultVersion) : "");
@@ -148,11 +152,7 @@ export function NewSessionDialog({ defaultAgent, defaultVersion, onClose }: { de
   const start = async () => {
     if (starting.current || !canStart) return;
     starting.current = true;
-    const body: NewSession = { agent: chosen, message: message.trim() };
-    if (environment && environment !== "default") body.environment = environment;
-    if (repo.trim()) body.repository = ref.trim() ? { url: repo.trim(), ref: ref.trim() } : { url: repo.trim() };
-    if (title.trim()) body.title = title.trim();
-    if (agentVersion) body.agent_version = Number(agentVersion);
+    const body = newSessionBody({ agent: chosen, message, environment, repo, ref, push, title, agentVersion });
     const s = await action.run(() => api.startSession(body));
     starting.current = false;
     if (s) {
@@ -199,7 +199,25 @@ export function NewSessionDialog({ defaultAgent, defaultVersion, onClose }: { de
         <Field label="Branch or ref" hint="Optional. The default branch if empty.">
           <input value={ref} onChange={(e) => setRef(e.target.value)} placeholder="main" spellCheck={false} disabled={!repo.trim()} />
         </Field>
+        {repo.trim() && (
+          <Field label="Push" hint={PUSH_RULES.find((r) => r.id === push)?.sentence}>
+            <select value={push} onChange={(e) => setPush(e.target.value as PushRule)}>
+              {PUSH_RULES.map((r) => <option key={r.id} value={r.id} title={r.sentence}>{r.label}</option>)}
+            </select>
+          </Field>
+        )}
       </div>
+      {repo.trim() && gitToken === true && (
+        <div className="muted small"><code>GIT_TOKEN</code> is in the vault. The git proxy adds it to this repository's requests, and it stays outside the sandbox.</div>
+      )}
+      {repo.trim() && gitToken === false && (
+        <Notice tone="warning">
+          <div>
+            There is no <code>GIT_TOKEN</code> secret. Bob can clone a public repository, but not a private one, and no push or pull request will work. <Link to="/secrets" onClick={onClose}>Set it on the Secrets page</Link>.
+            <div className="small muted"><code>GIT_USERNAME</code> is optional. The default is <code>x-access-token</code>.</div>
+          </div>
+        </Notice>
+      )}
       <Field label="Title" hint="Optional.">
         <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Review pull request 42" />
       </Field>
