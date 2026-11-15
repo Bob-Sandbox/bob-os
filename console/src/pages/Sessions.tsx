@@ -175,7 +175,7 @@ export function NewSessionDialog({ defaultAgent, defaultVersion, onClose }: { de
           <Select value={chosen} onChange={(v) => { setAgent(v); setAgentVersion(""); }} placeholder="No agent"
             options={live.map((a) => ({ value: a.id, label: `${a.id} (v${a.version})` }))} />
         </Field>
-        <Field label="Agent version" hint="The current version if empty.">
+        <Field label="Agent version">
           <Select value={agentVersion} onChange={setAgentVersion}
             options={[{ value: "", label: "Current version" }, ...[...(versions.data ?? [])].reverse().map((v) => ({ value: String(v.version), label: `v${v.version}` }))]} />
         </Field>
@@ -185,28 +185,22 @@ export function NewSessionDialog({ defaultAgent, defaultVersion, onClose }: { de
               { value: e.name, label: `${e.name}${e.status !== "ready" ? ` (${e.status})` : ""}`, disabled: e.status !== "ready" }
             ))} />
         </Field>
-        <Field label="Repository URL" hint="Optional. Bob clones it and works on a branch of its own.">
+        <Field label="Repository URL" hint="Optional.">
           <input value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="https://github.com/acme/shop-api" spellCheck={false} />
         </Field>
-        <Field label="Branch or ref" hint="Optional. The default branch if empty.">
+        <Field label="Branch or ref" hint="Optional.">
           <input value={ref} onChange={(e) => setRef(e.target.value)} placeholder="main" spellCheck={false} disabled={!repo.trim()} />
         </Field>
         {repo.trim() && (
           <Field label="Push" hint={PUSH_RULES.find((r) => r.id === push)?.sentence}>
             <Select<PushRule> value={push} onChange={setPush}
-              options={PUSH_RULES.map((r) => ({ value: r.id, label: r.label, hint: r.sentence }))} />
+              options={PUSH_RULES.map((r) => ({ value: r.id, label: r.label }))} />
           </Field>
         )}
       </div>
-      {repo.trim() && gitToken === true && (
-        <div className="muted small"><code>GIT_TOKEN</code> is in the vault. The git proxy adds it to this repository's requests, and it stays outside the sandbox.</div>
-      )}
       {repo.trim() && gitToken === false && (
         <Notice tone="warning">
-          <div>
-            There is no <code>GIT_TOKEN</code> secret. Bob can clone a public repository, but not a private one, and no push or pull request will work. <Link to="/secrets" onClick={onClose}>Set it on the Secrets page</Link>.
-            <div className="small muted"><code>GIT_USERNAME</code> is optional. The default is <code>x-access-token</code>.</div>
-          </div>
+          <div>No <code>GIT_TOKEN</code>: private repositories and push will not work. <Link to="/secrets" onClick={onClose}>Set it in Secrets</Link>.</div>
         </Notice>
       )}
       <Field label="Title" hint="Optional.">

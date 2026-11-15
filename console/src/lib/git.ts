@@ -6,10 +6,10 @@ export type PushRule = "branches" | "session" | "all" | "off";
 
 /** The push rules of `repository.push`, in the order the form shows them. The first is the default. */
 export const PUSH_RULES: { id: PushRule; label: string; sentence: string }[] = [
-  { id: "branches", label: "Branches (default)", sentence: "Bob can push any branch except the one it started from. It cannot push tags or delete branches." },
-  { id: "session", label: "Session branch only", sentence: "Bob can push only its session branch, bobos/<session id>." },
-  { id: "all", label: "All", sentence: "Bob can push whatever the git token allows." },
-  { id: "off", label: "Off (read-only)", sentence: "Bob cannot push and cannot open pull requests." },
+  { id: "branches", label: "Branches", sentence: "Any branch except the start branch." },
+  { id: "session", label: "Session branch", sentence: "Only the session branch." },
+  { id: "all", label: "All", sentence: "Anything the token allows." },
+  { id: "off", label: "Off", sentence: "Read-only: no push, no pull requests." },
 ];
 
 export const DEFAULT_PUSH: PushRule = "branches";
