@@ -67,21 +67,47 @@ function StatusBar({ onSignOut }: { onSignOut: () => void }) {
   );
 }
 
+const NAV_KEY = "bobos.console.nav";
+
+function savedNavOpen(): boolean {
+  try {
+    return localStorage.getItem(NAV_KEY) !== "closed";
+  } catch {
+    return true;
+  }
+}
+
 export function Layout({ children, onSignOut }: { children: ReactNode; onSignOut: () => void }) {
+  const [navOpen, setNavOpen] = useState(savedNavOpen);
+  const toggleNav = () => {
+    setNavOpen((open) => {
+      try {
+        localStorage.setItem(NAV_KEY, open ? "closed" : "open");
+      } catch {
+        // The choice is then kept for this page only.
+      }
+      return !open;
+    });
+  };
   return (
-    <div className="shell">
+    <div className={`shell${navOpen ? "" : " nav-closed"}`}>
       <nav className="sidebar" aria-label="Main">
-        <Link to="/" className="brand" aria-label="Bob OS home">
-          <Logo />
-          <div className="brand-text">
-            <span className="brand-name">Bob OS</span>
-            <span className="brand-sub">Console</span>
-          </div>
-        </Link>
+        <div className="sidebar-head">
+          <Link to="/" className="brand" aria-label="Bob OS home">
+            <Logo size={navOpen ? 30 : 18} />
+            <div className="brand-text">
+              <span className="brand-name">Bob OS</span>
+              <span className="brand-sub">Console</span>
+            </div>
+          </Link>
+          <button type="button" className="nav-toggle" onClick={toggleNav} aria-expanded={navOpen} aria-label={navOpen ? "Collapse the menu" : "Expand the menu"} title={navOpen ? "Collapse the menu" : "Expand the menu"}>
+            <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d={`M4 5h16v14H4zM9 5v14${navOpen ? "M16 9.5L13.5 12l2.5 2.5" : "M13.5 9.5L16 12l-2.5 2.5"}`} /></svg>
+          </button>
+        </div>
         <ul className="nav">
           {NAV.map((n) => (
             <li key={n.to}>
-              <NavLink to={n.to} end={n.to === "/"} className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}>
+              <NavLink to={n.to} end={n.to === "/"} title={navOpen ? undefined : n.label} className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}>
                 <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d={n.icon} /></svg>
                 <span>{n.label}</span>
               </NavLink>

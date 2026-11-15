@@ -95,6 +95,21 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 }
 .nav-icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .sidebar-foot { margin-top: auto; }
+/* The line under the header separates the logo and the button from the page links. */
+.sidebar-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; min-height: 48px; border-bottom: 1px solid var(--border); }
+.nav-toggle { display: flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; margin-top: 2px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); cursor: pointer; }
+.nav-toggle:hover { background: var(--bg-hover); color: var(--text-strong); }
+/* The collapsed menu: icons only. A narrow window has its own menu row (below). */
+@media (min-width: 761px) {
+  .shell.nav-closed { grid-template-columns: 68px minmax(0, 1fr); }
+  .shell.nav-closed .sidebar { padding: 14px 8px; }
+  .shell.nav-closed .nav-link span, .shell.nav-closed .theme-switch { display: none; }
+  .shell.nav-closed .nav-link { justify-content: center; padding: 7px 0; }
+  /* A small logo beside the button: the button keeps its height and only moves to the left. */
+  .shell.nav-closed .sidebar-head { gap: 2px; }
+  .shell.nav-closed .brand { padding: 8px 0 0 1px; }
+  .shell.nav-closed .brand-text { display: none; }
+}
 .theme-switch .select-trigger { width: 100%; font-size: 12px; }
 
 .statusbar { grid-area: status; display: flex; align-items: center; gap: 2px; background: var(--status-bar); color: var(--status-bar-text); font-size: 12px; min-height: 24px; padding: 0 6px; overflow-x: auto; white-space: nowrap; }
@@ -269,8 +284,12 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 .session-head { display: flex; flex-direction: column; gap: 2px; }
 .session-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .session-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 18px; flex: 1; min-height: 0; }
+.session-grid.side-closed { grid-template-columns: minmax(0, 1fr) 34px; gap: 10px; }
 .session-main { display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; }
 .side { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; min-height: 0; }
+.side-toggle { display: flex; align-items: center; gap: 6px; align-self: flex-start; min-height: 30px; padding: 4px 8px 4px 6px; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: var(--text-muted); font: inherit; font-size: 12px; cursor: pointer; }
+.side-toggle:hover { background: var(--bg-hover); color: var(--text-strong); }
+.side.closed .side-toggle { padding: 4px 6px; }
 .side-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .files { list-style: none; margin: 0; padding: 0; font-size: 12px; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
 .fstatus { display: inline-block; min-width: 16px; text-align: center; font-weight: 500; }
@@ -419,7 +438,7 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 
 /* -- narrow windows ------------------------------------------------------------------------------ */
 @media (max-width: 1080px) {
-  .session-grid { grid-template-columns: minmax(0, 1fr); }
+  .session-grid, .session-grid.side-closed { grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .page-session { height: auto; }
   .transcript { max-height: 70vh; }
   .side { overflow: visible; }
@@ -435,6 +454,7 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
   .nav-link span { display: none; }
   .nav-link.active::before { left: 6px; right: 6px; top: auto; bottom: 0; width: auto; height: 2px; }
   .sidebar-foot { margin: 0 0 0 auto; flex: none; }
+  .nav-toggle { display: none; }
   .page { padding: 14px 16px 30px; }
   .files-view { grid-template-columns: minmax(0, 1fr); }
   .fact { grid-template-columns: 90px minmax(0, 1fr); }
