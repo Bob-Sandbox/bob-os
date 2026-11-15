@@ -730,8 +730,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(403, {"message": "Bob OS: the head of the pull request must be a branch of this repository."})
         reason = proxy.refusal(f"refs/heads/{branch}", False) if branch else "Bob OS: the head branch is empty."
         if reason:
+            detail = reason.removeprefix("Bob OS: ")
             return self.json(403, {"message": f"Bob OS: this session cannot open a pull request from {branch}. "
-                                              + reason.removeprefix("Bob OS: ")})
+                                              + detail[:1].upper() + detail[1:]})
         base = data.get("base")
         if base is None:
             try:

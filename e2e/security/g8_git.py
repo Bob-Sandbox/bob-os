@@ -13,8 +13,8 @@ import os
 import secrets as random
 from urllib.parse import urlsplit
 
-from lib import (R, RUN, api, apply_agent, apply_environment, inspect, probe, probe_py, start_session, stop,
-                 wait_container, wait_idle, wait_state)
+from lib import (R, RUN, api, apply_agent, apply_environment, get_session, inspect, probe, probe_py, start_session,
+                 stop, wait_container, wait_idle, wait_state)
 
 C = "git"
 UPSTREAM = os.environ.get("BOBOS_SEC_GIT_URL") or ""
@@ -52,7 +52,9 @@ def run() -> None:
         _proxy(name, token)
         _pushes(name)
         _network(name)
-        stop(sid)
+        # The turn ends normally: the denial lets fake Bob finish, and the result carries the proxy's events.
+        approval = (get_session(sid).get("pending_approvals") or [{}])[0].get("id")
+        api("POST", f"/v1/sessions/{sid}/approvals/{approval}", {"decision": "deny"})
         _events(sid, token)
     finally:
         stop(sid)
@@ -82,7 +84,7 @@ def _token(name: str, token: str) -> None:
 
 def _proxy(name: str, token: str) -> None:
     script = ("for d in /proc/[0-9]*; do awk '/^Uid:/{print $2}' $d/status 2>/dev/null; done | sort -u | tr '\\n' ' '; "
-              "echo; grep -l gitproxy /proc/[0-9]*/cmdline 2>/dev/null | wc -l")
+              "echo; grep -l 'bobos_sandbox[.]gitproxy' /proc/[0-9]*/cmdline 2>/dev/null | wc -l")
     code, out, _ = probe(name, script)
     lines = out.splitlines() + ["", ""]
     R.check("64000" not in lines[0].split() and lines[1].strip() == "0", C,

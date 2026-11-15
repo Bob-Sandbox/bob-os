@@ -366,7 +366,7 @@ def git_rule(workspace: Any) -> str:
             "`--base <branch>`, and the head is the current branch unless you add `--head <branch>`. "
             "It prints the URL of the pull request.\n"
         )
-    text += "`bobos-pr list` and `bobos-pr view <number>` show the repository's pull requests.\n"
+    text += "\n`bobos-pr list` and `bobos-pr view <number>` show the repository's pull requests.\n"
     return text
 
 
