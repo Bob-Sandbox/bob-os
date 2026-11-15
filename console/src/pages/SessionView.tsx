@@ -65,6 +65,16 @@ function useSessionStream(id: string, onChange: (e: SessionEvent) => void) {
   return { transcript, events, status, error };
 }
 
+const SIDE_KEY = "bobos.console.session-side";
+
+function savedSideOpen(): boolean {
+  try {
+    return localStorage.getItem(SIDE_KEY) !== "closed";
+  } catch {
+    return true;
+  }
+}
+
 export function SessionView() {
   const { id = "" } = useParams();
   const api = useApi();
@@ -72,6 +82,17 @@ export function SessionView() {
   const [loadError, setLoadError] = useState<Error>();
   const [result, setResult] = useState<SessionResult>();
   const [tab, setTab] = useState<Tab>("transcript");
+  const [sideOpen, setSideOpen] = useState(savedSideOpen);
+  const toggleSide = () => {
+    setSideOpen((open) => {
+      try {
+        localStorage.setItem(SIDE_KEY, open ? "closed" : "open");
+      } catch {
+        // The choice is then kept for this page only.
+      }
+      return !open;
+    });
+  };
 
   const refresh = useCallback(() => {
     api.session(id).then((s) => { setSession(s); setLoadError(undefined); }, (e: Error) => setLoadError(e));
@@ -119,7 +140,7 @@ export function SessionView() {
         </div>
         <div className="row-sub mono">{session.id}</div>
       </div>
-      <div className="session-grid">
+      <div className={`session-grid${sideOpen ? "" : " side-closed"}`}>
         <section className="session-main">
           <Tabs<Tab>
             value={tab}
@@ -137,7 +158,7 @@ export function SessionView() {
           {tab === "log" && <EventLog events={events} />}
           {tab === "raw" && <RawPane session={session} id={id} />}
         </section>
-        <SidePanel session={session} result={result} plan={transcript.plan} onSession={setSession} onShowChanges={() => setTab("changes")} />
+        <SidePanel open={sideOpen} onToggle={toggleSide} session={session} result={result} plan={transcript.plan} onSession={setSession} onShowChanges={() => setTab("changes")} />
       </div>
     </div>
   );
@@ -489,7 +510,9 @@ function RawPane({ session, id }: { session: Session; id: string }) {
   );
 }
 
-function SidePanel({ session, result, plan, onSession, onShowChanges }: {
+function SidePanel({ open, onToggle, session, result, plan, onSession, onShowChanges }: {
+  open: boolean;
+  onToggle: () => void;
   session: Session; result?: SessionResult; plan: PlanEntry[] | null; onSession: (s: Session) => void; onShowChanges: () => void;
 }) {
   const api = useApi();
@@ -500,7 +523,12 @@ function SidePanel({ session, result, plan, onSession, onShowChanges }: {
   const free = session.state === "idle" && session.reason !== "awaiting_approval";
   const readOnly = session.repository?.push === "off";
   return (
-    <aside className="side">
+    <aside className={`side${open ? "" : " closed"}`} aria-label="Session details">
+      <button type="button" className="side-toggle" onClick={onToggle} aria-expanded={open} title={open ? "Hide the details" : "Show the details"}>
+        <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d={open ? "M14 6l-6 6 6 6" : "M10 6l6 6-6 6"} /></svg>
+        {open && <span>Details</span>}
+      </button>
+      {open && <>
       <div className="card">
         <div className="card-title">Session</div>
         <Facts rows={[
@@ -560,6 +588,7 @@ function SidePanel({ session, result, plan, onSession, onShowChanges }: {
           Archiving ends the session for good. A running turn is stopped, and the sandbox and its workspace are removed. The event log and the last result, with its patch, stay readable.
         </Confirm>
       )}
+      </>}
     </aside>
   );
 }
