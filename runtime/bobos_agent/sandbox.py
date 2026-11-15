@@ -4,7 +4,7 @@
 
     sandbox = build_sandbox(
         image="bobos-sandbox:0.1.0",
-        env={"BOB_API_KEY": ..., "GIT_TOKEN": ...},
+        env={"BOB_API_KEY": ...},
         name_prefix="bobos-sbx",
         checkpoint_dir="/var/lib/bobos/checkpoints",
     )
@@ -106,7 +106,8 @@ def build_sandbox(
         name_prefix: Prefix of every container and volume name, for example `bobos-sbx`.
         checkpoint_dir: Directory of the checkpoint store (`FileCheckpointStore`); created if missing.
         env: The sandbox's environment: `BOB_API_KEY`, the agent's and environment's secrets,
-            `GIT_TOKEN`, environment variables, and `BOBOS_FAKE_BOB=1` for tests. Values must not
+            environment variables, and `BOBOS_FAKE_BOB=1` for tests (never `GIT_TOKEN`: this
+            backend has no git proxy, so its git has no credentials). Values must not
             contain newlines. They are visible to every command Bob runs and to `inspect`.
         network: The engine network the sandboxes join. Default `<name_prefix>-net`. With
             `create_network`, a missing network is created (see the module docstring); an existing

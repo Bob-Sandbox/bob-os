@@ -1,11 +1,11 @@
 """The session's git workspace: clone, session branch, commit, patch and push.
 
-All git commands run with a fixed author (`Bob OS <bobos@localhost>`). A token
-for HTTPS remotes comes only from the `GIT_TOKEN` environment variable, through
-a credential helper given on the command line. The helper prints the variable
-when git asks for it, so the token is never in a URL, in a command line or in
-git config on disk. The helper is scoped to the session repository's host, so
-git never gives the token to another host.
+All git commands run with a fixed author (`Bob OS <bobos@localhost>`). The runtime
+never holds a git token. When the sandbox has a git proxy (`BOBOS_GIT_PROXY`, set by the
+native sandbox for a firewalled turn), the session repository's URL is rewritten to the
+proxy (`url.<proxy>/<host>/<path>.insteadOf=<url>`), which adds the token outside the
+sandbox and applies the session's push rule. Without a proxy, git talks to the host
+directly, without credentials.
 
 The workspace volume outlives a turn, and Bob can change `.git/config`, `.git/hooks`
 and `~/.gitconfig` during one. The runtime's own git commands therefore read no
@@ -30,10 +30,13 @@ AUTHOR_NAME = "Bob OS"
 AUTHOR_EMAIL = "bobos@localhost"
 REPOSITORY_DIR = "repository"
 PATCH_LIMIT = 256 * 1024
-# A session may carry GIT_TOKEN, so a repository URL is https only: no token over plain http or
-# the git protocol. Tests that serve a repository on a local http or git:// server set
-# BOBOS_TEST_INSECURE_GIT=1 in the runtime's environment; the server never accepts such a URL.
+# A repository URL is https only: the git proxy sends the token there. Tests that serve a
+# repository on a local http or git:// server set BOBOS_TEST_INSECURE_GIT=1 in the runtime's
+# environment; the server never accepts such a URL.
 INSECURE_GIT_ENV = "BOBOS_TEST_INSECURE_GIT"
+# The git proxy of the turn, for example http://127.0.0.1:7801 (set by the native sandbox).
+GIT_PROXY_ENV = "BOBOS_GIT_PROXY"
+PUSH_RULES = ("branches", "session", "all", "off")
 
 
 # A branch, tag or commit name: no leading `-`, no `..`, no control or refspec characters.
@@ -84,8 +87,8 @@ SAFE_GIT_OPTIONS = (
 
 
 def git_env() -> dict[str, str]:
-    """os.environ without git's own variables (other than the token), plus `_SAFE_GIT_ENV`."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in ("GIT_TOKEN", "GIT_USERNAME")}
+    """os.environ without git's own variables, plus `_SAFE_GIT_ENV`."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(_SAFE_GIT_ENV)
     return env
 
@@ -93,11 +96,18 @@ def git_env() -> dict[str, str]:
 def allowed_schemes() -> tuple[str, ...]:
     return ("https", "http", "git") if os.environ.get(INSECURE_GIT_ENV) == "1" else ("https",)
 
-# Reads the token from the environment when git asks; nothing is stored.
-_CREDENTIAL_HELPER = (
-    '!f() { test "$1" = get || exit 0; echo "username=${GIT_USERNAME:-x-access-token}"; '
-    'echo "password=$GIT_TOKEN"; }; f'
-)
+
+def proxy_rewrite(url: Optional[str]) -> Optional[tuple[str, str]]:
+    """(proxy URL, repository URL prefix) for `url.<proxy>.insteadOf=<prefix>`, or None without a proxy.
+
+    The prefix is the URL without `.git`, so both forms of the URL reach the proxy."""
+    proxy = (os.environ.get(GIT_PROXY_ENV) or "").rstrip("/")
+    parts = urlsplit(url or "")
+    if not proxy or parts.scheme != "https" or not parts.netloc:
+        return None
+    path = parts.path.rstrip("/")
+    path = path[:-4] if path.endswith(".git") else path
+    return f"{proxy}/{parts.netloc}{path}", f"https://{parts.netloc}{path}"
 
 
 class WorkspaceError(RuntimeError):
@@ -126,6 +136,8 @@ def validate_repository(repository: Any) -> dict[str, Optional[str]]:
     ref = repository.get("ref")
     if ref is not None and not valid_ref(ref):
         raise WorkspaceError("bobos.repository.ref must be a branch, tag or commit name")
+    if repository.get("push") not in (None, *PUSH_RULES):
+        raise WorkspaceError(f"bobos.repository.push must be one of {', '.join(PUSH_RULES)}")
     return {"url": url, "ref": ref}
 
 
@@ -165,6 +177,8 @@ class Workspace:
     session_id: str
     state: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    # The session's push rule for this turn (`bobos.repository.push`); the git proxy enforces it.
+    push_rule: str = "branches"
 
     # ------------------------------------------------------------------ git
 
@@ -186,10 +200,10 @@ class Workspace:
         if remote:
             if "http" in allowed_schemes():
                 command += ["-c", "protocol.http.allow=always", "-c", "protocol.git.allow=always"]
-            # Our helper, for the session repository's host only. Without GIT_TOKEN no helper is set.
-            base = self._remote_base(url)
-            if os.environ.get("GIT_TOKEN") and base:
-                command += ["-c", f"credential.{base}.helper={_CREDENTIAL_HELPER}"]
+            # The same rewrite as Bob's ~/.gitconfig: these commands read no global config.
+            rewrite = proxy_rewrite(url or (self.state.get("repository") or {}).get("url"))
+            if rewrite:
+                command += ["-c", f"url.{rewrite[0]}.insteadOf={rewrite[1]}", "-c", "protocol.http.allow=always"]
         env = {
             **git_env(),
             "GIT_AUTHOR_NAME": AUTHOR_NAME,
@@ -202,19 +216,8 @@ class Workspace:
         )
         if check and result.returncode != 0:
             message = (result.stderr or result.stdout).strip()
-            token = os.environ.get("GIT_TOKEN")
-            if token:
-                message = message.replace(token, "[redacted]")
             raise WorkspaceError(f"git {args[0]} failed: {message[:1500]}")
         return result.stdout.strip()
-
-    def _remote_base(self, url: Optional[str]) -> Optional[str]:
-        """`scheme://host[:port]` of the session repository: the only place the token may go."""
-        url = url or (self.state.get("repository") or {}).get("url")
-        if not url:
-            return None
-        parts = urlsplit(url)
-        return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else None
 
     def reset_config(self) -> None:
         """Make the repository's git state one the runtime can run git in safely.
@@ -260,6 +263,8 @@ class Workspace:
 
     def prepare(self, repository: Any = None) -> None:
         """Make the workspace ready for a turn. Idempotent; the first turn clones or initializes."""
+        if isinstance(repository, dict) and repository.get("push") in PUSH_RULES:
+            self.push_rule = repository["push"]
         if self.state.get("base_commit"):
             if repository is not None:
                 wanted = validate_repository(repository)
@@ -287,10 +292,16 @@ class Workspace:
                       url=repo["url"])
             if repo["ref"]:
                 self._checkout_ref(partial, repo["ref"], repo["url"])
+            # The branch the session started from: `ref` when it is a branch, else the default branch.
+            start = repo["ref"] if repo["ref"] and self._git(
+                "rev-parse", "--verify", "-q", f"refs/remotes/origin/{repo['ref']}", cwd=partial, check=False) else None
+            if not start:
+                head = self._git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", cwd=partial, check=False)
+                start = head.removeprefix("origin/") or None
             self._git("checkout", "--quiet", "-B", branch, cwd=partial)
             # Only a complete clone on the session branch becomes the repository.
             os.replace(partial, target)
-            self.state.update(repository=repo, path=str(target))
+            self.state.update(repository=repo, path=str(target), start_branch=start)
         else:
             if not (self.root / ".git").exists():
                 self._git("init", "--quiet", cwd=self.root)
@@ -381,7 +392,7 @@ class Workspace:
         branch = self.state["branch"]
         self.commit("Bob OS: changes before push")
         url = self.state["repository"]["url"]
-        # The URL from the session record, not `origin`: the token goes only to the session's host.
+        # The URL from the session record, not `origin`, which Bob can change; through the git proxy.
         self._git("push", "--quiet", url, f"HEAD:refs/heads/{branch}", remote=True, url=url)
         head = self._head()
         return f"Pushed branch {branch} at {head} to {url}."

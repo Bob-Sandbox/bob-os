@@ -49,7 +49,7 @@ sandbox = build_sandbox(
     image="bobos-sandbox:0.1.0",
     name_prefix="bobos-sbx",                 # containers bobos-sbx-<hash>, volumes ...-workspace / -runtime
     checkpoint_dir="/var/lib/bobos/checkpoints",
-    env={"BOB_API_KEY": key, "GIT_TOKEN": token},   # plus the agent's and environment's secrets
+    env={"BOB_API_KEY": key},                # plus the agent's and environment's secrets (no git token: no proxy here)
     docker_binary="podman-remote",           # default: $BOBOS_ENGINE, podman, podman-remote, docker
 )                                            # network defaults to <name_prefix>-net, created if missing
 agent = BobAgent.from_definition(definition, id=definition["name"], db=postgres_db, sandbox=sandbox)
