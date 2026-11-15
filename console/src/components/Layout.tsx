@@ -3,6 +3,7 @@ import { Link, NavLink } from "react-router";
 import type { Health } from "../lib/api";
 import logoUrl from "../assets/bob-logo.png";
 import { applyTheme, findTheme, savedTheme, themes } from "../theme/themes";
+import { Select } from "./ui";
 
 export const HealthContext = createContext<{ health?: Health; error?: Error }>({});
 export const useHealth = () => useContext(HealthContext);
@@ -33,19 +34,17 @@ export function Logo({ size = 30, className = "" }: { size?: number; className?:
 function ThemeSwitcher() {
   const [id, setId] = useState(savedTheme().id);
   return (
-    <label className="theme-switch">
-      <span className="sr-only">Theme</span>
-      <select
+    <div className="theme-switch">
+      <Select
         value={id}
-        onChange={(e) => {
-          setId(e.target.value);
-          applyTheme(findTheme(e.target.value));
+        onChange={(v) => {
+          setId(v);
+          applyTheme(findTheme(v));
         }}
         aria-label="Theme"
-      >
-        {themes.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
-      </select>
-    </label>
+        options={themes.map((t) => ({ value: t.id, label: t.label }))}
+      />
+    </div>
   );
 }
 

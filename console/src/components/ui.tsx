@@ -1,7 +1,9 @@
-import { Fragment, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { createContext, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Logo } from "./Layout";
 import { ApiError } from "../lib/api";
 import { sessionStatus } from "../lib/format";
+import { edgeEnabled, MARGIN, MAX_WIDTH, nextEnabled, placeMenu, typeahead, type Placement } from "../lib/select";
 import type { Session } from "../lib/api";
 
 type Variant = "primary" | "secondary" | "danger" | "ghost";
@@ -105,7 +107,7 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
       if (e.key === "Escape") onClose();
     };
     document.addEventListener("keydown", onKey);
-    ref.current?.querySelector<HTMLElement>("input, textarea, select, button.btn-primary")?.focus();
+    ref.current?.querySelector<HTMLElement>("input, textarea, .select-trigger, button.btn-primary")?.focus();
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
@@ -153,13 +155,292 @@ export function Confirm({ title, children, confirmLabel, danger, onConfirm, onCl
   );
 }
 
+/** The id of the enclosing Field's label, so a Select inside it is named by the label. */
+const FieldLabel = createContext<string | undefined>(undefined);
+
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+  const id = useId();
   return (
     <label className="field">
-      <span className="field-label">{label}</span>
-      {children}
+      <span className="field-label" id={id}>{label}</span>
+      <FieldLabel.Provider value={id}>{children}</FieldLabel.Provider>
       {hint && <span className="field-hint">{hint}</span>}
     </label>
+  );
+}
+
+export interface SelectOption<T extends string = string> {
+  value: T;
+  label: string;
+  /** A muted second line in the menu row. */
+  hint?: string;
+  disabled?: boolean;
+}
+
+/** Closes the Select menu that is open, so that only one is open at a time. */
+let closeOpenMenu: (() => void) | undefined;
+
+const Chevron = () => (
+  <svg className="select-chevron" viewBox="0 0 16 16" aria-hidden><path d="M4 6l4 4 4-4" /></svg>
+);
+
+/**
+ * A dropdown in the style of Notion's menus. The menu opens below the trigger (above only when
+ * there is no room below), in a portal on document.body with fixed position, so a dialog or a
+ * scroll box cannot clip it. Keyboard: arrows, Home, End, Enter, Space, Escape, Tab and
+ * typeahead. Focus stays on the trigger; the active row is announced with aria-activedescendant.
+ */
+export function Select<T extends string>({ value, onChange, options, placeholder = "Choose…", disabled, "aria-label": ariaLabel }: {
+  value: T;
+  onChange: (value: T) => void;
+  options: SelectOption<T>[];
+  placeholder?: string;
+  disabled?: boolean;
+  "aria-label"?: string;
+}) {
+  const labelId = useContext(FieldLabel);
+  const id = useId();
+  const listId = `${id}-list`;
+  const optionId = (i: number) => `${id}-opt-${i}`;
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const [place, setPlace] = useState<Placement>();
+  // Scroll the active row into view only when the keyboard moved it, not under the mouse.
+  const scrollToActive = useRef(false);
+  const typed = useRef({ query: "", at: 0 });
+  const selected = options.findIndex((o) => o.value === value);
+
+  const close = useCallback((refocus: boolean) => {
+    setOpen(false);
+    setPlace(undefined);
+    typed.current.query = "";
+    if (refocus) trigger.current?.focus();
+  }, []);
+
+  const show = (at?: number) => {
+    closeOpenMenu?.();
+    const start = at ?? (selected >= 0 && !options[selected].disabled ? selected : edgeEnabled(options, 1));
+    setActive(start);
+    scrollToActive.current = true;
+    setOpen(true);
+  };
+
+  const choose = (i: number) => {
+    const o = options[i];
+    if (!o || o.disabled) return;
+    if (o.value !== value) onChange(o.value);
+    close(true);
+  };
+
+  const move = (i: number) => {
+    if (i < 0) return;
+    scrollToActive.current = true;
+    setActive(i);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const me = () => close(false);
+    closeOpenMenu = me;
+    return () => {
+      if (closeOpenMenu === me) closeOpenMenu = undefined;
+    };
+  }, [open, close]);
+
+  useEffect(() => {
+    if (open && disabled) close(false);
+  }, [open, disabled, close]);
+
+  // Place the menu before the browser paints, and again when the page scrolls or resizes.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const update = (e?: Event) => {
+      const t = trigger.current;
+      const m = menu.current;
+      if (!t || !m || (e && e.target instanceof Node && m.contains(e.target))) return;
+      const r = t.getBoundingClientRect();
+      const vw = document.documentElement.clientWidth;
+      const vh = window.innerHeight;
+      // Set the width limits first: the rows wrap inside them, which changes the height.
+      m.style.minWidth = `${Math.min(r.width, vw - 2 * MARGIN)}px`;
+      m.style.maxWidth = `${Math.max(0, Math.min(vw - 2 * MARGIN, Math.max(r.width, MAX_WIDTH)))}px`;
+      m.style.maxHeight = "none";
+      const next = placeMenu(r, m.scrollHeight, m.offsetWidth, { width: vw, height: vh });
+      m.style.maxHeight = `${next.maxHeight}px`;
+      setPlace((p) => (p && p.top === next.top && p.left === next.left && p.minWidth === next.minWidth && p.maxWidth === next.maxWidth && p.maxHeight === next.maxHeight ? p : next));
+    };
+    update();
+    window.addEventListener("scroll", update, true);
+    window.addEventListener("resize", update);
+    return () => {
+      window.removeEventListener("scroll", update, true);
+      window.removeEventListener("resize", update);
+    };
+  }, [open, options.length]);
+
+  // Keep the active row in view inside the menu (without scrolling the page).
+  useLayoutEffect(() => {
+    if (!open || !place || !scrollToActive.current) return;
+    scrollToActive.current = false;
+    const m = menu.current;
+    const row = active >= 0 ? m?.querySelector<HTMLElement>(`#${CSS.escape(optionId(active))}`) : null;
+    if (!m || !row) return;
+    const pad = 4;
+    if (row.offsetTop - pad < m.scrollTop) m.scrollTop = row.offsetTop - pad;
+    else if (row.offsetTop + row.offsetHeight + pad > m.scrollTop + m.clientHeight) m.scrollTop = row.offsetTop + row.offsetHeight + pad - m.clientHeight;
+  });
+
+  // A press outside the trigger and the menu closes the menu.
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (!trigger.current?.contains(t) && !menu.current?.contains(t)) close(false);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [open, close]);
+
+  const search = (key: string) => {
+    const now = Date.now();
+    const t = typed.current;
+    t.query = now - t.at > 700 ? key : t.query + key;
+    t.at = now;
+    const from = open ? active : selected;
+    const i = typeahead(options, t.query, from);
+    if (i < 0) return;
+    if (open) move(i);
+    else show(i);
+  };
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    const k = e.key;
+    const typing = Date.now() - typed.current.at < 700 && typed.current.query !== "";
+    if (k.length === 1 && k !== " " && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      search(k);
+      return;
+    }
+    if (!open) {
+      if (k === "ArrowDown" || k === "ArrowUp" || k === "Enter" || k === " ") {
+        e.preventDefault();
+        show();
+      } else if (k === "Home" || k === "End") {
+        e.preventDefault();
+        show(edgeEnabled(options, k === "Home" ? 1 : -1));
+      }
+      return;
+    }
+    switch (k) {
+      case "ArrowDown":
+      case "ArrowUp":
+        e.preventDefault();
+        if (e.altKey) choose(active);
+        else move(nextEnabled(options, active, k === "ArrowDown" ? 1 : -1));
+        break;
+      case "Home":
+      case "End":
+        e.preventDefault();
+        move(edgeEnabled(options, k === "Home" ? 1 : -1));
+        break;
+      case " ":
+        e.preventDefault();
+        if (typing) search(" ");
+        else choose(active);
+        break;
+      case "Enter":
+        e.preventDefault();
+        choose(active);
+        break;
+      case "Escape":
+        // Only the menu closes: a dialog around it stays open.
+        e.preventDefault();
+        e.stopPropagation();
+        close(true);
+        break;
+      case "Tab":
+        close(false);
+        break;
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        className="select-trigger"
+        role="combobox"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={open && active >= 0 ? optionId(active) : undefined}
+        aria-labelledby={ariaLabel ? undefined : labelId}
+        aria-label={ariaLabel}
+        disabled={disabled}
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          e.preventDefault(); // focus it here, so the press does not blur and close
+          trigger.current?.focus();
+          if (open) close(false);
+          else show();
+        }}
+        // A click on the Field's label reaches the trigger as a click: it only focuses it.
+        onClick={() => trigger.current?.focus()}
+        onKeyDown={onKeyDown}
+        onBlur={(e) => {
+          if (open && !menu.current?.contains(e.relatedTarget as Node | null)) close(false);
+        }}
+      >
+        {/* Every label sits in one grid cell, so the trigger is as wide as the widest and does not
+            change width when the choice changes. Only the chosen one is visible. */}
+        <span className="select-value">
+          {[placeholder, ...options.map((o) => o.label)].map((l, i) => (
+            i === selected + 1
+              ? <span key={i} className={selected < 0 ? "select-placeholder" : undefined}>{l}</span>
+              : <span key={i} className="select-ghost" aria-hidden>{l}</span>
+          ))}
+        </span>
+        <Chevron />
+      </button>
+      {open && createPortal(
+        <div
+          ref={menu}
+          id={listId}
+          className={`select-menu${place?.above ? " select-menu-above" : ""}`}
+          role="listbox"
+          aria-labelledby={ariaLabel ? undefined : labelId}
+          aria-label={ariaLabel}
+          style={place ? { top: place.top, left: place.left, minWidth: place.minWidth, maxWidth: place.maxWidth, maxHeight: place.maxHeight } : { top: 0, left: 0, visibility: "hidden" }}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          {options.length === 0 && <div className="select-empty">No choices</div>}
+          {options.map((o, i) => (
+            <div
+              key={o.value}
+              id={optionId(i)}
+              role="option"
+              aria-selected={i === selected}
+              aria-disabled={o.disabled || undefined}
+              className={`select-option${i === active ? " select-option-active" : ""}${o.disabled ? " select-option-disabled" : ""}`}
+              onMouseMove={() => !o.disabled && i !== active && setActive(i)}
+              onClick={() => choose(i)}
+            >
+              <span className="select-option-text">
+                <span className="select-option-label">{o.label}</span>
+                {o.hint && <span className="select-option-hint">{o.hint}</span>}
+              </span>
+              <span className="select-check" aria-hidden>
+                {i === selected && <svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg>}
+              </span>
+            </div>
+          ))}
+        </div>,
+        document.body,
+      )}
+    </>
   );
 }
 

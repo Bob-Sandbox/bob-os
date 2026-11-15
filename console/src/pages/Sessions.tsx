@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { Button, Empty, ErrorBox, Field, Loading, Modal, Notice, PageHeader, RawJson, StatePill } from "../components/ui";
+import { Button, Empty, ErrorBox, Field, Loading, Modal, Notice, PageHeader, RawJson, Select, StatePill } from "../components/ui";
 import type { Session } from "../lib/api";
 import { ago, money, sessionStatus, shortId } from "../lib/format";
 import { DEFAULT_PUSH, hasGitToken, newSessionBody, PUSH_RULES, type PushRule } from "../lib/git";
@@ -94,16 +94,12 @@ export function Sessions() {
         </Notice>
       )}
       <div className="toolbar">
-        <select value={agent} onChange={(e) => set("agent", e.target.value)} aria-label="Agent">
-          <option value="">All agents</option>
-          {(agents.data ?? []).map((a) => <option key={a.id} value={a.id}>{a.id}</option>)}
-        </select>
-        <select value={state} onChange={(e) => set("state", e.target.value)} aria-label="State">
-          {STATES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-        </select>
-        <select value={String(limit)} onChange={(e) => set("limit", e.target.value === "100" ? "" : e.target.value)} aria-label="Limit">
-          {[20, 50, 100, 200, 500].map((n) => <option key={n} value={n}>At most {n}</option>)}
-        </select>
+        <Select value={agent} onChange={(v) => set("agent", v)} aria-label="Agent"
+          options={[{ value: "", label: "All agents" }, ...(agents.data ?? []).map((a) => ({ value: a.id, label: a.id }))]} />
+        <Select value={state} onChange={(v) => set("state", v)} aria-label="State"
+          options={STATES.map((s) => ({ value: s.id, label: s.label }))} />
+        <Select value={String(limit)} onChange={(v) => set("limit", v === "100" ? "" : v)} aria-label="Limit"
+          options={[20, 50, 100, 200, 500].map((n) => ({ value: String(n), label: `At most ${n}` }))} />
         <span className="toolbar-note muted">Refreshes every 3 seconds</span>
       </div>
       <ErrorBox error={sessions.error} title="Cannot load the sessions" onRetry={sessions.reload} />
@@ -176,22 +172,18 @@ export function NewSessionDialog({ defaultAgent, defaultVersion, onClose }: { de
       {agents.data && !live.length && <Notice tone="warning">There is no agent yet. <Link to="/agents/new" onClick={onClose}>Create one</Link> first.</Notice>}
       <div className="form-grid">
         <Field label="Agent">
-          <select value={chosen} onChange={(e) => { setAgent(e.target.value); setAgentVersion(""); }}>
-            {live.map((a) => <option key={a.id} value={a.id}>{a.id} (v{a.version})</option>)}
-          </select>
+          <Select value={chosen} onChange={(v) => { setAgent(v); setAgentVersion(""); }} placeholder="No agent"
+            options={live.map((a) => ({ value: a.id, label: `${a.id} (v${a.version})` }))} />
         </Field>
         <Field label="Agent version" hint="The current version if empty.">
-          <select value={agentVersion} onChange={(e) => setAgentVersion(e.target.value)}>
-            <option value="">Current version</option>
-            {[...(versions.data ?? [])].reverse().map((v) => <option key={v.version} value={v.version}>v{v.version}</option>)}
-          </select>
+          <Select value={agentVersion} onChange={setAgentVersion}
+            options={[{ value: "", label: "Current version" }, ...[...(versions.data ?? [])].reverse().map((v) => ({ value: String(v.version), label: `v${v.version}` }))]} />
         </Field>
         <Field label="Environment">
-          <select value={environment} onChange={(e) => setEnvironment(e.target.value)}>
-            {(envs.data ?? [{ name: "default", status: "ready" }]).filter((e) => !("archived" in e && e.archived)).map((e) => (
-              <option key={e.name} value={e.name} disabled={e.status !== "ready"}>{e.name}{e.status !== "ready" ? ` (${e.status})` : ""}</option>
-            ))}
-          </select>
+          <Select value={environment} onChange={setEnvironment}
+            options={(envs.data ?? [{ name: "default", status: "ready" }]).filter((e) => !("archived" in e && e.archived)).map((e) => (
+              { value: e.name, label: `${e.name}${e.status !== "ready" ? ` (${e.status})` : ""}`, disabled: e.status !== "ready" }
+            ))} />
         </Field>
         <Field label="Repository URL" hint="Optional. Bob clones it and works on a branch of its own.">
           <input value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="https://github.com/acme/shop-api" spellCheck={false} />
@@ -201,9 +193,8 @@ export function NewSessionDialog({ defaultAgent, defaultVersion, onClose }: { de
         </Field>
         {repo.trim() && (
           <Field label="Push" hint={PUSH_RULES.find((r) => r.id === push)?.sentence}>
-            <select value={push} onChange={(e) => setPush(e.target.value as PushRule)}>
-              {PUSH_RULES.map((r) => <option key={r.id} value={r.id} title={r.sentence}>{r.label}</option>)}
-            </select>
+            <Select<PushRule> value={push} onChange={setPush}
+              options={PUSH_RULES.map((r) => ({ value: r.id, label: r.label, hint: r.sentence }))} />
           </Field>
         )}
       </div>
