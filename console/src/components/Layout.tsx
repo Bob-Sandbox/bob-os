@@ -101,7 +101,7 @@ export function Layout({ children, onSignOut }: { children: ReactNode; onSignOut
             </div>
           </Link>
           <button type="button" className="nav-toggle" onClick={toggleNav} aria-expanded={navOpen} aria-label={navOpen ? "Collapse the menu" : "Expand the menu"} title={navOpen ? "Collapse the menu" : "Expand the menu"}>
-            <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d="M4 5h16v14H4zM9 5v14" /></svg>
+            <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d={`M4 5h16v14H4zM9 5v14${navOpen ? "M16 9.5L13.5 12l2.5 2.5" : "M13.5 9.5L16 12l-2.5 2.5"}`} /></svg>
           </button>
         </div>
         <ul className="nav">

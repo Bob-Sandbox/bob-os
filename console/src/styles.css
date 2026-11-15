@@ -95,17 +95,18 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 }
 .nav-icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .sidebar-foot { margin-top: auto; }
-.sidebar-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
+.sidebar-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; min-height: 41px; }
 .nav-toggle { display: flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; margin-top: 2px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); cursor: pointer; }
 .nav-toggle:hover { background: var(--bg-hover); color: var(--text-strong); }
 /* The collapsed menu: icons only. A narrow window has its own menu row (below). */
 @media (min-width: 761px) {
   .shell.nav-closed { grid-template-columns: 54px minmax(0, 1fr); }
   .shell.nav-closed .sidebar { padding: 14px 8px; }
-  .shell.nav-closed .brand-text, .shell.nav-closed .nav-link span, .shell.nav-closed .theme-switch { display: none; }
+  .shell.nav-closed .nav-link span, .shell.nav-closed .theme-switch { display: none; }
   .shell.nav-closed .nav-link { justify-content: center; padding: 7px 0; }
-  .shell.nav-closed .sidebar-head { flex-direction: column; align-items: center; gap: 4px; }
-  .shell.nav-closed .brand { padding: 2px 0 0; }
+  /* No logo: the button keeps its height and only moves to the left. */
+  .shell.nav-closed .sidebar-head { justify-content: center; }
+  .shell.nav-closed .brand { display: none; }
 }
 .theme-switch .select-trigger { width: 100%; font-size: 12px; }
 
