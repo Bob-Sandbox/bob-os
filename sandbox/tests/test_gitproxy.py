@@ -491,3 +491,57 @@ def test_https_upstream_needs_no_flag_and_plain_http_needs_the_test_flag(monkeyp
         Proxy({"url": "https://user:pw@github.com/acme/app"}, None, "")
     with pytest.raises(ValueError):
         Proxy({"url": "https://github.com/acme/app", "push": "some"}, None, "")
+
+
+# ------------------------------------------------- the proxy and the git host read the same push
+
+
+EMPTY_PACK = b"PACK\x00\x00\x00\x02\x00\x00\x00\x00" + bytes.fromhex("029d08823bd8a8eab510ad6ac75c823cfd3ed31e")
+
+
+def raw_push(r: Rig, *lines: bytes) -> bytes:
+    """A hand-built receive-pack request: these pkt-lines, a flush, an empty pack."""
+    body = b"".join(pkt(line) for line in lines) + FLUSH + EMPTY_PACK
+    response = r.raw("POST", f"/127.0.0.1:{r.uport}/acme/app.git/git-receive-pack", body,
+                     {"Content-Type": "application/x-git-receive-pack-request"})
+    return response.read()
+
+
+@pytest.mark.parametrize("rule", ["branches", "session"])
+def test_a_nul_in_a_later_ref_update_cannot_hide_the_start_branch(rig: Any, rule: str) -> None:
+    """git's receive-pack reads every ref name up to the first NUL, so the proxy must too."""
+    r = rig(push=rule)
+    work = r.clone()
+    r.commit(work)
+    allowed = "bobos/abc12345" if rule == "session" else "feature"
+    r.git("push", "origin", f"HEAD:refs/heads/{allowed}", cwd=work)
+    new = r.git("rev-parse", "HEAD", cwd=work).stdout.strip()
+    main = r.git("rev-parse", "origin/main", cwd=work).stdout.strip()
+    before = r.heads()
+    data = raw_push(r, f"{new} {new} refs/heads/{allowed}\0report-status\n".encode(),
+                    f"{main} {new} refs/heads/main\0x\n".encode())
+    assert b"ng refs/heads/main Bob OS:" in data
+    assert r.heads() == before  # main did not move
+
+
+def test_ref_names_are_judged_exactly_as_the_git_host_reads_them(rig: Any) -> None:
+    new = "1" * 40
+    first = parse_commands(Reader(iter([pkt(f"{ZERO} {new} refs/heads/a\0report-status side-band-64k\n".encode())
+                                        + pkt(f"{ZERO} {new} refs/heads/b\0ignored\n".encode()) + FLUSH])))
+    assert [c["ref"] for c in first[1]] == ["refs/heads/a", "refs/heads/b"] and first[2] == {"report-status", "side-band-64k"}
+    for bad in (b"refs/heads/a\x01b", b"refs/heads/a b", b"refs/heads/a\x7f", b"refs/heads/\xff"):
+        with pytest.raises(gitproxy.ProxyError) as error:
+            parse_commands(Reader(iter([pkt(ZERO.encode() + b" " + new.encode() + b" " + bad + b"\n") + FLUSH])))
+        assert error.value.message.startswith("Bob OS:")
+    # A delimiter or response-end packet inside the command list is refused, not taken as its end.
+    for special in (b"0001", b"0002"):
+        with pytest.raises(ValueError):
+            parse_commands(Reader(iter([pkt(f"{ZERO} {new} refs/heads/a\n".encode()) + special
+                                        + pkt(f"{ZERO} {new} refs/heads/main\n".encode()) + FLUSH])))
+    # Through the proxy: a control character in a ref refuses the whole push.
+    r = rig()
+    response = r.raw("POST", f"/127.0.0.1:{r.uport}/acme/app.git/git-receive-pack",
+                     pkt(f"{ZERO} {new} refs/heads/a\x01\0report-status\n".encode()) + FLUSH,
+                     {"Content-Type": "application/x-git-receive-pack-request"})
+    assert response.status == 403 and response.read().decode().startswith("Bob OS:")
+    assert not any("receive-pack" in s["path"] for s in r.upstream.seen)

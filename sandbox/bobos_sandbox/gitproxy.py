@@ -123,7 +123,9 @@ class Reader:
 
 
 def read_pkt(reader: Reader) -> Tuple[bytes, Optional[bytes]]:
-    """One pkt-line: (its raw bytes, its payload), payload None for a flush, delimiter or end packet."""
+    """One pkt-line: (its raw bytes, its payload), payload None for a flush, delimiter or end packet.
+
+    A caller that needs to tell them apart looks at the raw bytes."""
     head = reader.read(4)
     if not _PKT_LENGTH.match(head):
         raise ValueError("The request body is not a git pkt-line stream")
@@ -141,6 +143,10 @@ def read_pkt(reader: Reader) -> Tuple[bytes, Optional[bytes]]:
 def parse_commands(reader: Reader) -> Tuple[bytes, List[Dict[str, str]], Set[str]]:
     """The command list at the start of a receive-pack body: (its raw bytes, the commands, the capabilities).
 
+    It reads each line as git's receive-pack does (`read_head_info`): the trailing newline is
+    removed, then the line ends at its first NUL, on every line; only the first line's text after
+    the NUL is the capabilities. A ref name that git could read differently (a control character,
+    a space, DEL, not UTF-8) refuses the push, and only a flush packet ends the list.
     `shallow` lines are kept in the raw bytes and skipped. A signed push (`push-cert`) is refused.
     """
     raw = bytearray()
@@ -152,19 +158,30 @@ def parse_commands(reader: Reader) -> Tuple[bytes, List[Dict[str, str]], Set[str
         if len(raw) > MAX_COMMAND_BYTES:
             raise ValueError("The push has too many ref updates")
         if payload is None:
+            if chunk != FLUSH:
+                raise ValueError("A delimiter packet inside the push's command list")
             return bytes(raw), commands, caps
         line = payload[:-1] if payload.endswith(b"\n") else payload
+        line, nul, listed = line.partition(b"\0")
         if line.startswith(b"shallow "):
             continue
         if line.startswith(b"push-cert"):
             raise ProxyError(403, "Bob OS: signed pushes (git push --signed) are not supported.")
-        if not commands and b"\0" in line:
-            line, _, listed = line.partition(b"\0")
+        if nul and not commands:
             caps = set(listed.decode("utf-8", "replace").split())
-        parts = line.decode("utf-8", "strict").split(" ")
-        if len(parts) != 3 or not _OID.match(parts[0]) or not _OID.match(parts[1]) or not parts[2]:
+        parts = line.split(b" ", 2)
+        if len(parts) != 3 or not _OID.match(parts[0].decode("ascii", "replace")) \
+                or not _OID.match(parts[1].decode("ascii", "replace")):
             raise ValueError("Invalid ref update in the push")
-        commands.append({"old": parts[0], "new": parts[1], "ref": parts[2]})
+        ref = parts[2]
+        try:
+            name = ref.decode("utf-8")
+        except UnicodeDecodeError:
+            name = ""
+        if not name or any(b <= 0x20 or b == 0x7F for b in ref):
+            raise ProxyError(403, "Bob OS: the push names a ref with a control character, a space or bytes that "
+                                  "are not UTF-8; it was refused.")
+        commands.append({"old": parts[0].decode(), "new": parts[1].decode(), "ref": name})
 
 
 def pkt_lines(data: bytes) -> Tuple[List[Optional[bytes]], bytes]:
