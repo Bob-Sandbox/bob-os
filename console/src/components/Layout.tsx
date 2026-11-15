@@ -67,18 +67,6 @@ function StatusBar({ onSignOut }: { onSignOut: () => void }) {
   );
 }
 
-/** Hides the menu, or shows it again. The icon is a panel with an arrow. */
-function NavToggle({ open, onClick }: { open: boolean; onClick: () => void }) {
-  const label = open ? "Hide the menu" : "Show the menu";
-  return (
-    <button type="button" className="nav-toggle" onClick={onClick} aria-expanded={open} aria-label={label} title={label}>
-      <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden>
-        <path d={`M4 5h16v14H4zM9 5v14${open ? "M16 9.5L13.5 12l2.5 2.5" : "M13.5 9.5L16 12l-2.5 2.5"}`} />
-      </svg>
-    </button>
-  );
-}
-
 const NAV_KEY = "bobos.console.nav";
 
 function savedNavOpen(): boolean {
@@ -112,12 +100,14 @@ export function Layout({ children, onSignOut }: { children: ReactNode; onSignOut
               <span className="brand-sub">Console</span>
             </div>
           </Link>
-          <NavToggle open onClick={toggleNav} />
+          <button type="button" className="nav-toggle" onClick={toggleNav} aria-expanded={navOpen} aria-label={navOpen ? "Collapse the menu" : "Expand the menu"} title={navOpen ? "Collapse the menu" : "Expand the menu"}>
+            <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d="M4 5h16v14H4zM9 5v14" /></svg>
+          </button>
         </div>
         <ul className="nav">
           {NAV.map((n) => (
             <li key={n.to}>
-              <NavLink to={n.to} end={n.to === "/"} className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}>
+              <NavLink to={n.to} end={n.to === "/"} title={navOpen ? undefined : n.label} className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}>
                 <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d={n.icon} /></svg>
                 <span>{n.label}</span>
               </NavLink>
@@ -128,11 +118,6 @@ export function Layout({ children, onSignOut }: { children: ReactNode; onSignOut
           <ThemeSwitcher />
         </div>
       </nav>
-      {!navOpen && (
-        <div className="topbar">
-          <NavToggle open={false} onClick={toggleNav} />
-        </div>
-      )}
       <main className="main">{children}</main>
       <StatusBar onSignOut={onSignOut} />
     </div>

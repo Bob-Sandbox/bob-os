@@ -98,14 +98,14 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 .sidebar-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
 .nav-toggle { display: flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; margin-top: 2px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); cursor: pointer; }
 .nav-toggle:hover { background: var(--bg-hover); color: var(--text-strong); }
-/* The hidden menu: the page uses the full width, and a bar at the top holds the button that shows
-   the menu again. A narrow window has its own menu row (below). */
-.topbar { grid-area: top; display: flex; align-items: center; padding: 4px 10px; background: var(--bg-panel); border-bottom: 1px solid var(--border); }
-.topbar .nav-toggle { margin-top: 0; }
+/* The collapsed menu: icons only. A narrow window has its own menu row (below). */
 @media (min-width: 761px) {
-  .shell.nav-closed { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; grid-template-areas: "top" "main" "status"; }
-  .shell.nav-closed .sidebar { display: none; }
-}
+  .shell.nav-closed { grid-template-columns: 54px minmax(0, 1fr); }
+  .shell.nav-closed .sidebar { padding: 14px 8px; }
+  .shell.nav-closed .brand-text, .shell.nav-closed .nav-link span, .shell.nav-closed .theme-switch { display: none; }
+  .shell.nav-closed .nav-link { justify-content: center; padding: 7px 0; }
+  .shell.nav-closed .sidebar-head { flex-direction: column; align-items: center; gap: 4px; }
+  .shell.nav-closed .brand { padding: 2px 0 0; }
 }
 .theme-switch .select-trigger { width: 100%; font-size: 12px; }
 
@@ -451,7 +451,7 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
   .nav-link span { display: none; }
   .nav-link.active::before { left: 6px; right: 6px; top: auto; bottom: 0; width: auto; height: 2px; }
   .sidebar-foot { margin: 0 0 0 auto; flex: none; }
-  .nav-toggle, .topbar { display: none; }
+  .nav-toggle { display: none; }
   .page { padding: 14px 16px 30px; }
   .files-view { grid-template-columns: minmax(0, 1fr); }
   .fact { grid-template-columns: 90px minmax(0, 1fr); }
