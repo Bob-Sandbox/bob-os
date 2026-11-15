@@ -52,7 +52,7 @@ Open a session to work with it:
 - **Event log** is the full log. **Follow new events** keeps it live.
 - **Raw JSON** shows the API data.
 - The box at the bottom sends the next message. **Interrupt** stops the running turn.
-- The details panel, on the left, shows the session, the usage, the plan and the result, and has **Push branch** and **Archive**. **Details** at its top hides the panel and shows it again. The browser remembers your choice.
+- The details panel, on the right, shows the session, the usage, the plan and the result, and has **Push branch** and **Archive**. **Details** at its top hides the panel and shows it again. The browser remembers your choice.
 
 ## Agents
 
@@ -90,6 +90,10 @@ Open a session to work with it:
 
 The console works only through the API. It cannot start, stop or upgrade the stack: use `bobos local up`, `bobos local down` and `bobos local upgrade` on your machine, or the operator's compose commands on a server.
 
+## The menu
+
+**Collapse**, at the bottom of the menu on the left, reduces the menu to its icons. The same button shows the full menu again. The browser remembers your choice.
+
 ## Themes
 
-The menu at the bottom left switches between **Bob Dark** and **Bob Light**. The browser remembers your choice.
+The list at the bottom of the menu switches between **Bob Dark** and **Bob Light**. Expand the menu to see it. The browser remembers your choice.

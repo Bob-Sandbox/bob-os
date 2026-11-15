@@ -525,7 +525,7 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
   return (
     <aside className={`side${open ? "" : " closed"}`} aria-label="Session details">
       <button type="button" className="side-toggle" onClick={onToggle} aria-expanded={open} title={open ? "Hide the details" : "Show the details"}>
-        <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d={open ? "M14 6l-6 6 6 6" : "M10 6l6 6-6 6"} /></svg>
+        <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d={open ? "M10 6l6 6-6 6" : "M14 6l-6 6 6 6"} /></svg>
         {open && <span>Details</span>}
       </button>
       {open && <>
