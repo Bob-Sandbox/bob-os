@@ -50,6 +50,9 @@ export function Secrets() {
             <input type="password" value={value} onChange={(e) => setValue(e.target.value)} autoComplete="new-password" spellCheck={false} />
           </Field>
         </div>
+        <div className="muted small">
+          <code>GIT_TOKEN</code>, with the optional <code>GIT_USERNAME</code> (default <code>x-access-token</code>), lets Bob clone, push and open pull requests in a session's repository. Only the git proxy of a session with a repository uses them, and they never enter the sandbox.
+        </div>
         <div className="form-actions">
           <Button variant="primary" type="submit" disabled={!nameOk || !value || save.busy}>{save.busy ? "Saving…" : list.some((s) => s.name === name) ? "Replace the value" : "Set secret"}</Button>
           {saved && <span className="success-text">Saved {saved}.</span>}
