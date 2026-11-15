@@ -65,6 +65,27 @@ function useSessionStream(id: string, onChange: (e: SessionEvent) => void) {
   return { transcript, events, status, error };
 }
 
+const SIDE_KEY = "bobos.console.session-side-hidden";
+const SIDE_MAX = 200;
+
+/** The ids of the sessions whose details panel the user hid, oldest first. */
+function hiddenSides(): string[] {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(SIDE_KEY) || "[]");
+    return Array.isArray(ids) ? ids.filter((s): s is string => typeof s === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHiddenSides(ids: string[]): void {
+  try {
+    localStorage.setItem(SIDE_KEY, JSON.stringify(ids.slice(-SIDE_MAX)));
+  } catch {
+    // The choice is then kept for this page only.
+  }
+}
+
 export function SessionView() {
   const { id = "" } = useParams();
   const api = useApi();
@@ -72,9 +93,14 @@ export function SessionView() {
   const [loadError, setLoadError] = useState<Error>();
   const [result, setResult] = useState<SessionResult>();
   const [tab, setTab] = useState<Tab>("transcript");
-  // The details panel is open each time a session is opened. Hiding it is for this visit only.
-  const [sideOpen, setSideOpen] = useState(true);
-  const toggleSide = () => setSideOpen((open) => !open);
+  // The details panel is shown by default. Each session remembers if its panel was hidden.
+  const [sideOpen, setSideOpen] = useState(() => !hiddenSides().includes(id));
+  useEffect(() => setSideOpen(!hiddenSides().includes(id)), [id]);
+  const toggleSide = () => {
+    const open = !sideOpen;
+    setSideOpen(open);
+    saveHiddenSides(open ? hiddenSides().filter((s) => s !== id) : [...hiddenSides().filter((s) => s !== id), id]);
+  };
 
   const refresh = useCallback(() => {
     api.session(id).then((s) => { setSession(s); setLoadError(undefined); }, (e: Error) => setLoadError(e));

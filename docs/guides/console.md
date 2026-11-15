@@ -52,7 +52,7 @@ Open a session to work with it:
 - **Event log** is the full log. **Follow new events** keeps it live.
 - **Raw JSON** shows the API data.
 - The box at the bottom sends the next message. **Interrupt** stops the running turn.
-- The details panel, on the right, shows the session, the usage, the plan and the result, and has **Push branch** and **Archive**. **Details** at its top hides the panel and shows it again. The panel is shown each time you open a session.
+- The details panel, on the right, shows the session, the usage, the plan and the result, and has **Push branch** and **Archive**. **Details** at its top hides the panel and shows it again. The panel is shown when you open a session for the first time, and the browser remembers your choice for each session.
 
 ## Agents
 
