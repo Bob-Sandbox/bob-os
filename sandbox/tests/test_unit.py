@@ -328,6 +328,56 @@ def test_egress_report_says_what_was_resolved(tmp_path: Path, monkeypatch: pytes
     assert ok["dns_after_rules"] == "ok" and ok["warnings"] == []
 
 
+def test_egress_gives_the_git_proxy_user_only_the_git_hosts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The proxy's uid reaches the git host's public addresses on its port; Bob's rules do not change."""
+    from bobos_sandbox import egress
+
+    table = {"github.com": ["140.82.112.3"], "api.github.com": ["140.82.112.5", "10.1.1.1"], "ghe.corp": ["9.1.2.3"]}
+
+    def resolver(host: str, *args: Any) -> List[Any]:
+        return [(None, None, None, None, (a, 0)) for a in table[host]]
+
+    allowed, by_host, warnings = egress.resolve_git(
+        ["github.com:443", "api.github.com:443", "ghe.corp:443", "192.88.99.2:8080", "10.0.0.5:443"], ["9.0.0.0/8"], resolver)
+    assert allowed == {"140.82.112.3": [443], "140.82.112.5": [443], "192.88.99.2": [8080]}
+    assert by_host == {"github.com": ["140.82.112.3"], "api.github.com": ["140.82.112.5"], "ghe.corp": [],
+                       "192.88.99.2": ["192.88.99.2"], "10.0.0.5": []}
+    assert len(warnings) == 3 and all("stays blocked" in w for w in warnings)
+
+    plain = egress.ruleset("restricted", ["10.89.0.1"], {"151.101.0.223": [443]})
+    rules = egress.ruleset("restricted", ["10.89.0.1"], {"151.101.0.223": [443]}, git=(64000, allowed))
+    git_chain = rules[rules.index("chain git {"):rules.index("chain output {")]
+    assert "tcp dport { 443 } accept" in git_chain and "192.88.99.2/32 } tcp dport { 8080 } accept" in git_chain
+    assert "10.0.0.0/8" in git_chain and git_chain.rstrip().endswith("drop\n  }") and "udp" not in git_chain
+    output = rules[rules.index("chain output {"):]
+    assert output.splitlines()[2:4] == ['    oifname "lo" accept', "    meta skuid 64000 jump git"]
+    # Bob's (every other user's) rules are the same as without the proxy.
+    assert output.replace("    meta skuid 64000 jump git\n", "") == plain[plain.index("chain output {"):]
+    assert "140.82.112.3" not in output
+
+    # apply() resolves the git hosts and reports their addresses for the proxy.
+    resolv = tmp_path / "resolv.conf"
+    resolv.write_text("nameserver 10.89.0.1\n")
+    scripts: List[str] = []
+
+    class Done:
+        def __init__(self, stdout: str = "") -> None:
+            self.returncode, self.stdout, self.stderr = 0, stdout, ""
+
+    def fake_run(argv: List[str], **kwargs: Any) -> Done:
+        if argv[:2] == ["nft", "-f"]:
+            scripts.append(kwargs["input"])
+        return Done("table inet bobos { policy drop; }" if argv[:2] == ["nft", "list"] else "")
+
+    monkeypatch.setattr(egress.subprocess, "run", fake_run)
+    report = egress.apply({"mode": "isolated", "git": {"uid": 64000, "hosts": ["github.com:443"]}}, str(resolv), resolver)
+    assert report["git"] == {"github.com": ["140.82.112.3"]} and "meta skuid 64000 jump git" in scripts[0]
+    assert "git" not in egress.apply({"mode": "isolated"}, str(resolv), resolver)
+    for bad in ({"uid": "64000", "hosts": []}, {"uid": 64000, "hosts": ["a b"]}, {"uid": 64000, "hosts": ["x:0"]}, []):
+        with pytest.raises(egress.EgressError):
+            egress.check_policy({"mode": "isolated", "git": bad})
+
+
 def test_egress_allow_list_never_allows_private() -> None:
     from bobos_sandbox import egress
 
@@ -642,6 +692,84 @@ async def test_start_turn_order_puts_the_firewall_first(monkeypatch: pytest.Monk
     await handle.wait(10)
 
 
+async def test_start_turn_with_a_repository_starts_the_git_proxy_between_the_firewall_and_the_turn(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The token goes into the proxy's env file only; the turn gets BOBOS_GIT_PROXY; events come back."""
+    import bobos_sandbox.manager as mod
+
+    calls: List[List[str]] = []
+
+    class FakeEngine(Engine):
+        async def run(self, *args: str, timeout: float = 60, check: bool = True) -> tuple[int, str, str]:
+            calls.append(list(args))
+            if args[:2] == ("container", "inspect"):
+                return 1, "", "no such container"
+            if "bobos_sandbox.egress" in args:
+                return 0, json.dumps({"ok": True, "mode": "restricted", "git": {"github.com": ["140.82.112.3"]}}), ""
+            return 0, "", ""
+
+    real_exec = asyncio.create_subprocess_exec
+    files: Dict[str, str] = {}
+
+    async def fake_exec(*args: Any, **kwargs: Any) -> Any:
+        argv = list(args[1:])
+        calls.append(argv)
+        files[argv[argv.index("--name") + 1]] = Path(argv[argv.index("--env-file") + 1]).read_text()
+        if "bobos_sandbox.gitproxy" in argv:
+            lines = [{"type": "ready", "port": 7801},
+                     {"type": "repository.pushed", "repository": "https://github.com/acme/app", "refs": []}]
+            script = "".join(f"print({json.dumps(line)!r}, flush=True); " for line in lines)
+        else:
+            script = f"print({json.dumps(protocol.ready(fake=True, version='t'))!r}, flush=True); import sys; sys.stdin.read()"
+        return await real_exec(sys.executable, "-c", script,
+                               stdin=kwargs["stdin"], stdout=kwargs["stdout"], stderr=kwargs["stderr"])
+
+    monkeypatch.setattr(mod.asyncio, "create_subprocess_exec", fake_exec)
+    m = SandboxManager("bobos-sbx", helper_image="helper:1", _engine=FakeEngine(binary="podman", podman=True))
+    git = {"url": "https://github.com/acme/app", "ref": "main", "push": "session", "token": "ghp_secret-1"}
+    handle = await m.start_turn("sesn_abcdef1234", 1, "img:1", {"BOB_API_KEY": "sk-1"},
+                                network={"mode": "restricted", "allow": ["pypi.org"]}, git=git)
+    runs = [c for c in calls if c and c[0] == "run"]
+    assert [r[r.index("--name") + 1] for r in runs] == [
+        "bobos-sbx-sesn_abcdef1234-1-infra", "bobos-sbx-sesn_abcdef1234-1-egress",
+        "bobos-sbx-sesn_abcdef1234-1-git", "bobos-sbx-sesn_abcdef1234-1"]
+    egress_run, proxy, turn = runs[1:]
+    rules = json.loads(egress_run[-1])
+    assert rules["git"] == {"uid": 64000, "hosts": ["github.com:443", "api.github.com:443"]}
+    assert rules["allow"] == ["pypi.org"], "the git host is not added to Bob's allow list"
+    pairs = list(zip(proxy, proxy[1:]))
+    assert ("--network", "container:bobos-sbx-sesn_abcdef1234-1-infra") in pairs and "--pid" not in proxy
+    assert ("--user", "64000:64000") in pairs and ("--cap-drop", "ALL") in pairs and "--read-only" in proxy
+    assert ("--log-driver", "none") in pairs and "-v" not in proxy and "helper:1" in proxy
+    assert json.loads(proxy[-1]) == {"url": "https://github.com/acme/app", "push": "session", "ref": "main",
+                                     "session_branch": "bobos/abcdef12", "addresses": {"github.com": ["140.82.112.3"]}}
+    assert files["bobos-sbx-sesn_abcdef1234-1-git"] == "GIT_TOKEN=ghp_secret-1\n"
+    assert "ghp_secret-1" not in json.dumps(calls) and "GIT_TOKEN" not in files["bobos-sbx-sesn_abcdef1234-1"]
+    assert ("-e", "BOBOS_GIT_PROXY=http://127.0.0.1:7801") in list(zip(turn, turn[1:]))
+    for _ in range(50):
+        if handle.git_events:
+            break
+        await asyncio.sleep(0.05)
+    assert handle.take_git_events() == [{"type": "repository.pushed", "repository": "https://github.com/acme/app",
+                                         "refs": [], "turn": 1}]
+    handle.close_stdin()
+    await handle.wait(10)
+    await handle.finish(5)
+    removed = [c[2] for c in calls if c[:2] == ["rm", "-f"]]
+    assert removed.index("bobos-sbx-sesn_abcdef1234-1-git") < removed.index("bobos-sbx-sesn_abcdef1234-1-infra")
+
+    # No firewall (network none): no proxy, and the turn has no proxy setting.
+    calls.clear()
+    handle = await m.start_turn("sesn_n", 1, "img:1", {"BOB_API_KEY": "sk-1"}, network="none", git=git)
+    assert [r[r.index("--name") + 1] for r in calls if r and r[0] == "run"] == ["bobos-sbx-sesn_n-1"]
+    assert "BOBOS_GIT_PROXY=http://127.0.0.1:7801" not in calls[-1]
+    handle.close_stdin()
+    await handle.wait(10)
+    await handle.finish(5)
+    with pytest.raises(ValueError):
+        m.turn_spec("sesn_x", 1, "img:1", {"BOBOS_GIT_PROXY": "http://evil"})
+
+
 class RemovalEngine(Engine):
     """An engine where `rm -f` fails while a removal is in progress, as Docker does after `run --rm`."""
 
@@ -684,9 +812,10 @@ async def test_sweep_removes_every_leftover_and_reports_failures(monkeypatch: py
 
     monkeypatch.setattr(mod, "REMOVE_RETRY_SECONDS", 0.01)
     monkeypatch.setattr(mod, "REMOVE_TIMEOUT", 0.2)
-    engine = RemovalEngine({"bobos-sbx-s-1": 1, "bobos-sbx-s-1-infra": 2, "bobos-sbx-s-1-egress": 1, "bobos-sbx-t-1-infra": 10**6})
+    engine = RemovalEngine({"bobos-sbx-s-1": 1, "bobos-sbx-s-1-infra": 2, "bobos-sbx-s-1-egress": 1, "bobos-sbx-s-1-git": 1,
+                            "bobos-sbx-t-1-infra": 10**6})
     swept = await SandboxManager("bobos-sbx", _engine=engine).sweep()
-    assert set(swept["containers"]) == {"bobos-sbx-s-1", "bobos-sbx-s-1-infra", "bobos-sbx-s-1-egress"}
+    assert set(swept["containers"]) == {"bobos-sbx-s-1", "bobos-sbx-s-1-infra", "bobos-sbx-s-1-egress", "bobos-sbx-s-1-git"}
     assert swept["failed"] == ["bobos-sbx-t-1-infra"]
     # Turn containers before infra containers: an infra container holds the turn's namespaces.
     removed = [c[2] for c in engine.calls if c[:2] == ["rm", "-f"]]
@@ -758,6 +887,14 @@ class ScriptedTurn:
         self.egress_check = None
         self.stderr_tail = ["boom sk-SECRET-123 in stderr"]
         self.sent: List[Dict[str, Any]] = []
+        self.git_events: List[Dict[str, Any]] = []
+
+    def take_git_events(self) -> List[Dict[str, Any]]:
+        events, self.git_events = self.git_events, []
+        return events
+
+    async def stop_git(self) -> List[Dict[str, Any]]:
+        return self.take_git_events()
 
     async def receive(self) -> Any:
         return self.messages.pop(0) if self.messages else None
@@ -797,8 +934,13 @@ async def test_redact_reaches_everything_agno_gets() -> None:
         protocol.result(status="completed", output={"stop_reason": "end_turn", "usage": {}, "workspace": {
             "patch": f"+{secret}", "changed_files": [{"path": f"{secret}.txt", "status": "A"}]}}, data={}),
     ]
+    turn = ScriptedTurn(messages)
+    # What the git proxy reports, with a field the host does not pass on.
+    turn.git_events = [{"type": "repository.pull_request", "number": 3, "url": "https://github.com/a/b/pull/3",
+                        "title": f"Use {secret}", "head": "fix", "base": "main", "repository": "https://github.com/a/b",
+                        "turn": 1, "extra": "dropped"}]
     agent = NativeBobAgent.from_definition({"name": "r", "instructions": "x", "approval": "auto"},
-                                           manager=ScriptedManager(ScriptedTurn(messages)),
+                                           manager=ScriptedManager(turn),
                                            redact=lambda text: text.replace(secret, "[redacted]"))
     events, run = [], None
     async for item in agent.arun("go", session_id="sesn_r", stream=True, stream_events=True, yield_run_output=True):
@@ -811,6 +953,10 @@ async def test_redact_reaches_everything_agno_gets() -> None:
     assert secret not in everything and "SEC" + "RET-123" not in everything
     assert "[redacted]" in run.content and "the key is [redacted] and more" in run.content
     assert run_result(run)["workspace"]["patch"] == "+[redacted]"
+    git = [e.metadata for e in events if getattr(e, "name", None) == "bobos_git"]
+    assert git == [{"name": "bobos_git", "type": "repository.pull_request", "data": {
+        "number": 3, "url": "https://github.com/a/b/pull/3", "title": "Use [redacted]", "head": "fix", "base": "main",
+        "repository": "https://github.com/a/b", "turn": 1}}]
 
     # Error messages too, including the container's stderr.
     failing = NativeBobAgent.from_definition({"name": "r", "instructions": "x", "approval": "auto"},

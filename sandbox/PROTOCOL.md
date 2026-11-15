@@ -9,6 +9,7 @@ The runner's stdout carries protocol lines only. The runner moves its own stdout
 ```
 host                                   runner (container)
   | infra container, then its firewall     |
+  | git proxy (a session with a repository)|
   | start the turn container inside the    |
   | infra namespace (run -i --rm)          |
   |  <------------------------------------ | ready
@@ -24,11 +25,13 @@ host                                   runner (container)
 
 A container runs exactly one turn. The runner exits after it writes `result`.
 
+For a session with a repository, the host starts the git proxy (`bobos_sandbox.gitproxy`, container `<turn>-git`) after the firewall and before the turn container. It joins the infra network namespace, listens on `127.0.0.1:7801`, and holds the git token; the turn container gets only `BOBOS_GIT_PROXY=http://127.0.0.1:7801`. The firewall lets only the proxy's uid (64000) reach the git host. In network modes `none` and named there is no firewall and no proxy. The proxy writes one JSON line per event on its own stdout (`ready`, `repository.pushed`, `repository.push_refused`, `repository.pull_request`); the host reads them, adds the turn number, and passes them to Agno as a `CustomEvent` named `bobos_git` (`metadata: {"name", "type", "data"}`), before the next runner message and, at the result, after it removed the proxy. These are not protocol lines of the runner.
+
 ## Host to runner
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `turn` | `protocol` (1), `session_id`, `run_id`, `agent_id`, `input`, `definition`, `metadata`, `session_data`, `heartbeat_timeout`, `max_seconds`, and optionally `egress` | The first message, sent once. `definition` is the compiled agent definition of CONTRACTS section 2. `metadata` is the run metadata; its `bobos` key holds the per-session input (`repository`). `session_data` is the host's copy of the session's own record (see below). |
+| `turn` | `protocol` (1), `session_id`, `run_id`, `agent_id`, `input`, `definition`, `metadata`, `session_data`, `heartbeat_timeout`, `max_seconds`, and optionally `egress` | The first message, sent once. `definition` is the compiled agent definition of CONTRACTS section 2. `metadata` is the run metadata; its `bobos` key holds the per-session input (`repository`: `url`, `ref`, `push`). `session_data` is the host's copy of the session's own record (see below). |
 | `approval` | `id`, `allow` (bool) | The decision for the `approval_request` with that `id`. |
 | `interrupt` | | Stop the turn now. The runner stops Bob, commits the work so far, and sends `result` with status `cancelled`. |
 | `ping` | | The host is alive. |
@@ -65,7 +68,7 @@ The host maps them to Agno run events: `text` to `RunContentEvent`, `plan` to th
 |---|---|
 | `bob_session_id` | Bob's conversation, which the next turn resumes. |
 | `bob_session_cwd` | The directory where that conversation started (`/workspace` or `/workspace/repository`). Bob resumes a session only there. |
-| `bobos` | The workspace: `repository`, `branch`, `base_commit`, `path`. |
+| `bobos` | The workspace: `repository`, `branch`, `base_commit`, `path`, and `start_branch` (the branch the clone started from, for Bob's git rule). |
 | `bobos_usage` | The session's running totals for its limits (`num_turns`, `cost`), kept only when no server sends a budget. The Bob OS server sends what the session has left in the run metadata, `bobos.budget` (`{"max_turns", "max_cost"}`, null for no limit); the turn then uses that and never these totals. The host drops this key from every report. |
 
 The runner also writes the record to the home volume, in `$HOME/.bobos/native-session.json`, every time it changes. At the start of a turn it uses the host's record, and takes from the volume's copy only the keys the host's record lacks or leaves empty. That is what a turn needs when the host never received the first turn's result (for example, the server died during that turn). The agent can write the volume, so its copy never overrides the host's.

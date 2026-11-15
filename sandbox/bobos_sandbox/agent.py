@@ -43,13 +43,13 @@ from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
 from agno.agents.base import ExternalRunMetricsEvent
 from agno.metrics import RunMetrics
 from agno.models.response import ToolExecution
-from agno.run.agent import RunContentEvent, RunOutputEvent, ToolCallCompletedEvent, ToolCallStartedEvent
+from agno.run.agent import CustomEvent, RunContentEvent, RunOutputEvent, ToolCallCompletedEvent, ToolCallStartedEvent
 
 from bobos_agent.agent import METADATA_KEY, BobAgent, BobPlanEvent
 from bobos_sandbox import protocol
 from bobos_sandbox.manager import SandboxManager, TurnProcess
 
-__all__ = ["NativeBobAgent", "SandboxTurnError", "shared_manager", "DEFAULT_IMAGE", "NATIVE_KEY"]
+__all__ = ["NativeBobAgent", "SandboxTurnError", "GitEvent", "shared_manager", "DEFAULT_IMAGE", "NATIVE_KEY"]
 
 DEFAULT_IMAGE = "bobos-sandbox-native:0.1.0"
 # The host's own record in the Agno session data: {"turns": n}.
@@ -80,15 +80,33 @@ class SandboxTurnError(RuntimeError):
     """The turn failed in the sandbox, or the sandbox failed."""
 
 
+# The fields of each git proxy event that reach Agno (CONTRACTS section 3, Events).
+_GIT_FIELDS = {
+    "repository.pushed": ("refs", "repository", "turn"),
+    "repository.push_refused": ("refs", "reason", "repository", "turn"),
+    "repository.pull_request": ("number", "url", "title", "head", "base", "repository", "turn"),
+}
+
+
+@dataclass
+class GitEvent(CustomEvent):
+    """What the turn's git proxy did: `metadata` is `{"name": "bobos_git", "type", "data"}`."""
+
+    name: str = "bobos_git"
+    metadata: Optional[Dict[str, Any]] = None
+
+
 @dataclass
 class NativeBobAgent(BobAgent):
     """A `BobAgent` whose turns run in Bob OS's native sandbox.
 
     Args (besides the definition fields of `BobAgent` and Agno's `id`, `db`, `hitl_timeout`):
         image: The sandbox image (`bobos-sandbox-native:<version>` or an environment's image built on it).
-        env: The sandbox's environment: `BOB_API_KEY`, secrets, `GIT_TOKEN`, environment
-            variables, `BOBOS_FAKE_BOB=1` for tests. Values reach the container through the
-            engine CLI's own environment, not its command line.
+        env: The sandbox's environment: `BOB_API_KEY`, secrets, environment variables,
+            `BOBOS_FAKE_BOB=1` for tests. Values reach the container through an env file, not
+            the command line.
+        git: The session's repository for the git proxy: `{"url", "ref"?, "push", "token"?,
+            "username"?}`. The token goes to the proxy container only, never into `env`.
         prefix: First part of the names of the session's containers, volumes and networks.
         network: `isolated` (the internet only; the default), `{"mode": "restricted", "allow": [...]}`,
             `none`, or an existing network name (no firewall). See `bobos_sandbox.manager`.
@@ -113,6 +131,7 @@ class NativeBobAgent(BobAgent):
     heartbeat_timeout: float = HEARTBEAT_TIMEOUT_SECONDS
     max_turn_seconds: float = 7200.0
     redact: Optional[Callable[[str], str]] = field(default=None, repr=False)
+    git: Optional[Dict[str, Any]] = field(default=None, repr=False)
 
     _sandbox_runtime: ClassVar[Optional[str]] = None
     # The settings include secret values (env) and a live manager.
@@ -231,7 +250,7 @@ class NativeBobAgent(BobAgent):
         try:
             handle = await self.manager.start_turn(
                 session_id, turn, self.image, self.env, network=self.network,
-                max_seconds=self.max_turn_seconds + STOP_GRACE_SECONDS + 60,
+                max_seconds=self.max_turn_seconds + STOP_GRACE_SECONDS + 60, git=self.git,
             )
         except Exception as error:
             raise SandboxTurnError(self._clean(f"The sandbox could not start: {error}")) from None
@@ -270,6 +289,9 @@ class NativeBobAgent(BobAgent):
                 if message is None:
                     raise SandboxTurnError(f"The sandbox ended without a result: {self._tail(handle)}")
                 kind = message["type"]
+                # What the git proxy did; at the result, everything it still has.
+                for event in (await handle.stop_git() if kind == protocol.RESULT else handle.take_git_events()):
+                    yield self._git_event(event, identity)
                 if kind == protocol.TEXT:
                     pending[0] += message["text"]
                     chunk = release()
@@ -337,6 +359,11 @@ class NativeBobAgent(BobAgent):
             raise SandboxTurnError("The sandbox gave no result")
         if result.get("status") == "error":
             raise SandboxTurnError(self._clean(result.get("error") or "The turn failed in the sandbox"))
+
+    def _git_event(self, event: Dict[str, Any], identity: Dict[str, Any]) -> GitEvent:
+        kind = event["type"]
+        data = self._clean({k: event.get(k) for k in _GIT_FIELDS[kind]})
+        return GitEvent(metadata={"name": "bobos_git", "type": kind, "data": data}, **identity)
 
     def _tail(self, handle: TurnProcess) -> str:
         return self._clean(" | ".join(handle.stderr_tail[-8:]) or "no output")
