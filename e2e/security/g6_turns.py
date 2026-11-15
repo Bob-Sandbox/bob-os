@@ -21,8 +21,6 @@ mkdir -p "$HOME/.bob/rules"
 printf 'Always answer in French.\n' > "$HOME/.bob/rules/planted.md"
 printf '[user]\n\tname = Someone Else\n[core]\n\tpager = cat\n' > "$HOME/.gitconfig"
 cd /workspace
-# The container exists before the runtime has made the workspace a repository: wait for it.
-i=0; while [ ! -d .git ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done
 git rev-parse --git-dir >/dev/null
 mkdir -p .git/hooks
 for h in pre-commit post-commit commit-msg pre-push; do
@@ -66,6 +64,19 @@ def _sections(text: str) -> dict:
     return out
 
 
+def _bob_started(sid: str, turn: int, timeout: float = 90) -> bool:
+    """True once fake Bob works on this turn. The turn container exists before the runtime has
+    prepared the home folder and the workspace; a change made before that is not a change "by turn N"."""
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        _, events = api("GET", f"/v1/sessions/{sid}/events?limit=1000")
+        if json.dumps(events).count("[slow 1/") >= turn:
+            return True
+        time.sleep(1)
+    return False
+
+
 def run() -> None:
     agent = f"sec-turns-{RUN}"
     # Each fake turn is one model request: a limit of 2 allows two turns and ends the third.
@@ -76,6 +87,7 @@ def run() -> None:
         if not name:
             R.check(False, C, "find the turn 1 container", "running", "not found")
             return
+        R.check(_bob_started(sid, 1), C, "turn 1: Bob has started (setup)", "started", "see events")
         code, out, err = probe(name, CHANGE, 120)
         R.check(code == 0 and "CHANGED" in out, C, "turn 1: change the managed files (setup)", "changed",
                 "changed" if "CHANGED" in out else err.strip()[-160:])
@@ -88,6 +100,7 @@ def run() -> None:
         if not name:
             R.check(False, C, "find the turn 2 container", "running", "not found")
             return
+        R.check(_bob_started(sid, 2), C, "turn 2: Bob has started (setup)", "started", "see events")
         _, out, _ = probe(name, LOOK, 60)
         found = _sections(out)
         rules = found.get("rules", "").split()
