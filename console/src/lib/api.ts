@@ -268,7 +268,8 @@ export interface Session {
   agent: string;
   agent_version: number;
   environment: string;
-  repository: { url: string; ref?: string | null } | null;
+  /** `push`: what Bob may push through the git proxy (branches, session, all or off). */
+  repository: { url: string; ref?: string | null; push?: string } | null;
   state: SessionState;
   reason: string | null;
   pending_approvals: PendingApproval[];
@@ -283,7 +284,7 @@ export interface NewSession {
   agent: string;
   agent_version?: number;
   environment?: string;
-  repository?: { url: string; ref?: string };
+  repository?: { url: string; ref?: string; push?: string };
   message: string;
   title?: string;
 }

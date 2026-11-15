@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 MAX_TOOL_OUTPUT = 16 * 1024
+# The git proxy's events (CONTRACTS section 3, Events).
+GIT_EVENTS = ("repository.pushed", "repository.push_refused", "repository.pull_request")
 
 
 @dataclass
@@ -136,6 +138,9 @@ class Translator:
                 plan = [{"content": str(_get(e, "content") or ""), "status": str(_get(e, "status") or "pending")}
                         for e in entries or []]
                 return self._flush() + [Out("agent.plan", {"entries": plan})]
+            # What the turn's git proxy did (bobos_sandbox.agent.GitEvent).
+            if custom == "bobos_git" and meta.get("type") in GIT_EVENTS and isinstance(meta.get("data"), dict):
+                return self._flush() + [Out(meta["type"], _plain(meta["data"]))]
             return []
         if name == "RunPaused":
             approval = approval_from_paused(event, self.run_id or str(_get(event, "run_id") or ""))

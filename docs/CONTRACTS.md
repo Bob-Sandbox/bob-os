@@ -100,12 +100,14 @@ Rules:
 The server passes session data to the runtime on each run in run metadata, key `bobos`:
 
 ```json
-{"repository": {"url": "https://github.com/acme/shop-api", "ref": "main"}, "budget": {"max_turns": 12, "max_cost": 3.5}}
+{"repository": {"url": "https://github.com/acme/shop-api", "ref": "main", "push": "branches"}, "budget": {"max_turns": 12, "max_cost": 3.5}}
 ```
 
 `budget` is what the session has left of the agent's limits (`null` for no limit). The server owns the totals: it adds up the usage that each turn reports, and it ends a turn at once with reason `limit` when nothing is left. With a `budget`, the runtime uses it and ignores the totals on the session volume. Without one (a `BobAgent` used without the Bob OS server), the runtime counts the totals itself.
 
-On the first turn of a session, if `repository` is set, the runtime clones it into `/workspace/repository` (any HTTPS git URL; no other scheme), checks out `ref` (default: the remote default branch), and creates the branch `bobos/<session-id-prefix>`. Bob works there. If the environment variable `GIT_TOKEN` is set, the runtime uses it for clone and push through a credential helper, never in a URL and never in git config on disk. Without `repository`, Bob works in `/workspace`, which the runtime makes a git repository so that changes can be reported.
+On the first turn of a session, if `repository` is set, the runtime clones it into `/workspace/repository` (any HTTPS git URL; no other scheme), checks out `ref` (default: the remote default branch), and creates the branch `bobos/<session-id-prefix>`. Bob works there. Without `repository`, Bob works in `/workspace`, which the runtime makes a git repository so that changes can be reported.
+
+The sandbox never holds the git token. In the native backend, a firewalled turn of a session with a repository has a git proxy (`bobos_sandbox.gitproxy`) in its own helper container on the turn's network namespace, at `http://127.0.0.1:7801`, given to the turn as `BOBOS_GIT_PROXY`. The proxy gets `GIT_TOKEN` (and `GIT_USERNAME`, default `x-access-token`) from the vault, adds them upstream for the session repository only, and applies `push`. The runtime rewrites the repository URL to the proxy (`url.<proxy>/<host>/<path>.insteadOf=https://<host>/<path>`) in its own git commands and in Bob's `~/.gitconfig`, so the remote stays the real URL and Bob's plain `git push` works. `push` is the session's push rule: `branches` (the default: branches only, no deletes, never the start branch, which is `ref` when it is a branch, else the remote default branch), `session` (only `bobos/<session-id-prefix>`, no delete), `all` (what the token permits) or `off` (no push). A refused push gets a receive-pack report whose message starts with `Bob OS:`. For GitHub and GitHub Enterprise the proxy also serves `GET /api/info`, `GET /api/pulls`, `GET /api/pulls/<n>` and `POST /api/pulls` (the head must be a branch the push rule allows; not with `off`), which `bobos-pr` in the sandbox image uses. Without a proxy (the agno backend, network `none` or a named network) git has no credentials.
 
 A run input that starts with `/bobos:push` is a control message: the runtime does not call Bob. It commits pending changes on the session branch and pushes the branch to `origin`. The run's content says what was pushed.
 
@@ -133,7 +135,7 @@ Notes from the implementation (accepted by the orchestrator):
 - `changed_files` and `patch` are cumulative from the session's base commit, not for one turn.
 - The output may also carry `warnings`, and a push turn carries `pushed: true`.
 - The branch is `bobos/` plus the first 8 letters or digits of the session id after any `xxx_` prefix.
-- Repository URLs must use `https`: a session may carry `GIT_TOKEN`, which must never travel over plain `http` or the `git` protocol. The server refuses another scheme with a 422, and the runtime refuses it too. Only tests that serve a repository on a local `http` or `git://` server set `BOBOS_TEST_INSECURE_GIT=1` in the runtime's environment. A URL that contains credentials is refused.
+- Repository URLs must use `https`: the git proxy sends `GIT_TOKEN` to that host, and it must never travel over plain `http` or the `git` protocol. The server refuses another scheme with a 422, and the runtime refuses it too. Only tests that serve a repository on a local `http` or `git://` server set `BOBOS_TEST_INSECURE_GIT=1` in the runtime's environment. A URL that contains credentials is refused.
 - A stored `bob_plan` event carries its data in `metadata = {"name": "bob_plan", "entries": [...]}`. A live event has `.name` and `.entries`.
 - `max_turns` and `max_cost` are limits for the whole session. The running totals are in session data under `bobos_usage: {num_turns, cost}`. When nothing is left, Bob is not started and the turn completes with `stop_reason` `max_turns` or `max_cost`.
 - `patch` is always text. When the diff is not valid UTF-8, the output also carries `patch_base64` with the exact bytes. A truncated patch ends at a line boundary.
@@ -200,13 +202,13 @@ An environment named `default` always exists and uses `BOBOS_SANDBOX_IMAGE`. Wit
 | `GET /v1/secrets` | | `{"secrets": [{"name", "updated_at"}]}` |
 | `DELETE /v1/secrets/{name}` | | 204 |
 
-Names match `[A-Z][A-Z0-9_]*`. Values are encrypted at rest and never returned. A value must be at least 8 characters and at most 64 KB: a shorter one is a 422 `invalid_value`, because every stored value is replaced with `[secret:NAME]` wherever it appears. Identifiers that the server matches on (the approval id, and the runner's tool call id that it uses to deliver a decision) are never changed by redaction; only their copies in events and in `pending_approvals` are redacted. A sandbox gets `BOB_API_KEY`, the secrets that its agent names, and the secrets that its environment names. Starting a turn whose image has another version than the server is a 409 `sandbox_version_mismatch` (section 1). Starting a session without a `BOB_API_KEY` secret is a 409 with a message that tells the user to run `bobos secrets set BOB_API_KEY`. The server removes secret values from event payloads before it stores them.
+Names match `[A-Z][A-Z0-9_]*`. Values are encrypted at rest and never returned. A value must be at least 8 characters and at most 64 KB: a shorter one is a 422 `invalid_value`, because every stored value is replaced with `[secret:NAME]` wherever it appears. Identifiers that the server matches on (the approval id, and the runner's tool call id that it uses to deliver a decision) are never changed by redaction; only their copies in events and in `pending_approvals` are redacted. A sandbox gets `BOB_API_KEY`, the secrets that its agent names, and the secrets that its environment names. `GIT_TOKEN` and `GIT_USERNAME` go to the turn's git proxy only (section 2), for a session with a repository; the sandbox gets them only when its agent or environment names them. Starting a turn whose image has another version than the server is a 409 `sandbox_version_mismatch` (section 1). Starting a session without a `BOB_API_KEY` secret is a 409 with a message that tells the user to run `bobos secrets set BOB_API_KEY`. The server removes secret values from event payloads before it stores them.
 
 ### Sessions
 
 | Call | Body | Result |
 |---|---|---|
-| `POST /v1/sessions` | `{"agent", "agent_version"?, "environment"?, "repository"?: {"url", "ref"?}, "message", "title"?}` | the session object |
+| `POST /v1/sessions` | `{"agent", "agent_version"?, "environment"?, "repository"?: {"url", "ref"?, "push"?}, "message", "title"?}` | the session object. `push` is `branches` (default), `session`, `all` or `off`; another value is a 422. |
 | `GET /v1/sessions?agent=&state=&limit=` | | `{"sessions": [...]}` |
 | `GET /v1/sessions/{id}` | | the session object |
 | `POST /v1/sessions/{id}/messages` | `{"message"}` | the session object. 409 `session_busy` while running. |
@@ -215,7 +217,7 @@ Names match `[A-Z][A-Z0-9_]*`. Values are encrypted at rest and never returned. 
 | `GET /v1/sessions/{id}/events?after=<seq>&limit=` | | `{"events": [...], "last_seq"}` |
 | `GET /v1/sessions/{id}/events/stream?after=<seq>` | | Server-sent events. `id:` is the `seq`. Includes `agent.message_delta`, which is not stored. Stays open while the session is not `ended`. |
 | `GET /v1/sessions/{id}/result` | | `{"session": {...}, "answer", "usage", "workspace": {...section 2...}}` (`?patch=false` leaves out the patch) |
-| `POST /v1/sessions/{id}/push` | | starts the `/bobos:push` control turn; the session object |
+| `POST /v1/sessions/{id}/push` | | starts the `/bobos:push` control turn, which pushes the session branch through the git proxy; the session object. 409 `no_repository` without a repository, 409 `push_not_allowed` with push rule `off`. |
 | `POST /v1/sessions/{id}/archive` | | the session object, `state: ended` |
 
 The session object:
@@ -223,7 +225,7 @@ The session object:
 ```json
 {
   "id": "sesn_...", "title": "...", "agent": "pr-reviewer", "agent_version": 3,
-  "environment": "default", "repository": {"url": "...", "ref": "main"},
+  "environment": "default", "repository": {"url": "...", "ref": "main", "push": "branches"},
   "state": "running|idle|ended",
   "reason": "end_turn|awaiting_approval|limit|interrupted|error|archived|null",
   "pending_approvals": [{"id": "...", "tool": "execute_command", "input": {...}}],
@@ -253,6 +255,9 @@ Each event: `{"seq": 12, "session_id": "...", "type": "...", "created_at": "..."
 | `session.state` | `{"state", "reason"}` |
 | `turn.completed` | `{"stop_reason", "usage": {...}, "workspace": {"branch", "changed_files"}, "warnings"?}`. `warnings` (a list of strings, only when there are any) says, for example, why the sandbox stopped the turn or how Bob OS resumed Bob's conversation. |
 | `session.error` | `{"message"}` |
+| `repository.pushed` | `{"refs": [{"ref", "old", "new", "created"}], "repository", "turn"}`: the git proxy forwarded a push and the git host reported each ref as updated. `new` is all zeros for a deleted ref (push rule `all`). |
+| `repository.push_refused` | `{"refs": [{"ref", "old", "new", "created"}], "reason", "repository", "turn"}`: the push rule refused a push; nothing went to the git host. `refs` is empty when the push was refused before git sent its ref list (push rule `off`). `reason` starts with `Bob OS:`. |
+| `repository.pull_request` | `{"number", "url", "title", "head", "base", "repository", "turn"}`: the git host created a pull request (`bobos-pr create`). |
 
 ---
 

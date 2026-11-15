@@ -34,6 +34,12 @@ The rules (table `inet bobos`, so the engine's own rules, such as Docker's DNS, 
   CIDRs, on ports 80 and 443, or on the one port an entry names (`host:port`, `cidr:port`). A
   private address in the allow list is not allowed.
 - Incoming connections are dropped; replies to the container's own connections pass.
+- With `git` (`{"uid": 64000, "hosts": ["github.com:443", ...]}`), the sockets of that user (the
+  turn's git proxy, `bobos_sandbox.gitproxy`) go to their own chain: TCP to the public addresses
+  the hosts resolve to now, on their ports, and nothing else (no DNS: the proxy connects to the
+  addresses of the report). The private ranges and the `block` list stay dropped for it too.
+  This holds in both modes: in `restricted` the hosts need not be on the allow list, and the
+  other users (Bob) get no access to them from this.
 
 A blocked TCP connection gets a reset at once. A UDP datagram that netfilter drops makes
 `sendto()` fail at once with EPERM. The runner uses that to check, from inside the turn container and before Bob starts, that
@@ -125,6 +131,17 @@ def check_policy(policy: Any) -> Dict[str, Any]:
     result: Dict[str, Any] = {"mode": policy["mode"], "allow": list(allow)}
     if policy.get("block"):
         result["block"] = check_block(policy["block"])
+    git = policy.get("git")
+    if git is not None:
+        hosts = git.get("hosts") if isinstance(git, dict) else None
+        uid = git.get("uid") if isinstance(git, dict) else None
+        if type(uid) is not int or uid <= 0 or not isinstance(hosts, list) or not all(
+                isinstance(h, str) and h and len(h) <= 253 and not any(c.isspace() or c in ";{}\"'\\" for c in h)
+                for h in hosts):
+            raise EgressError("git must be {'uid': <user id>, 'hosts': ['host:port', ...]}")
+        for host in hosts:
+            split_port(host)
+        result["git"] = {"uid": uid, "hosts": list(hosts)}
     return result
 
 
@@ -214,21 +231,71 @@ def resolve_allow(
     return allowed, warnings
 
 
+def resolve_git(
+    hosts: Iterable[str], block: Iterable[str] = (), resolver: Any = socket.getaddrinfo,
+) -> Tuple[Dict[str, List[int]], Dict[str, List[str]], List[str]]:
+    """The addresses the git proxy may connect to: ({address: ports}, {host: [addresses]}, warnings).
+
+    Private addresses and the operator's block list are left out, with a warning."""
+    blocked = [ipaddress.ip_network(b, strict=False) for b in block]
+    allowed: Dict[str, List[int]] = {}
+    by_host: Dict[str, List[str]] = {}
+    warnings: List[str] = []
+    for item in hosts:
+        host, ports = split_port(item)
+        by_host.setdefault(host, [])
+        try:
+            addresses = [str(ipaddress.ip_address(host))]
+        except ValueError:
+            try:
+                addresses = sorted({info[4][0] for info in resolver(host, None, socket.AF_INET, socket.SOCK_STREAM)})
+            except OSError as error:
+                warnings.append(f"The git host {host} did not resolve ({error}); git cannot reach it in this turn")
+                continue
+        for address in addresses:
+            if is_blocked(address) or any(ipaddress.ip_address(address) in b for b in blocked):
+                warnings.append(f"The git host {host} resolves to the blocked address {address}, which stays blocked")
+                continue
+            allowed[address] = sorted(set(allowed.get(address, [])) | set(ports))
+            if address not in by_host[host]:
+                by_host[host].append(address)
+    return allowed, by_host, warnings
+
+
+def _by_ports(allowed: Dict[str, List[int]]) -> List[str]:
+    """One nft accept rule for each set of ports."""
+    groups: Dict[Tuple[int, ...], List[str]] = {}
+    for address, ports in allowed.items():
+        groups.setdefault(tuple(ports), []).append(address)
+    return [f"ip daddr {{ {_networks(addresses)} }} tcp dport {{ {', '.join(str(p) for p in ports)} }} accept"
+            for ports, addresses in sorted(groups.items())]
+
+
 def _networks(entries: Iterable[str]) -> str:
     """Entries as the inside of one nft set, overlaps merged: nft refuses overlapping intervals."""
     networks = ipaddress.collapse_addresses(ipaddress.ip_network(e, strict=False) for e in entries)
     return ", ".join(str(n) for n in networks)
 
 
-def ruleset(mode: str, dns: List[str], allowed: Dict[str, List[int]], block: Iterable[str] = ()) -> str:
-    """The nftables script for one sandbox. `allowed` maps an address or CIDR to its TCP ports."""
+def ruleset(mode: str, dns: List[str], allowed: Dict[str, List[int]], block: Iterable[str] = (),
+            git: Optional[Tuple[int, Dict[str, List[int]]]] = None) -> str:
+    """The nftables script for one sandbox. `allowed` maps an address or CIDR to its TCP ports.
+
+    `git` is (the git proxy's uid, {address: ports} it may reach)."""
     blocked = _networks([*BLOCKED_V4, *block])
-    lines = [
-        f"table inet {TABLE} {{",
+    lines = [f"table inet {TABLE} {{"]
+    if git is not None:
+        # Declared before the output chain, which jumps to it.
+        lines += ["  chain git {", "    meta nfproto ipv6 drop", f"    ip daddr {{ {blocked} }} drop"]
+        lines += [f"    {rule}" for rule in _by_ports(git[1])]
+        lines += ["    meta l4proto tcp reject with tcp reset", "    drop", "  }"]
+    lines += [
         "  chain output {",
         "    type filter hook output priority filter; policy drop;",
         "    oifname \"lo\" accept",
     ]
+    if git is not None:
+        lines.append(f"    meta skuid {int(git[0])} jump git")
     if dns:
         servers = ", ".join(dns)
         lines += [f"    ip daddr {{ {servers} }} udp dport 53 accept", f"    ip daddr {{ {servers} }} tcp dport 53 accept"]
@@ -241,12 +308,7 @@ def ruleset(mode: str, dns: List[str], allowed: Dict[str, List[int]], block: Ite
     if mode == "isolated":
         lines.append("    accept")
     else:
-        by_ports: Dict[Tuple[int, ...], List[str]] = {}
-        for address, ports in allowed.items():
-            by_ports.setdefault(tuple(ports), []).append(address)
-        for ports, addresses in sorted(by_ports.items()):
-            dports = ", ".join(str(p) for p in ports)
-            lines.append(f"    ip daddr {{ {_networks(addresses)} }} tcp dport {{ {dports} }} accept")
+        lines += [f"    {rule}" for rule in _by_ports(allowed)]
         lines.append("    meta l4proto tcp reject with tcp reset")
     lines += [
         "  }",
@@ -288,7 +350,13 @@ def apply(policy: Dict[str, Any], resolv_path: str = "/etc/resolv.conf", resolve
     else:
         allowed, warnings = {}, []
     block = policy.get("block") or []
-    script = ruleset(policy["mode"], dns + [s for s in upstream if s not in dns], allowed, block)
+    git = None
+    git_hosts: Dict[str, List[str]] = {}
+    if policy.get("git"):
+        git_allowed, git_hosts, git_warnings = resolve_git(policy["git"]["hosts"], block, resolver)
+        warnings += git_warnings
+        git = (policy["git"]["uid"], git_allowed)
+    script = ruleset(policy["mode"], dns + [s for s in upstream if s not in dns], allowed, block, git)
     # Replace only our own table; a missing table is fine.
     subprocess.run(["nft", "delete", "table", "inet", TABLE], capture_output=True)
     result = subprocess.run(["nft", "-f", "-"], input=script, capture_output=True, text=True)
@@ -302,6 +370,8 @@ def apply(policy: Dict[str, Any], resolv_path: str = "/etc/resolv.conf", resolve
         "resolved_at": resolved_at, "allowed": list(allowed), "ports": allowed, "block": block,
         "warnings": warnings,
     }
+    if git is not None:
+        report["git"] = git_hosts
     if resolved:
         # The same lookup again, now behind the rules: does the sandbox's DNS still work?
         problem = dns_check([name for name, addresses in resolved.items() if addresses], resolver)

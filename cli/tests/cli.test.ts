@@ -238,6 +238,24 @@ describe("sessions", () => {
     expect(r.stderr).toContain("bobos secrets set BOB_API_KEY");
   });
 
+  it("sends the push rule, and refuses a bad one before any request", async () => {
+    await setupAgent();
+    const posts = () => mock.requests.filter((q) => q.path === "/v1/sessions" && q.method === "POST");
+    const before = posts().length;
+    const repo = ["--repo", "https://github.com/a/b"];
+    for (const args of [[...repo, "--push", "everything"], [...repo, "--read-only", "--push", "all"], ["--push", "off"]]) {
+      const r = await cli(["sessions", "start", "hello", "-m", "x", ...args]);
+      expect(r.code).toBe(1);
+    }
+    expect(posts().length).toBe(before);
+    let r = await cli(["sessions", "start", "hello", "-m", "x", "--repo", "https://github.com/a/b", "--read-only"]);
+    expect(r.code).toBe(0);
+    expect(posts().at(-1)!.body!.repository).toEqual({ url: "https://github.com/a/b", push: "off" });
+    r = await cli(["sessions", "start", "hello", "-m", "x", "--repo", "https://github.com/a/b", "--push", "session", "-o", "table"]);
+    expect(posts().at(-1)!.body!.repository).toEqual({ url: "https://github.com/a/b", push: "session" });
+    expect(r.stdout + r.stderr).toContain("push: session");
+  });
+
   it("starts, follows, sends, and gets the result", async () => {
     await setupAgent();
     let r = await cli([
@@ -249,6 +267,8 @@ describe("sessions", () => {
     expect(s).toMatchObject({ agent: "hello", repository: { url: "https://github.com/octocat/Hello-World", ref: "master" }, title: "T" });
     const body = mock.requests.filter((q) => q.path === "/v1/sessions" && q.method === "POST").at(-1)!.body;
     expect(body).toEqual({ agent: "hello", message: "first task", title: "T", repository: { url: "https://github.com/octocat/Hello-World", ref: "master" } });
+    r = await cli(["sessions", "get", s.id, "-o", "table"]);
+    expect(r.stdout).toContain("https://github.com/octocat/Hello-World @ master");
 
     expect((await waitIdle(s.id)).reason).toBe("end_turn");
 

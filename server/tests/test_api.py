@@ -145,7 +145,7 @@ async def test_session_turns_events_result(database_url):
                                                     "repository": {"url": "https://github.com/acme/x", "ref": "main"}})
         s = r.json()
         assert r.status_code == 200 and s["id"].startswith("sesn_") and s["agent_version"] == 1
-        assert s["repository"] == {"url": "https://github.com/acme/x", "ref": "main"}
+        assert s["repository"] == {"url": "https://github.com/acme/x", "ref": "main", "push": "branches"}
         s = await wait_idle(client, s["id"])
         assert s["reason"] == "end_turn" and s["turns"] == 1 and s["usage"]["total_cost"] == 0.01
         events = (await client.get(f"/v1/sessions/{s['id']}/events")).json()
@@ -359,8 +359,9 @@ async def test_health_status_is_ok_with_database_error(database_url):
         assert health["status"] == "ok" and health["database"] == "error"
 
 
-async def test_git_token_reaches_sessions_with_a_repository(database_url):
-    async with running_app(make_settings(database_url)) as client:
+async def test_git_token_goes_to_the_git_proxy_and_never_into_the_sandbox(database_url):
+    runner = FakeRunner()
+    async with running_app(make_settings(database_url), runner=runner) as client:
         await setup_agent(client)
         await client.put("/v1/secrets/GIT_TOKEN", json={"value": "ghp_gittokenvalue1"})
         with_repo = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "ECHO_ENV",
@@ -371,9 +372,33 @@ async def test_git_token_reaches_sessions_with_a_repository(database_url):
         out = lambda sid: [e["data"]["output"] for e in client_events[sid] if e["type"] == "agent.tool_result"][0]
         client_events = {sid: (await client.get(f"/v1/sessions/{sid}/events")).json()["events"]
                          for sid in (with_repo["id"], without["id"])}
-        assert "GIT_TOKEN=[secret:GIT_TOKEN]" in out(with_repo["id"])
-        assert "GIT_TOKEN" not in out(without["id"])
+        assert "GIT_TOKEN" not in out(with_repo["id"]) and "GIT_TOKEN" not in out(without["id"])
         assert "ghp_gittokenvalue1" not in json.dumps(client_events)
+        first, second = runner.requests
+        assert "GIT_TOKEN" not in first.env and second.git is None
+        assert first.git == {"url": "https://github.com/acme/x", "push": "branches", "token": "ghp_gittokenvalue1",
+                             "username": None, "insecure": False}
+        assert first.metadata["bobos"]["repository"] == {"url": "https://github.com/acme/x", "push": "branches"}
+        # A rotated token applies at the next turn.
+        await client.put("/v1/secrets/GIT_TOKEN", json={"value": "ghp_gittokenvalue2"})
+        await client.post(f"/v1/sessions/{with_repo['id']}/messages", json={"message": "again"})
+        await wait_idle(client, with_repo["id"])
+        assert runner.requests[-1].git["token"] == "ghp_gittokenvalue2"
+
+
+async def test_repository_push_rule(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        await setup_agent(client)
+        start = lambda repo: client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "x", "repository": repo})
+        bad = await start({"url": "https://github.com/acme/x", "push": "everything"})
+        assert bad.status_code == 422 and "branches, session, all, off" in bad.json()["error"]["message"]
+        default = (await start({"url": "https://github.com/acme/x"})).json()
+        assert default["repository"] == {"url": "https://github.com/acme/x", "push": "branches"}
+        read_only = (await start({"url": "https://github.com/acme/x", "ref": "main", "push": "off"})).json()
+        assert read_only["repository"] == {"url": "https://github.com/acme/x", "ref": "main", "push": "off"}
+        await wait_idle(client, read_only["id"])
+        refused = await client.post(f"/v1/sessions/{read_only['id']}/push")
+        assert refused.status_code == 409 and refused.json()["error"]["code"] == "push_not_allowed"
 
 
 async def test_split_secret_never_reaches_the_stream_and_input_is_redacted(database_url):

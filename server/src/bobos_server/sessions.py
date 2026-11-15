@@ -21,6 +21,7 @@ import re
 import time
 from collections import defaultdict
 from typing import Any, AsyncIterator
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from agno.exceptions import RunCancelledException
@@ -49,6 +50,9 @@ REPO_REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/+-]{0,254}$")
 DEFAULT_MAX_SANDBOXES = 8
 REATTACH_SECONDS = 90.0
 GIT_TOKEN = "GIT_TOKEN"
+GIT_USERNAME = "GIT_USERNAME"
+# What a session may push through the git proxy (CONTRACTS section 3); `branches` by default.
+PUSH_RULES = ("branches", "session", "all", "off")
 # How long archive waits for a live turn to stop before it ends the session anyway.
 ARCHIVE_WAIT_SECONDS = 60.0
 
@@ -58,10 +62,16 @@ def _event(row: Any) -> dict[str, Any]:
             "created_at": db.iso(row["created_at"]), "data": row["data"]}
 
 
+def repository(row: dict[str, Any]) -> dict[str, Any] | None:
+    """The session's repository with its push rule (sessions from before the rule have `branches`)."""
+    repo = row["repository"]
+    return {**repo, "push": repo.get("push") or "branches"} if repo else None
+
+
 def public(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": row["id"], "title": row["title"], "agent": row["agent"], "agent_version": row["agent_version"],
-        "environment": row["environment"], "repository": row["repository"],
+        "environment": row["environment"], "repository": repository(row),
         "state": row["state"], "reason": row["reason"],
         "pending_approvals": row["pending_approvals"] or [],
         "turns": row["turns"], "usage": row["usage"] or {},
@@ -269,10 +279,16 @@ class SessionManager:
         if guard is not None and not reattach:
             await guard.check(environment["image"])  # the same release as the server (versioncheck.py)
         names =["BOB_API_KEY", *(definition.get("secrets") or []), *(environment["spec"].get("secrets") or [])]
-        # A session with a repository also gets GIT_TOKEN when the vault holds one: the runtime
-        # uses it for clone and push (CONTRACTS section 2). It is optional.
-        wanted = names + ([GIT_TOKEN] if row["repository"] else [])
+        # GIT_TOKEN (and GIT_USERNAME) go to the turn's git proxy only, never into the sandbox's
+        # environment, and only for a session with a repository. Both are optional. The vault is
+        # read at each turn start, so a new value applies at the next turn.
+        repo = repository(row)
+        wanted = names + ([GIT_TOKEN, GIT_USERNAME] if repo else [])
         values = await db.off_loop(self.vault.values, wanted)
+        git_values = {name: values[name] for name in (GIT_TOKEN, GIT_USERNAME) if name in values}
+        for name in git_values:
+            if name not in names:  # in the sandbox only when the agent or environment names it itself
+                values.pop(name)
         missing = [n for n in dict.fromkeys(names) if n not in values]
         if "BOB_API_KEY" in missing:
             raise ApiError(409, "missing_bob_api_key",
@@ -283,13 +299,16 @@ class SessionManager:
         env = {**environment["spec"].get("env", {}), **values, **self._extra_env()}
         # The session's limits are counted here, never in the sandbox: the turn gets what is left.
         metadata: dict[str, Any] = {"bobos": {"budget": budget(definition, row["usage"])}}
-        if row["repository"]:
-            metadata["bobos"]["repository"] = row["repository"]
+        git = None
+        if repo:
+            metadata["bobos"]["repository"] = repo
+            git = {**repo, "token": git_values.get(GIT_TOKEN), "username": git_values.get(GIT_USERNAME),
+                   "insecure": urlsplit(repo["url"]).netloc in tuple(getattr(self, "insecure_git", ()))}
         return TurnRequest(
             session_id=row["id"], run_id=run_id, agent_id=row["agent"], agent_version=row["agent_version"],
             definition=definition, image=environment["image"], env=env, input=text,
             metadata=metadata, reattach=reattach,
-            network=sandbox_network(environment["spec"], row["repository"], env),
+            network=sandbox_network(environment["spec"], env), git=git,
         )
 
     def _extra_env(self) -> dict[str, str]:
@@ -311,9 +330,12 @@ class SessionManager:
         if repository is not None:
             if not isinstance(repository, dict) or not isinstance(repository.get("url"), str):
                 raise ApiError(422, "invalid_request", "repository must be {\"url\", \"ref\"?}")
-            bad = [k for k in repository if k not in ("url", "ref")]
+            bad = [k for k in repository if k not in ("url", "ref", "push")]
             if bad:
                 raise ApiError(422, "unknown_key", f"unknown repository key: {bad[0]!r}")
+            push = repository.get("push", "branches")
+            if push not in PUSH_RULES:
+                raise ApiError(422, "invalid_repository", f"repository.push must be one of {', '.join(PUSH_RULES)}")
             if not REPO_URL.fullmatch(repository["url"]):
                 raise ApiError(422, "invalid_repository",
                                "repository.url must be an HTTPS git URL without credentials in it")
@@ -321,7 +343,7 @@ class SessionManager:
             if ref is not None and not (isinstance(ref, str) and REPO_REF.fullmatch(ref) and ".." not in ref
                                         and "//" not in ref and not ref.endswith(("/", ".", ".lock"))):
                 raise ApiError(422, "invalid_repository", "repository.ref must be a branch, tag or commit name")
-            repository = {"url": repository["url"], **({"ref": ref} if ref else {})}
+            repository = {"url": repository["url"], **({"ref": ref} if ref else {}), "push": push}
         environment = body.get("environment") or DEFAULT
         title = body.get("title")
         if title is not None and not isinstance(title, str):
@@ -405,6 +427,8 @@ class SessionManager:
         self._check_free(row)
         if not row["repository"]:
             raise ApiError(409, "no_repository", "The session has no repository to push to")
+        if repository(row)["push"] == "off":
+            raise ApiError(409, "push_not_allowed", "The session is read-only (push rule off), so it cannot push")
         request = await self._request(row, PUSH, str(uuid4()))
         return await self._start_turn(session_id, request, kind="push", user_text=None)
 

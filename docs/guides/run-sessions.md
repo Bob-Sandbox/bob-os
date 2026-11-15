@@ -21,6 +21,8 @@ bobos sessions start pr-reviewer \
 | `-m, --message <text>` | The first message: the task. Required. |
 | `--repo <url>` | An HTTPS git repository to clone into the workspace. Only `https://` URLs are accepted, so that a `GIT_TOKEN` never travels unencrypted. The URL must not contain a user name or password. |
 | `--ref <ref>` | The branch, tag or commit to check out. Needs `--repo`. Default: the repository's default branch. |
+| `--push <rule>` | What Bob may push: `branches` (default), `session`, `all` or `off`. Needs `--repo`. See [Push and pull requests](#push-and-pull-requests). |
+| `--read-only` | The same as `--push off`. |
 | `--env <environment>` | The environment. Default: `default`. |
 | `--title <title>` | A title for lists. Default: the first line of the message. |
 | `--agent-version <n>` | An older version of the agent. Default: the newest. |
@@ -39,7 +41,7 @@ The session runs on the server. You can close the terminal at any time.
 
 ### The repository and the session branch
 
-On the first turn, the sandbox clones the repository into `/workspace/repository`, checks out `--ref`, and creates the branch `bobos/<id>`, where `<id>` is the first 8 characters of the session id after `sesn_`. Bob works on that branch. Without `--repo`, Bob works in an empty `/workspace`, which Bob OS makes a git repository so that the changes can be reported.
+On the first turn, the sandbox clones the repository into `/workspace/repository`, checks out `--ref`, and creates the branch `bobos/<id>`, where `<id>` is the first 8 characters of the session id after `sesn_`. Bob works on that branch. The branch that `--ref` names (or the default branch) is the session's start branch. Without `--repo`, Bob works in an empty `/workspace`, which Bob OS makes a git repository so that the changes can be reported.
 
 ## Follow and talk: `connect`
 
@@ -135,17 +137,33 @@ diff --git a/approved-1.txt b/approved-1.txt
 
 Save the patch and apply it to your own clone with `git apply`.
 
-## Push the branch
+## Push and pull requests
 
-`bobos sessions push <session-id>` commits pending changes and pushes the session branch to the session's repository. It needs a git token in the vault under the name `GIT_TOKEN`:
+Bob pushes its work itself, with a plain `git push`, and opens a pull request on GitHub with `bobos-pr create`. Ask for it in the message, for example "Fix the type error, commit it to a new branch, push it and open a pull request". Store a git token that can push to the repository once:
 
 ```bash
 bobos secrets set GIT_TOKEN
 ```
 
-> **Warning:** Every session with a repository gets `GIT_TOKEN`, not only `push`. The sandbox uses it to clone and to push, and Bob can use it too. Store a token with only the access these sessions need, for example a fine-grained token for the repositories you give to agents.
+The token stays outside the sandbox: a git proxy beside each turn adds it to the session repository's requests. The push rule of the session says what Bob may push:
 
-A session without a repository cannot push: `The session has no repository to push to`.
+| `--push` | Bob may push |
+|---|---|
+| `branches` (default) | Any branch except the start branch. No tags, no deletes. |
+| `session` | Only the session branch `bobos/<id>`. No delete. |
+| `all` | Whatever the token permits. |
+| `off` (`--read-only`) | Nothing. No pull requests either. |
+
+A refused push fails in git with a message that starts with `Bob OS:`, so Bob can push to another branch instead:
+
+```text
+remote: Bob OS: this session cannot push to main, the branch it started from. Push to a different branch.
+ ! [remote rejected] HEAD -> main (Bob OS: this session cannot push to main, the branch it started from. Push to a different branch.)
+```
+
+`bobos-pr create --title <title> [--body-file <file>] [--base <branch>] [--head <branch>] [--draft]` opens a pull request from a branch the rule allows (default: the current branch into the start branch) and prints its URL; `bobos-pr list` and `bobos-pr view <n>` show pull requests. Pull requests work on github.com and GitHub Enterprise. The session log shows each push (`pushed`, with a compare link for a new GitHub branch), each refused push and each pull request.
+
+`bobos sessions push <session-id>` commits pending changes and pushes the session branch through the same proxy, without asking Bob. It fails for a read-only session (`push_not_allowed`) and for a session without a repository (`The session has no repository to push to`).
 
 ## Archive a session
 

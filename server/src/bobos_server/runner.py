@@ -52,6 +52,9 @@ class TurnRequest:
     # Removes vault values from text (`str -> str`); the native agent applies it to everything it
     # hands to Agno's run records.
     redact: Any = None
+    # The session's repository for the turn's git proxy: {"url", "ref"?, "push", "token", "username",
+    # "insecure"}. The token is here and never in `env`. None without a repository.
+    git: dict[str, Any] | None = field(default=None, repr=False)
 
 
 class TurnRunner(Protocol):
@@ -197,7 +200,7 @@ class NativeRunner(SandboxRunner):
 
         from bobos_sandbox import NativeBobAgent  # type: ignore
 
-        extra = {}
+        extra: dict[str, Any] = {"git": request.git}
         if request.redact is not None and "redact" in {f.name for f in fields(NativeBobAgent)}:
             extra["redact"] = request.redact
         return NativeBobAgent.from_definition(
@@ -274,6 +277,7 @@ class FakeRunner:
         turn = _FakeTurn()
         self._live[request.run_id] = turn
         self.inputs = getattr(self, "inputs", []) + [request.input]
+        self.requests = getattr(self, "requests", []) + [request]
         ids = {"run_id": request.run_id, "session_id": request.session_id, "agent_id": request.agent_id}
         text = request.input
         try:

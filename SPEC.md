@@ -329,7 +329,7 @@ When a turn is complete, the session has:
 - **The changes:** the files that Bob changed in the workspace. Bob works on a branch of its own for the session, so the changes are easy to see and to take.
 - **The usage:** cost, number of turns, and duration.
 
-The changes leave the sandbox in two ways. The user can download them as a patch at any time. The user can also ask Bob OS to push the session's branch to the repository, which needs a git credential in the vault under the name `GIT_TOKEN`.
+The changes leave the sandbox in two ways. The user can download them as a patch at any time. The user can also ask Bob OS to push the session's branch to the repository, and Bob can push branches and open pull requests itself. Both need a git credential in the vault under the name `GIT_TOKEN`. That credential stays outside the sandbox: a git proxy beside the sandbox adds it, and applies the session's push rule.
 
 ## The `bobos` CLI
 

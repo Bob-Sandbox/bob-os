@@ -17,6 +17,7 @@ Resources, all labelled `io.bobos.sandbox=<prefix>`:
 | Network | `<prefix>-net`, a plain bridge shared by all sandboxes of the prefix | kept |
 | Container | `<prefix>-<session>-<n>-infra` | one turn: holds the turn's firewalled network namespace |
 | Container | `<prefix>-<session>-<n>-egress` | seconds: sets the firewall in the infra namespace, then exits |
+| Container | `<prefix>-<session>-<n>-git` | one turn: the git proxy (`bobos_sandbox.gitproxy`), in the infra network namespace |
 | Container | `<prefix>-<session>-<n>` | one turn (`--rm`): the runner and Bob, in the infra namespace |
 
 The `network` setting:
@@ -38,7 +39,13 @@ network namespace with nftables rules (`bobos_sandbox.egress`), in this order:
 2. The egress helper (`NET_ADMIN`, no volumes, no secrets) joins that namespace and sets the rules.
    Both helpers run from the server's own sandbox image (`helper_image`), never from an
    environment's image, so no environment build step runs with `NET_ADMIN`.
-3. Only then the turn container starts, joining the infra container's network and process
+3. For a session with a repository (`start_turn(git=...)`), the git proxy starts in the infra
+   network namespace (not its process namespace), as uid 64000, with the git token in its env
+   file, and listens on 127.0.0.1:7801 before the turn container exists. The firewall lets only
+   that uid reach the git host. The turn container gets `BOBOS_GIT_PROXY` and never the token.
+   In network modes `none` and named there is no firewall and no proxy: the runtime's git then
+   goes to the git host directly, without credentials (with `none`, not at all).
+4. Only then the turn container starts, joining the infra container's network and process
    namespaces. It is born behind the firewall: nothing that reads the session volumes, and
    no secret, exists before the rules do. The runner starts as `python -I` from `/`, so
    nothing on the volumes is imported, and checks the rules again before Bob starts.
@@ -50,6 +57,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -59,7 +67,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from bobos_sandbox import protocol
+from bobos_sandbox import gitproxy, protocol
 
 LABEL_SANDBOX = "io.bobos.sandbox"
 LABEL_SESSION = "io.bobos.session"
@@ -113,7 +121,12 @@ _SIZE = re.compile(r"^[0-9]+[kmg]?\Z")
 # Limits of the helper containers (infra and egress): they run Python and nft, nothing else.
 HELPER_LIMITS = ("--memory", "64m", "--memory-swap", "64m", "--cpus", "0.5")
 # Set by the manager for every container; callers cannot override them.
-_RESERVED_ENV = ("HOME", "BOBOS_WORKSPACE")
+_RESERVED_ENV = ("HOME", "BOBOS_WORKSPACE", "BOBOS_GIT_PROXY")
+# Where the turn's git goes: the git proxy, in the turn's own network namespace.
+GIT_PROXY_URL = f"http://127.0.0.1:{gitproxy.PORT}"
+GIT_READY_TIMEOUT = 60.0
+# What the git proxy reports on stdout, besides `ready`.
+GIT_EVENTS = ("repository.pushed", "repository.push_refused", "repository.pull_request")
 
 
 class EngineError(RuntimeError):
@@ -236,6 +249,8 @@ class TurnSpec:
     pid: Optional[str] = None
     env_file: Optional[str] = None
     tmp_size: str = "1g"
+    # The turn's git goes through the git proxy (`BOBOS_GIT_PROXY`).
+    git_proxy: bool = False
 
     def run_args(self) -> List[str]:
         """`run` arguments. Variable values are never here: they come from `env_file`, or for
@@ -261,6 +276,8 @@ class TurnSpec:
             args += ["--label", f"{key}={value}"]
         # Not secret, and must not be set in the CLI's own environment (the CLI uses HOME).
         args += ["-e", f"HOME={self.home}", "-e", f"BOBOS_WORKSPACE={WORKSPACE}"]
+        if self.git_proxy:
+            args += ["-e", f"BOBOS_GIT_PROXY={GIT_PROXY_URL}"]
         if self.env_file:
             args += ["--env-file", self.env_file]
         for name in self.env_names:
@@ -282,6 +299,21 @@ def infra_name(container: str) -> str:
     return f"{container}-infra"
 
 
+def git_name(container: str) -> str:
+    return f"{container}-git"
+
+
+def git_hosts(url: str) -> List[str]:
+    """`host:port` of every host the git proxy of this repository talks to (github.com also has its API host)."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    hosts = [f"{parts.hostname}:{parts.port or 443}"]
+    if parts.hostname == "github.com":
+        hosts.append("api.github.com:443")
+    return hosts
+
+
 class TurnProcess:
     """One running turn container: send messages to its runner and read the runner's messages."""
 
@@ -299,6 +331,49 @@ class TurnProcess:
         # The turn request's `egress` field: what the runner must check before Bob starts.
         self.egress_check: Optional[Dict[str, Any]] = None
         self.egress_report: Optional[Dict[str, Any]] = None
+        # The git proxy's `run` process and the events it reported that nobody has taken yet.
+        self.git_process: Optional[asyncio.subprocess.Process] = None
+        self.git_events: List[Dict[str, Any]] = []
+        self._git_task: Optional[asyncio.Task] = None
+
+    def attach_git(self, process: asyncio.subprocess.Process) -> None:
+        self.git_process = process
+        self._git_task = asyncio.create_task(self._read_git(process))
+
+    async def _read_git(self, process: asyncio.subprocess.Process) -> None:
+        assert process.stdout is not None
+        while True:
+            try:
+                line = await process.stdout.readline()
+            except ValueError:  # a line over the limit
+                continue
+            if not line:
+                return
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") in GIT_EVENTS:
+                self.git_events.append({**event, "turn": self.spec.turn})
+
+    def take_git_events(self) -> List[Dict[str, Any]]:
+        events, self.git_events = self.git_events, []
+        return events
+
+    async def stop_git(self, timeout: float = 10) -> List[Dict[str, Any]]:
+        """Remove the git proxy and return the events it reported that were not taken yet."""
+        process, self.git_process = self.git_process, None
+        if process is not None:
+            await self.manager.remove_container(git_name(self.name))
+            if self._git_task is not None:
+                try:
+                    await asyncio.wait_for(asyncio.shield(self._git_task), timeout)
+                except asyncio.TimeoutError:
+                    self._git_task.cancel()
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+        return self.take_git_events()
 
     @property
     def name(self) -> str:
@@ -363,6 +438,8 @@ class TurnProcess:
         else:
             # `run --rm` removes the container when it exits, but not when the CLI loses its connection.
             await self.manager.remove_container(self.name)
+        # The git proxy after the turn container, before the infra container that holds its namespace.
+        await self.stop_git()
         if self.spec.pid:
             # The egress helper is gone long ago (it ran with --rm before the turn started); the
             # check only costs an inspect. Then the infra container, after the turn container.
@@ -484,13 +561,15 @@ class SandboxManager:
         """A plain bridge. Isolation comes from each container's firewall, not from the network."""
         return ["network", "create", "--driver", "bridge", "--label", f"{LABEL_SANDBOX}={self.prefix}", name]
 
-    def egress_args(self, spec: "TurnSpec", policy: Dict[str, Any]) -> List[str]:
-        """The helper container that sets the firewall in the turn container's network namespace."""
-        import json
+    def egress_args(self, spec: "TurnSpec", policy: Dict[str, Any], git: Optional[List[str]] = None) -> List[str]:
+        """The helper container that sets the firewall in the turn container's network namespace.
 
+        `git`: the `host:port` entries that only the git proxy's user may reach."""
         rules: Dict[str, Any] = {"mode": policy["mode"], "allow": policy["allow"]}
         if self.egress_block:
             rules["block"] = self.egress_block
+        if git:
+            rules["git"] = {"uid": gitproxy.UID, "hosts": git}
         return [
             "run", "--rm", "--name", f"{spec.name}-egress", "--network", f"container:{infra_name(spec.name)}",
             "--user", "0", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--read-only", "--log-driver", "none",
@@ -498,6 +577,19 @@ class SandboxManager:
             "--label", f"{LABEL_SANDBOX}={self.prefix}", "--label", f"{LABEL_SESSION}={spec.session}",
             self.helper_image or spec.image, PYTHON, "-I", "-m", "bobos_sandbox.egress",
             json.dumps(rules, separators=(",", ":")),
+        ]
+
+    def gitproxy_args(self, spec: "TurnSpec", config: Dict[str, Any], env_file: str) -> List[str]:
+        """The git proxy: the infra network namespace but its own process namespace and user, so the
+        turn cannot see, trace or signal it; no volumes, read-only, the token only in its env file."""
+        return [
+            "run", "--rm", "--name", git_name(spec.name), "--network", f"container:{infra_name(spec.name)}",
+            "--user", f"{gitproxy.UID}:{gitproxy.UID}", "--cap-drop", "ALL", "--read-only", "--log-driver", "none",
+            "--security-opt", "no-new-privileges", *HELPER_LIMITS, "--pids-limit", "64", "--workdir", "/",
+            "--stop-timeout", "2", "--label", f"{LABEL_SANDBOX}={self.prefix}", "--label", f"{LABEL_SESSION}={spec.session}",
+            "--env-file", env_file,
+            self.helper_image or spec.image, PYTHON, "-I", "-m", "bobos_sandbox.gitproxy",
+            json.dumps(config, separators=(",", ":")),
         ]
 
     def infra_args(self, spec: "TurnSpec", network: str, max_seconds: float) -> List[str]:
@@ -569,7 +661,7 @@ class SandboxManager:
 
     async def start_turn(
         self, session_id: str, turn: int, image: str, env: Mapping[str, str], network: Any = None,
-        max_seconds: float = 7200.0,
+        max_seconds: float = 7200.0, git: Optional[Mapping[str, Any]] = None,
     ) -> TurnProcess:
         """Start the turn's container behind its firewall.
 
@@ -580,23 +672,33 @@ class SandboxManager:
         `EngineError` is raised: the turn request is never sent, so Bob never starts.
         `network` overrides the manager's setting for this turn; `max_seconds` bounds the
         infra container's life if nothing else ends it.
+
+        `git` (`{"url", "ref"?, "push", "token"?, "username"?, "insecure"?}`): the session's
+        repository. In a firewalled turn the git proxy then starts after the firewall and before
+        the turn container, with the token; the turn container never gets it.
         """
         policy = parse_network(network) if network is not None else self.network
         spec = self.turn_spec(session_id, turn, image, env, policy)
         started = time.monotonic()
         await self.ensure_volumes(session_id)
         # Containers left with these names belong to an earlier, lost attempt of this turn.
-        for name in (spec.name, infra_name(spec.name), f"{spec.name}-egress"):
+        for name in (spec.name, git_name(spec.name), infra_name(spec.name), f"{spec.name}-egress"):
             await self.remove_container(name)
         firewalled = policy["mode"] in FIREWALLED
+        proxied = firewalled and bool(git)
         env_dir = tempfile.mkdtemp(prefix="bobos-env-")
         handle: Optional[TurnProcess] = None
+        proxy: Optional[asyncio.subprocess.Process] = None
         try:
             report = None
             if firewalled:
                 await self.start_infra(spec, max_seconds)
-                report = await self.apply_egress(spec, policy)
+                report = await self.apply_egress(spec, policy, git_hosts(str(git["url"])) if proxied else None)
                 spec.network = spec.pid = f"container:{infra_name(spec.name)}"
+            if proxied:
+                assert git is not None and report is not None
+                proxy = await self.start_gitproxy(spec, git, report.get("git") or {}, os.path.join(env_dir, "git"))
+                spec.git_proxy = True
             spec.env_file = write_env_file(env_dir, {k: str(v) for k, v in env.items() if k not in spec.env_names})
             # The CLI's own environment is the engine's; only multi-line values are added, under names the engine ignores.
             process_env = {**self.engine.env, **{k: str(env[k]) for k in spec.env_names}}
@@ -606,6 +708,8 @@ class SandboxManager:
                 limit=protocol.MAX_LINE_BYTES,
             )
             handle = TurnProcess(self, spec, process, started)
+            if proxy is not None:
+                handle.attach_git(proxy)
             self._active[spec.name] = handle
             ready = await asyncio.wait_for(handle.receive(), READY_TIMEOUT)
             if ready is None or ready["type"] != protocol.READY:
@@ -627,6 +731,11 @@ class SandboxManager:
                 await handle.finish(5)
                 self.forget(handle)
             else:
+                if proxy is not None:
+                    await self.remove_container(git_name(spec.name))
+                    if proxy.returncode is None:
+                        proxy.kill()
+                        await proxy.wait()
                 await self.remove_container(infra_name(spec.name))
             raise
         finally:
@@ -644,10 +753,54 @@ class SandboxManager:
         if code != 0:
             raise EngineError(f"Could not start the sandbox network holder: {err.strip()[:500]}")
 
-    async def apply_egress(self, spec: "TurnSpec", policy: Dict[str, Any]) -> Dict[str, Any]:
-        import json
+    async def start_gitproxy(self, spec: "TurnSpec", git: Mapping[str, Any], addresses: Dict[str, Any],
+                             folder: str) -> asyncio.subprocess.Process:
+        """Start the git proxy and wait until it listens. The token goes into its env file only."""
+        from bobos_agent.workspace import branch_name
 
-        code, out, err = await self.engine.run(*self.egress_args(spec, policy), check=False, timeout=60)
+        config = {"url": str(git["url"]), "push": git.get("push") or "branches", "ref": git.get("ref"),
+                  "session_branch": branch_name(spec.session), "addresses": addresses}
+        values = {k: str(git[v]) for k, v in (("GIT_TOKEN", "token"), ("GIT_USERNAME", "username")) if git.get(v)}
+        if any("\n" in v or "\r" in v for v in values.values()):
+            raise EngineError("GIT_TOKEN and GIT_USERNAME must be one line each")
+        if git.get("insecure"):
+            values[gitproxy.INSECURE_ENV] = "1"
+        os.mkdir(folder, 0o700)
+        process = await asyncio.create_subprocess_exec(
+            *self.engine.command(*self.gitproxy_args(spec, config, write_env_file(folder, values))), env=self.engine.env,
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            limit=protocol.MAX_LINE_BYTES,
+        )
+
+        async def ready() -> bool:
+            assert process.stdout is not None
+            while True:
+                line = await process.stdout.readline()
+                if not line:
+                    return False
+                try:
+                    if json.loads(line).get("type") == "ready":
+                        return True
+                except (ValueError, AttributeError):
+                    continue
+
+        try:
+            listening = await asyncio.wait_for(ready(), GIT_READY_TIMEOUT)
+        except asyncio.TimeoutError:
+            listening = False
+        if not listening:
+            await self.remove_container(git_name(spec.name))
+            if process.returncode is None:
+                process.kill()
+            _, err = await process.communicate()
+            last = err.decode(errors="replace").strip().splitlines()[-1:] or ["no output"]
+            raise EngineError(f"The git proxy did not start: {last[0][:300]}")
+        # Nobody reads its stderr: keep it from filling the pipe.
+        asyncio.create_task(_drain(process.stderr))
+        return process
+
+    async def apply_egress(self, spec: "TurnSpec", policy: Dict[str, Any], git: Optional[List[str]] = None) -> Dict[str, Any]:
+        code, out, err = await self.engine.run(*self.egress_args(spec, policy, git), check=False, timeout=60)
         try:
             report = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
         except ValueError:
@@ -740,7 +893,7 @@ class SandboxManager:
         failed = []
         # Turn containers first: an infra container cannot be removed while a turn container uses its namespaces.
         for name in sorted(await self.containers(), key=lambda n: n.endswith("-infra")):
-            if name.removesuffix("-infra").removesuffix("-egress") not in keep_set:
+            if name.removesuffix("-infra").removesuffix("-egress").removesuffix("-git") not in keep_set:
                 (removed_containers if await self.remove_container(name) else failed).append(name)
         removed_networks = []
         # Networks of a session are from older versions (one network per turn); the shared one is kept.
@@ -752,3 +905,8 @@ class SandboxManager:
         if failed:
             result["failed"] = failed
         return result
+
+
+async def _drain(stream: Optional[asyncio.StreamReader]) -> None:
+    while stream is not None and await stream.read(65536):
+        pass

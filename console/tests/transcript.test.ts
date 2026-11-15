@@ -10,6 +10,25 @@ const ev = (type: string, data: Record<string, unknown> = {}, stored = true): Se
 });
 
 describe("transcript", () => {
+  it("shows pushes with a compare link for a new GitHub branch, refusals and pull requests", () => {
+    const sha = "3f2a91c0123456789abcdef0123456789abcdef0";
+    const zero = "0".repeat(40);
+    const t = buildTranscript([
+      ev("repository.pushed", { repository: "https://github.com/acme/app.git", turn: 1, refs: [
+        { ref: "refs/heads/fix/x", old: zero, new: sha, created: true },
+        { ref: "refs/tags/v1", old: zero, new: sha, created: true },
+        { ref: "refs/heads/old", old: sha, new: zero, created: false }] }),
+      ev("repository.push_refused", { refs: [{ ref: "refs/heads/main", old: sha, new: sha, created: false }], reason: "Bob OS: no." }),
+      ev("repository.pull_request", { number: 7, title: "Fix", url: "https://github.com/acme/app/pull/7", head: "fix/x", base: "main" }),
+    ]);
+    expect(t.items[0]).toMatchObject({ kind: "pushed", refs: [
+      { name: "fix/x", sha: "3f2a91c", created: true, deleted: false, compare: "https://github.com/acme/app/compare/fix/x" },
+      { name: "tag v1", created: true, compare: undefined },
+      { name: "old", deleted: true, created: false }] });
+    expect(t.items[1]).toMatchObject({ kind: "push_refused", refs: ["main"], reason: "Bob OS: no." });
+    expect(t.items[2]).toMatchObject({ kind: "pull_request", number: 7, head: "fix/x", base: "main" });
+  });
+
   it("builds live text from deltas and replaces it with the stored message", () => {
     let t = applyEvent(emptyTranscript, ev("user.message", { text: "Hi" }));
     t = applyEvent(t, ev("agent.message_delta", { text: "Hel" }, false));

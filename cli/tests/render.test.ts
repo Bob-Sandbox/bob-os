@@ -27,6 +27,32 @@ describe("parseSse", () => {
 });
 
 describe("formatEvent", () => {
+  it("shows pushes, refused pushes and pull requests", () => {
+    const sha = "3f2a91c0123456789abcdef0123456789abcdef0";
+    const zero = "0".repeat(40);
+    expect(formatEvent({ type: "repository.pushed", data: { repository: "https://github.com/acme/app.git", refs: [
+      { ref: "refs/heads/fix/type-error", old: zero, new: sha, created: true },
+      { ref: "refs/heads/dev", old: sha, new: sha, created: false },
+      { ref: "refs/tags/v1", old: zero, new: sha, created: true },
+      { ref: "refs/heads/old", old: sha, new: zero, created: false },
+    ] } })).toBe([
+      "✓ pushed fix/type-error (new branch) 3f2a91c",
+      "  https://github.com/acme/app/compare/fix/type-error",
+      "✓ pushed dev 3f2a91c",
+      "✓ pushed tag v1 3f2a91c",
+      "✓ deleted old",
+    ].join("\n"));
+    expect(formatEvent({ type: "repository.pushed", data: { repository: "https://gitlab.com/a/b", refs: [
+      { ref: "refs/heads/x", old: zero, new: sha, created: true }] } })).toBe("✓ pushed x (new branch) 3f2a91c");
+    expect(formatEvent({ type: "repository.push_refused", data: { refs: [{ ref: "refs/heads/main" }],
+      reason: "Bob OS: this session cannot push to main, the branch it started from." } })).toBe(
+      "x push refused: main (Bob OS: this session cannot push to main, the branch it started from.)");
+    expect(formatEvent({ type: "repository.push_refused", data: { refs: [], reason: "Bob OS: read-only." } })).toBe(
+      "x push refused (Bob OS: read-only.)");
+    expect(formatEvent({ type: "repository.pull_request", data: { number: 7, title: "Fix", head: "fix", base: "main",
+      url: "https://github.com/acme/app/pull/7" } })).toBe("✓ pull request #7 Fix fix -> main\n  https://github.com/acme/app/pull/7");
+  });
+
   it("shows tool calls in a compact form", () => {
     expect(toolSummary("execute_command", { command: "npm   test" })).toBe("npm test");
     expect(formatEvent({ type: "agent.tool_call", data: { tool: "read_file", input: { path: "a.py" } } })).toBe("> read_file a.py");

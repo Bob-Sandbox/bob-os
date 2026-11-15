@@ -19,7 +19,7 @@ import yaml
 from bobos_agent import BobAgent, run_result
 from bobos_agent.materialize import DefinitionError, build_modes, command_hook, expand, materialize, mcp_options
 from bobos_agent.turn import Definition, Turn
-from bobos_agent.workspace import Workspace, WorkspaceError, branch_name, validate_repository
+from bobos_agent.workspace import Workspace, WorkspaceError, branch_name, proxy_rewrite, validate_repository
 
 PATCHES = Path(__file__).resolve().parents[1] / "agno-patches"
 
@@ -310,36 +310,59 @@ def test_plain_http_and_git_urls_only_under_the_test_setting(monkeypatch: pytest
         assert validate_repository({"url": url})["url"] == url
 
 
-def test_clone_over_http_keeps_the_token_off_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BOBOS_TEST_INSECURE_GIT", "1")  # A local http server stands in for an https host.
+def test_the_repository_goes_through_the_git_proxy_and_no_token_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With BOBOS_GIT_PROXY, the runtime's git and Bob's ~/.gitconfig rewrite the https URL to the proxy."""
+    from bobos_agent.materialize import git_rule, materialize
+    from bobos_agent.agent import BobAgent
+
+    monkeypatch.delenv("BOBOS_TEST_INSECURE_GIT", raising=False)
     source = tmp_path / "source"
     subprocess.run(["git", "init", "-q", "-b", "main", str(source)], check=True)
     (source / "README.md").write_text("hi\n")
     git = ["git", "-C", str(source), "-c", "user.name=t", "-c", "user.email=t@t"]
     subprocess.run([*git, "add", "."], check=True)
     subprocess.run([*git, "commit", "-q", "-m", "init"], check=True)
+    # The "proxy" serves the repository under /<host>/<path>, as the git proxy's routes are.
     served = tmp_path / "served"
-    subprocess.run(["git", "clone", "-q", "--bare", str(source), str(served / "repo.git")], check=True)
-    subprocess.run(["git", "-C", str(served / "repo.git"), "update-server-info"], check=True)
+    subprocess.run(["git", "clone", "-q", "--bare", str(source), str(served / "git.example" / "acme" / "app.git")], check=True)
+    subprocess.run(["git", "-C", str(served / "git.example" / "acme" / "app.git"), "update-server-info"], check=True)
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(served)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setenv("GIT_TOKEN", "secret-token-value")
+    proxy = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setenv("BOBOS_GIT_PROXY", proxy)
+    monkeypatch.setenv("GIT_TOKEN", "must-not-be-used")  # not read by the runtime any more
     try:
         ws = Workspace(tmp_path / "ws", "sesn_abcdef12", {})
-        ws.prepare({"url": f"http://127.0.0.1:{server.server_port}/repo.git", "ref": "main"})
+        ws.prepare({"url": "https://git.example/acme/app.git", "push": "session"})
     finally:
         server.shutdown()
     repo = tmp_path / "ws" / "repository"
     assert (repo / "README.md").read_text() == "hi\n"
-    assert ws.state["branch"] == "bobos/abcdef12" and ws.path == repo
-    for path in repo.joinpath(".git").rglob("*"):
+    assert ws.state["start_branch"] == "main" and ws.push_rule == "session"
+    assert subprocess.run(["git", "-C", str(repo), "config", "remote.origin.url"], capture_output=True,
+                          text=True).stdout.strip() == "https://git.example/acme/app.git"
+    assert proxy_rewrite("https://git.example/acme/app.git") == (f"{proxy}/git.example/acme/app", "https://git.example/acme/app")
+    assert proxy_rewrite("https://git.example/acme/app/") == proxy_rewrite("https://git.example/acme/app")
+    home = tmp_path / "home"
+    materialize(BobAgent(name="a", instructions="x"), home=home, workspace=ws)
+    config = (home / ".gitconfig").read_text()
+    assert f'[url "{proxy}/git.example/acme/app"]\n\tinsteadOf = "https://git.example/acme/app"' in config
+    rewritten = subprocess.run(["git", "config", "--file", str(home / ".gitconfig"), "--get-regexp", r"url\..*"],
+                               capture_output=True, text=True).stdout
+    assert rewritten.strip() == f"url.{proxy}/git.example/acme/app.insteadof https://git.example/acme/app"
+    rule = (home / ".bob" / "rules" / "bobos-workspace.md").read_text()
+    assert "# Git" in rule and "`git push -u origin HEAD:bobos/abcdef12`" in rule and "bobos-pr create" in rule
+    for path in [*repo.joinpath(".git").rglob("*"), *home.rglob("*")]:
         if path.is_file():
-            assert b"secret-token-value" not in path.read_bytes(), path
-    (repo / "new.txt").write_text("x\n")
-    ws.commit("change")
-    report = ws.report()
-    assert report["changed_files"] == [{"path": "new.txt", "status": "A"}]
-    assert report["patch_truncated"] is False
+            assert b"must-not-be-used" not in path.read_bytes(), path
+    ws.push_rule = "off"
+    assert "read-only" in git_rule(ws) and "bobos-pr create" not in git_rule(ws)
+    ws.push_rule = "branches"
+    assert "not `main`, not tags" in git_rule(ws)
+    monkeypatch.delenv("BOBOS_GIT_PROXY")
+    assert git_rule(ws) == "" and proxy_rewrite("https://git.example/acme/app") is None
+    with pytest.raises(WorkspaceError):
+        validate_repository({"url": "https://git.example/a", "push": "everything"})
 
 
 def test_patch_is_bounded(tmp_path: Path) -> None:
@@ -541,3 +564,69 @@ def test_subagent_files_are_checked_like_bob_does() -> None:
     example = Path(__file__).resolve().parents[2] / "examples/pr-reviewer/agents/test-runner.md"
     if example.exists():
         print("example problems:", subagent_problems("test-runner", example.read_text()))
+
+
+# ------------------------------------------------------------------------------ bobos-pr
+
+
+def test_bobos_pr_talks_only_to_the_git_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                              capsys: pytest.CaptureFixture[str]) -> None:
+    import json as _json
+    from http.server import BaseHTTPRequestHandler
+
+    from bobos_agent import pr
+
+    seen: list = []
+    state = {"pull_requests": True}
+
+    class Fake(BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            return
+
+        def reply(self, status: int, value: Any) -> None:
+            raw = _json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            seen.append(("GET", self.path, None))
+            if self.path == "/api/info":
+                return self.reply(200, {"start_branch": "main", "pull_requests": state["pull_requests"]})
+            if self.path.startswith("/api/pulls?"):
+                return self.reply(200, [{"number": 4, "title": "T", "head": {"ref": "fix"}, "base": {"ref": "main"},
+                                         "html_url": "https://github.com/a/b/pull/4"}])
+            return self.reply(200, {"number": 4, "title": "T", "state": "open", "body": "B",
+                                    "head": {"ref": "fix"}, "base": {"ref": "main"}, "html_url": "https://github.com/a/b/pull/4"})
+
+        def do_POST(self) -> None:
+            body = _json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(("POST", self.path, body))
+            if body["head"] == "main":
+                return self.reply(403, {"message": "Bob OS: this session cannot open a pull request from main."})
+            self.reply(201, {"number": 5, "html_url": "https://github.com/a/b/pull/5"})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("BOBOS_GIT_PROXY", f"http://127.0.0.1:{server.server_port}")
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "fix/thing", str(repo)], check=True)
+    monkeypatch.chdir(repo)
+    (tmp_path / "body.md").write_text("Why and what.\n")
+    try:
+        assert pr.main(["create", "--title", "Fix", "--body-file", str(tmp_path / "body.md"), "--draft"]) == 0
+        assert capsys.readouterr().out.strip() == "https://github.com/a/b/pull/5"
+        assert seen[-1] == ("POST", "/api/pulls", {"title": "Fix", "head": "fix/thing", "base": "main", "draft": True,
+                                                   "body": "Why and what.\n"})
+        assert pr.main(["create", "--title", "X", "--head", "main"]) == 1
+        assert "cannot open a pull request from main" in capsys.readouterr().err
+        assert pr.main(["list"]) == 0 and "#4\tT\tfix -> main" in capsys.readouterr().out
+        assert pr.main(["view", "4"]) == 0 and "URL: https://github.com/a/b/pull/4" in capsys.readouterr().out
+        state["pull_requests"] = False
+        assert pr.main(["create", "--title", "X"]) == 2
+        assert "supported only for repositories on GitHub" in capsys.readouterr().err
+    finally:
+        server.shutdown()
+    monkeypatch.setenv("BOBOS_GIT_PROXY", "http://127.0.0.1:9")
+    assert pr.main(["list"]) == 1 and "did not answer" in capsys.readouterr().err

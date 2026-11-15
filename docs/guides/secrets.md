@@ -58,14 +58,13 @@ In the console, the **Secrets** page does the same: set a name and a value, see 
 
 ## Which secrets a sandbox gets
 
-A sandbox gets these secrets as environment variables, and no others:
+A sandbox gets these secrets as environment variables, and no others. `GIT_TOKEN` is not among them: it goes to the turn's git proxy (see below).
 
 | Secret | When |
 |---|---|
 | `BOB_API_KEY` | Always. Bob calls its model service with it. |
 | The names in the agent's `secrets` | Always, for that agent. |
 | The names in the environment's `secrets` | Always, for that environment. |
-| `GIT_TOKEN` | When the session has a repository and the vault holds `GIT_TOKEN`. |
 
 A session does not start when a named secret is missing:
 
@@ -80,9 +79,9 @@ Every session needs it. Each turn uses the value that is in the vault when the t
 
 ## `GIT_TOKEN`
 
-The sandbox uses `GIT_TOKEN` to clone a private repository and to push the session branch (`bobos sessions push`). Git gets it through a credential helper, never in a URL or a file. The app-builder example also uses it for the GitHub CLI.
+Bob OS uses `GIT_TOKEN` to clone a private repository, to push, and to open pull requests on GitHub. The token never enters the sandbox: each turn of a session with a repository has a git proxy beside the sandbox that adds the token to the session repository's git requests, and Bob's `git push` goes through it. The proxy applies the session's push rule (`--push`, default `branches`). For a git host that wants another user name than `x-access-token`, also store `GIT_USERNAME`. See [Security](../security.md#the-repository).
 
-> **Warning:** Bob can read `GIT_TOKEN` in every session that has a repository. Store a token with only the access that these sessions need, for example a fine-grained token for the repositories you give to agents.
+> **Warning:** The proxy uses the token for everything the push rule allows. With `--push all`, Bob can do whatever the token permits in the session's repository. Store a token with only the access that these sessions need, for example a fine-grained token for the repositories you give to agents.
 
 ## Redaction
 

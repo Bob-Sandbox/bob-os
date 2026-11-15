@@ -84,6 +84,12 @@ class StubHandle:
     async def finish(self, timeout: float = 30) -> None:
         self.finished = True
 
+    def take_git_events(self) -> List[Dict[str, Any]]:
+        return []
+
+    async def stop_git(self) -> List[Dict[str, Any]]:
+        return []
+
 
 class StubManager:
     def __init__(self, handle: StubHandle) -> None:

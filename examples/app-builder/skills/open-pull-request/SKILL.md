@@ -1,14 +1,13 @@
 ---
 name: open-pull-request
-description: Pushes the current branch to GitHub and opens a pull request with the gh CLI. Use it when the work is committed and you must open a pull request.
+description: Pushes the current branch to GitHub and opens a pull request with bobos-pr. Use it when the work is committed and you must open a pull request.
 ---
 
 # Open a pull request
 
-The sandbox has `git` and the GitHub CLI `gh`. The GitHub token is in the
-environment variable `GIT_TOKEN`. Each command runs in a new shell, so every
-command that talks to GitHub starts with `GH_TOKEN="$GIT_TOKEN"`. Never print
-the token and never put it in a URL, a file or a commit.
+The sandbox has `git` and `bobos-pr`. Neither needs a token: Bob OS adds the
+credentials outside the sandbox. A push or a pull request that the session may
+not make fails with a message that starts with `Bob OS:`.
 
 Run all commands in the repository folder.
 
@@ -22,28 +21,22 @@ You are on a branch that Bob OS made for this session (`bobos/...`). Stay on
 it. If files are not committed, commit them first:
 
 ```bash
-git add -A && git -c user.name="Bob" -c user.email="bob@bobos.local" commit -m "<what changed>"
+git add -A && git commit -m "<what changed>"
 ```
 
-## 2. Let git use the token
+## 2. Push the branch
 
 ```bash
-GH_TOKEN="$GIT_TOKEN" gh auth setup-git
+git push -u origin HEAD
 ```
 
-## 3. Push the branch
-
-```bash
-GH_TOKEN="$GIT_TOKEN" git push -u origin HEAD
-```
-
-## 4. Open the pull request
+## 3. Open the pull request
 
 Write the description to a file outside the repository, then create the pull
-request against the default branch:
+request. The base is the branch the session started from:
 
 ```bash
-GH_TOKEN="$GIT_TOKEN" gh pr create --base main --title "<short title>" --body-file /tmp/pr-body.md
+bobos-pr create --title "<short title>" --body-file /tmp/pr-body.md
 ```
 
 The description has these parts:
@@ -57,11 +50,9 @@ The description has these parts:
 
 Add `--draft` when something does not work.
 
-## 5. Confirm
+## 4. Confirm
 
-```bash
-GH_TOKEN="$GIT_TOKEN" gh pr view --json url,state,title
-```
-
-Report the URL. If a command fails with an authentication error, do not try
-other ways to get access. Report the error text.
+`bobos-pr create` prints the URL of the pull request. `bobos-pr view <number>`
+shows it again. Report the URL. If a command fails with a `Bob OS:` message or
+an authentication error, do not try other ways to get access. Report the error
+text.

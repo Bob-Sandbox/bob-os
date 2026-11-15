@@ -31,6 +31,40 @@ export function usageLine(usage: Record<string, any> | undefined): string {
   return parts.join(", ");
 }
 
+interface PushedRef {
+  ref?: string;
+  old?: string;
+  new?: string;
+  created?: boolean;
+}
+
+/** `main` for refs/heads/main, `tag v1` for refs/tags/v1, else the ref as it is. */
+export function refName(ref: string | undefined): string {
+  const r = String(ref ?? "?");
+  if (r.startsWith("refs/heads/")) return r.slice("refs/heads/".length);
+  if (r.startsWith("refs/tags/")) return `tag ${r.slice("refs/tags/".length)}`;
+  return r;
+}
+
+/** The GitHub compare page of a new branch, or undefined for another host or a tag. */
+export function compareLink(repository: unknown, ref: string | undefined): string | undefined {
+  if (typeof repository !== "string" || !ref?.startsWith("refs/heads/")) return undefined;
+  const m = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(repository);
+  return m ? `https://github.com/${m[1]}/${m[2]}/compare/${ref.slice("refs/heads/".length)}` : undefined;
+}
+
+function isZero(oid: string | undefined): boolean {
+  return !!oid && /^0+$/.test(oid);
+}
+
+function pushedLine(r: PushedRef, repository: unknown): string {
+  if (isZero(r.new)) return chalk.green(`✓ deleted ${refName(r.ref)}`);
+  const sha = chalk.dim(String(r.new ?? "").slice(0, 7));
+  const link = r.created ? compareLink(repository, r.ref) : undefined;
+  return chalk.green(`✓ pushed ${refName(r.ref)}${r.created && r.ref?.startsWith("refs/heads/") ? " (new branch)" : ""} `) + sha +
+    (link ? `\n  ${chalk.cyan(link)}` : "");
+}
+
 const PLAN_MARK: Record<string, string> = {
   completed: "[x]",
   in_progress: "[~]",
@@ -85,6 +119,18 @@ export function formatEvent(ev: SessionEvent): string | undefined {
     }
     case "session.error":
       return chalk.red(`! error: ${d.message ?? ""}`);
+    case "repository.pushed": {
+      const refs = (Array.isArray(d.refs) ? d.refs : []) as PushedRef[];
+      return refs.map((r) => pushedLine(r, d.repository)).join("\n") || chalk.dim("· pushed");
+    }
+    case "repository.push_refused": {
+      const refs = (Array.isArray(d.refs) ? d.refs : []) as PushedRef[];
+      const names = refs.map((r) => refName(r.ref)).join(", ");
+      return chalk.red(`x push refused${names ? `: ${names}` : ""}`) + (d.reason ? chalk.dim(` (${d.reason})`) : "");
+    }
+    case "repository.pull_request":
+      return chalk.green(`✓ pull request #${d.number ?? "?"} ${d.title ?? ""}`) +
+        chalk.dim(` ${d.head ?? "?"} -> ${d.base ?? "?"}`) + (d.url ? `\n  ${chalk.cyan(d.url)}` : "");
     case "agent.message_delta":
     case "stream.joined": // stream only: whether the stream opened in the middle of a message
       return undefined;

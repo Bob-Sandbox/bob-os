@@ -25,7 +25,45 @@ export type Item =
   | { kind: "state"; key: string; state: string; reason: string | null; at: string }
   | { kind: "turn"; key: string; stopReason: string; usage: Usage; changedFiles: ChangedFile[]; branch?: string; at: string }
   | { kind: "error"; key: string; message: string; at: string }
+  | { kind: "pushed"; key: string; refs: PushedRef[]; at: string }
+  | { kind: "push_refused"; key: string; refs: string[]; reason: string; at: string }
+  | { kind: "pull_request"; key: string; number: number | null; title: string; url: string; head: string; base: string; at: string }
   | { kind: "interrupt"; key: string; at: string };
+
+/** One ref of a push: `name` is `main` or `tag v1`; `compare` is GitHub's compare page of a new branch. */
+export interface PushedRef {
+  name: string;
+  sha: string;
+  created: boolean;
+  deleted: boolean;
+  compare?: string;
+}
+
+/** `main` for refs/heads/main, `tag v1` for refs/tags/v1, else the ref as it is. */
+export function refName(ref: unknown): string {
+  const r = typeof ref === "string" ? ref : "?";
+  if (r.startsWith("refs/heads/")) return r.slice("refs/heads/".length);
+  if (r.startsWith("refs/tags/")) return `tag ${r.slice("refs/tags/".length)}`;
+  return r;
+}
+
+/** The GitHub compare page of a branch, or undefined for another host or a tag. */
+export function compareLink(repository: unknown, ref: unknown): string | undefined {
+  if (typeof repository !== "string" || typeof ref !== "string" || !ref.startsWith("refs/heads/")) return undefined;
+  const m = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(repository);
+  return m ? `https://github.com/${m[1]}/${m[2]}/compare/${ref.slice("refs/heads/".length)}` : undefined;
+}
+
+function pushedRefs(d: Record<string, unknown>): PushedRef[] {
+  const refs = Array.isArray(d.refs) ? (d.refs as Record<string, unknown>[]) : [];
+  return refs.map((r) => {
+    const sha = typeof r?.new === "string" ? r.new : "";
+    const deleted = /^0+$/.test(sha);
+    const created = r?.created === true && !deleted;
+    return { name: refName(r?.ref), sha: deleted ? "" : sha.slice(0, 7), created, deleted,
+      compare: created ? compareLink(d.repository, r?.ref) : undefined };
+  });
+}
 
 export interface Transcript {
   items: Item[];
@@ -119,6 +157,13 @@ function applyOne(t: Transcript, e: SessionEvent): Transcript {
     }
     case "session.error":
       return push({ kind: "error", key, message: str(d.message) || "The turn failed.", at }, { live: "" });
+    case "repository.pushed":
+      return push({ kind: "pushed", key, refs: pushedRefs(d), at });
+    case "repository.push_refused":
+      return push({ kind: "push_refused", key, refs: pushedRefs(d).map((r) => r.name), reason: str(d.reason), at });
+    case "repository.pull_request":
+      return push({ kind: "pull_request", key, number: typeof d.number === "number" ? d.number : null, title: str(d.title),
+        url: str(d.url), head: str(d.head), base: str(d.base), at });
     default:
       return { ...t, lastSeq };
   }

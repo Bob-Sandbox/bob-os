@@ -101,20 +101,17 @@ def test_environment_normalize_and_containerfile():
         assert error.value.status == 422
 
 
-def test_sandbox_network_adds_repository_and_bob_hosts():
+def test_sandbox_network_adds_bob_hosts_but_not_the_repository():
+    """Only the turn's git proxy reaches the repository host; Bob's allow list does not get it."""
     from bobos_server.environments import BOB_HOSTS, sandbox_network
 
-    assert sandbox_network({"network": {"mode": "open", "allow": []}}, None, {}) == "isolated"
+    assert sandbox_network({"network": {"mode": "open", "allow": []}}, {}) == "isolated"
     net = sandbox_network({"network": {"mode": "restricted", "allow": ["pypi.org"]}},
-                          {"url": "https://github.com/octocat/Hello-World"},
                           {"BOB_GATEWAY_URL": "https://gw.example.com/x"})
     assert net["mode"] == "restricted"
-    assert net["allow"][0] == "pypi.org" and "github.com:443" in net["allow"] and "gw.example.com:443" in net["allow"]
+    assert net["allow"][0] == "pypi.org" and "github.com:443" not in net["allow"] and "gw.example.com:443" in net["allow"]
     # Bob's own hosts get HTTPS only; the user's entry keeps the default ports 80 and 443.
     assert {f"{h}:443" for h in BOB_HOSTS} <= set(net["allow"]) and len(net["allow"]) == len(set(net["allow"]))
-    net = sandbox_network({"network": {"mode": "restricted", "allow": []}},
-                          {"url": "http://git.example.com:8080/x.git"}, {})
-    assert "git.example.com:8080" in net["allow"]
 
 
 def test_environment_validation_hardening():
@@ -268,3 +265,15 @@ def test_native_runner_passes_the_redactor_to_the_agent():
                           metadata={}, redact=redact)
     agent = NativeRunner(settings, None, "podman")._agent(request)
     assert agent.redact is redact
+
+
+def test_git_proxy_events_become_session_events():
+    from bobos_server.eventmap import Translator
+
+    data = {"refs": [{"ref": "refs/heads/fix", "old": "0" * 40, "new": "1" * 40, "created": True}],
+            "repository": "https://github.com/acme/app", "turn": 2}
+    event = {"event": "CustomEvent", "name": "bobos_git",
+             "metadata": {"name": "bobos_git", "type": "repository.pushed", "data": data}}
+    assert [(o.type, o.data) for o in Translator().feed(event)] == [("repository.pushed", data)]
+    other = {"event": "CustomEvent", "name": "bobos_git", "metadata": {"name": "bobos_git", "type": "session.state", "data": {}}}
+    assert Translator().feed(other) == []

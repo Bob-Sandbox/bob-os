@@ -1,4 +1,5 @@
-# A sandbox for agents that open pull requests: the base image (Node 22, git) plus the GitHub CLI.
+# The base image (Node 22, git) plus the GitHub CLI. Pull requests of the session repository need no
+# CLI: `bobos-pr` in the base image opens them through the git proxy.
 name: node-gh
 description: Node 22 and git from the base image, plus the GitHub CLI.
 

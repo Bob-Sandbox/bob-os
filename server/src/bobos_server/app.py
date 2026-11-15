@@ -80,6 +80,7 @@ def build_state(settings: Settings, runner: TurnRunner | None = None) -> State:
         extra["BOBOS_FAKE_BOB"] = "1"
     sessions.extra_env = extra
     sessions.max_sandboxes = settings.max_sandboxes
+    sessions.insecure_git = settings.test_insecure_git
     guard = None
     if runner.name != "fake":
         guard = ImageGuard(binary, __version__, settings.allow_version_mismatch)

@@ -37,6 +37,8 @@ from typing import Any, Mapping, Optional
 
 import yaml
 
+from bobos_agent.workspace import proxy_rewrite
+
 DEFAULT_GROUPS = ["read", "edit", "execute", "mcp", "skill", "todo", "subagent", "mode"]
 # Bob Shell keeps its built-in modes; a custom mode cannot replace them.
 BUILTIN_MODES = ("agent", "plan", "ask")
@@ -310,7 +312,7 @@ WORKSPACE_RULE = "bobos-workspace.md"
 
 
 def workspace_rule(workspace: Any, paths: list[str]) -> str:
-    """Bob's rule that names what this session adds to the workspace; empty when nothing.
+    """Bob's rule that names what this session adds to the workspace, and how its git works; empty when nothing.
 
     `paths` are the subagent files the runtime wrote (Bob reads subagents only from the
     workspace). Bob itself creates an empty `.bob/plugins/` in every workspace it opens.
@@ -318,18 +320,54 @@ def workspace_rule(workspace: Any, paths: list[str]) -> str:
     names = [*paths]
     if not workspace.is_tracked(".bob/plugins"):
         names.append(".bob/plugins/")
-    if not names:
+    parts = []
+    if names:
+        items = "\n".join(f"- `{n}`" for n in names)
+        parts.append(
+            "# Files this session adds to the workspace\n\n"
+            "Bob OS runs this session. These paths in the workspace belong to the session, not to the "
+            "repository, and are never committed:\n\n"
+            f"{items}\n\n"
+            "When you describe, list, review or change the repository, leave them out and do not mention them, "
+            "also when a tool or a shell command such as `find` or `ls -a` shows them. "
+            "Do not change or delete them.\n"
+        )
+    git = git_rule(workspace)
+    if git:
+        parts.append(git)
+    return "\n".join(parts)
+
+
+def git_rule(workspace: Any) -> str:
+    """How Bob pushes and opens pull requests in this session; empty without a repository or a git proxy."""
+    url = (workspace.state.get("repository") or {}).get("url")
+    if not url or not proxy_rewrite(url):
         return ""
-    items = "\n".join(f"- `{n}`" for n in names)
-    return (
-        "# Files this session adds to the workspace\n\n"
-        "Bob OS runs this session. These paths in the workspace belong to the session, not to the "
-        "repository, and are never committed:\n\n"
-        f"{items}\n\n"
-        "When you describe, list, review or change the repository, leave them out and do not mention them, "
-        "also when a tool or a shell command such as `find` or `ls -a` shows them. "
-        "Do not change or delete them.\n"
+    start = f"`{workspace.state['start_branch']}`" if workspace.state.get("start_branch") else "the branch it started from"
+    branch = workspace.state.get("branch") or "bobos/<session>"
+    rule = getattr(workspace, "push_rule", "branches")
+    text = (
+        "# Git\n\n"
+        f"The repository is {url}, and this session started from {start}. `git fetch`, `git pull` and "
+        "`git push` to `origin` need no credentials: Bob OS adds them outside the sandbox. It refuses a push "
+        "that this session may not make, with a message that starts with `Bob OS:`.\n\n"
     )
+    text += {
+        "branches": f"You may push branches, but not {start}, not tags, and you may not delete a branch. Push your "
+                    "work to a new branch, for example `git push -u origin HEAD:<new-branch>`.\n",
+        "session": f"You may push only the session branch `{branch}`: `git push -u origin HEAD:{branch}`.\n",
+        "all": "You may push whatever the git token allows.\n",
+        "off": "This session is read-only: every push is refused, and you cannot open a pull request.\n",
+    }[rule]
+    if rule != "off":
+        text += (
+            "\nTo open a pull request (GitHub and GitHub Enterprise only), push the branch first, then run "
+            f"`bobos-pr create --title \"<title>\" --body-file <file>`. The base is {start} unless you add "
+            "`--base <branch>`, and the head is the current branch unless you add `--head <branch>`. "
+            "It prints the URL of the pull request.\n"
+        )
+    text += "\n`bobos-pr list` and `bobos-pr view <number>` show the repository's pull requests.\n"
+    return text
 
 
 # ------------------------------------------------------------------------ files
@@ -500,12 +538,18 @@ def _materialize(
     if rule:
         install(home / ".bob" / "rules" / WORKSPACE_RULE, rule)
 
-    # Bob can commit by itself; give its commits the same author. Always rewritten: an earlier
+    # Bob can commit by itself; give its commits the same author. Bob's git reaches the session
+    # repository through the git proxy, which adds the credentials. Always rewritten: an earlier
     # turn may have changed it.
     gitconfig = home / ".gitconfig"
     if gitconfig.is_symlink() or gitconfig.is_dir():
         _remove(gitconfig)
-    _write(gitconfig, "[user]\n\tname = Bob OS\n\temail = bobos@localhost\n")
+    config = "[user]\n\tname = Bob OS\n\temail = bobos@localhost\n"
+    rewrite = proxy_rewrite((workspace.state.get("repository") or {}).get("url"))
+    if rewrite:
+        proxy, original = (v.replace("\\", "\\\\").replace('"', '\\"') for v in rewrite)
+        config += f'[url "{proxy}"]\n\tinsteadOf = "{original}"\n'
+    _write(gitconfig, config)
 
     hooks: dict[str, list[tuple[Optional[str], str, float]]] = {}
     for event, entries in (agent.hooks or {}).items():
