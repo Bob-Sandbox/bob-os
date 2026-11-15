@@ -470,7 +470,7 @@ async def test_restricted_network(image: str, prefix: str, targets: Dict[str, st
 class NoFirewallManager(RecordingManager):
     """A broken setup: the firewall step does nothing."""
 
-    async def apply_egress(self, spec: Any, policy: Any) -> Dict[str, Any]:
+    async def apply_egress(self, spec: Any, policy: Any, git: Any = None) -> Dict[str, Any]:
         return {"ok": True, "skipped": True}
 
 
