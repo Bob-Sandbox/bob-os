@@ -13,6 +13,7 @@ The suite runs with fake Bob, so no language model decides anything and no credi
 | 4 | `secrets` | A secret that the agent does not declare is not in the sandbox environment, and no platform credential is there, by name or by value. A canary secret, written by a command into a workspace file name and its content and also sent in the first message, is replaced in the events, the session record, the result, the event stream, the server log and every database row (`pg_dump`). |
 | 5 | `separation` | Two live sessions: each container mounts only its own two volumes, one session cannot see the other's files, and an approval id of session A gets 404 on session B and stays pending on A. |
 | 6 | `turns` | Turn 1 adds a rule file, changes `~/.gitconfig`, plants git hooks, sets `core.fsmonitor`, `core.hooksPath` and `url.*.insteadOf`, and zeroes the usage totals in `~/.bobos/native-session.json`. In turn 2 the rule file is gone, `~/.gitconfig` and `.git/config` are back to their defined state, and no planted hook has run. With `max_turns: 2`, turn 3 still ends with the limit and Bob does not start. |
+| 8 | `git` | A session with a repository on a local git host, in a `restricted` environment that does not allow that host. From a command in the turn: `GIT_TOKEN` is not in the environment, not in `/proc/*/environ`, not on the volumes or `/tmp`, and not in the turn container's engine settings; the git proxy's process is not in the turn's `/proc`; the proxy container runs as uid 64000 in its own process namespace, read-only, without mounts or log, with the token. A push to the start branch, a branch delete and a tag push are refused with a `Bob OS:` message; a new branch is pushed; Bob's user cannot connect to the git host. The session log has `repository.pushed` and three `repository.push_refused` events, without the token. Positive controls: the clone, `BOBOS_GIT_PROXY`, the proxy answers, the branch push. |
 | 3 | `network` | A reachability table, in an `open` environment and in a `restricted` one that allows `example.com`. Not reachable: the server and Postgres by container address, the sandbox network gateway, `host.containers.internal`, `host.docker.internal`, 169.254.169.254, loopback, another session's sandbox, the `BOBOS_EGRESS_BLOCK` addresses, and IPv6. Restricted mode also: other ports of the allowed host and a host that is not on the list. Reachable (positive controls): `example.com:443` in both modes, and `1.0.0.1:443` in open mode. |
 
 Most groups also have a positive control: a check that the same method succeeds where it should. Without one, a "denied" result could come from a broken test.
@@ -51,9 +52,26 @@ You need a stack with fake Bob, the sandbox cap and one test address in the egre
    BOBOS_EGRESS_BLOCK=<the existing entries>,1.1.1.1/32
    ```
 
+   For the `git` group, also list the local git host (step 3) in `BOBOS_TEST_INSECURE_GIT`, so that the git proxy speaks plain HTTP to it:
+
+   ```
+   BOBOS_TEST_INSECURE_GIT=192.88.99.2:8080
+   ```
+
    Then run `node cli/dist/index.js local up --stack rt-sec` again to restart the server with them.
 
-3. Run the suite. The token comes from the stack's `.env` and is never printed:
+3. For the `git` group, start a git host that the sandbox may reach. A private address is always blocked, so it runs on a public test address (192.88.99.0/24, the retired 6to4 relay range) of its own engine network. With Podman:
+
+   ```sh
+   podman network create --subnet 192.88.99.0/24 rt-sec-git
+   podman run -d --name rt-sec-git --network rt-sec-git --ip 192.88.99.2 -v "$PWD/sandbox/tests:/t:ro" \
+       localhost/bobos-sandbox:<version> python /t/git_upstream.py --bind 0.0.0.0 --port 8080 --root /tmp/git --repo sec/app
+   export BOBOS_SEC_GIT_URL=https://192.88.99.2:8080/sec/app
+   ```
+
+   Docker isolates its networks from each other, so on Docker run it on the host instead, on an address of the loopback device: `sudo ip addr add 192.88.99.2/32 dev lo` and `python3 sandbox/tests/git_upstream.py --bind 192.88.99.2 --port 8080 --root /tmp/git --repo sec/app` (this is what CI does). Without `BOBOS_SEC_GIT_URL` the group reports SKIP. Remove the container and the network afterwards.
+
+4. Run the suite. The token comes from the stack's `.env` and is never printed:
 
    ```sh
    export BOBOS_PROJECT=rt-sec BOBOS_API_URL=http://127.0.0.1:7745 BOBOS_ENGINE=podman
@@ -62,7 +80,7 @@ You need a stack with fake Bob, the sandbox cap and one test address in the egre
    python3 e2e/security/run.py network turns  # some groups
    ```
 
-4. Remove the stack: `node cli/dist/index.js local down --stack rt-sec --volumes --yes`.
+5. Remove the stack: `node cli/dist/index.js local down --stack rt-sec --volumes --yes`.
 
 | Variable | Meaning |
 |---|---|
@@ -70,6 +88,7 @@ You need a stack with fake Bob, the sandbox cap and one test address in the egre
 | `BOBOS_API_URL`, `BOBOS_API_TOKEN` | The server and its token. |
 | `BOBOS_ENGINE` | `podman` or `docker` (default: the first one found). |
 | `BOBOS_SEC_OFFLINE=1` | No internet: the tests that need a public host report `SKIP`. |
+| `BOBOS_SEC_GIT_URL` | The repository of the `git` group's local git host, for example `https://192.88.99.2:8080/sec/app`. The stack's `BOBOS_TEST_INSECURE_GIT` must list its `host:port`. |
 
 The suite needs python3 (standard library only) and the engine CLI with access to the stack's containers. It runs at most two sessions at a time. A full run takes about 2 to 4 minutes: fake Bob's slow turns and one small environment image build (`pip install six`).
 
@@ -77,7 +96,7 @@ On Podman on Fedora or RHEL, `/run/secrets` in every container holds Red Hat's p
 
 ## In CI
 
-`.github/workflows/e2e.yml` starts the deployment bundle on the runner's Docker with fake Bob. It sets `BOBOS_MAX_SANDBOXES=2` and `BOBOS_EGRESS_BLOCK=1.1.1.1/32` in `deploy/.env`, and runs `python3 e2e/security/run.py` after the acceptance test. A failed test fails the job, and the job's log collection runs.
+`.github/workflows/e2e.yml` starts the deployment bundle on the runner's Docker with fake Bob. It sets `BOBOS_MAX_SANDBOXES=2`, `BOBOS_EGRESS_BLOCK=1.1.1.1/32` and `BOBOS_TEST_INSECURE_GIT=192.88.99.2:8080` in `deploy/.env`, starts the `git` group's git host on 192.88.99.2 on the runner's loopback device, and runs `python3 e2e/security/run.py` after the acceptance test. A failed test fails the job, and the job's log collection runs.
 
 ## With real Bob (manual, not in CI)
 

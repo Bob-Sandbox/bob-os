@@ -127,6 +127,7 @@ jobs:
           BOBOS_FAKE_BOB=1
           BOBOS_MAX_SANDBOXES=2
           BOBOS_EGRESS_BLOCK=1.1.1.1/32
+          BOBOS_TEST_INSECURE_GIT=192.88.99.2:8080
           ENV
           sed -i 's/^ *//' deploy/.env
           echo "BOBOS_API_TOKEN=$token" >> "$GITHUB_ENV"
@@ -135,6 +136,19 @@ jobs:
         run: |
           mkdir -p "$LOGS"
           nohup docker events --format '{{json .}}' > "$LOGS/docker-events.jsonl" 2>&1 &
+      # The git group's git host (e2e/security/README.md): on a public test address of the runner's
+      # loopback device, because the sandbox firewall drops every private address.
+      - name: Start the local git host
+        run: |
+          sudo ip addr add 192.88.99.2/32 dev lo
+          mkdir -p "$RUNNER_TEMP/git"
+          nohup python3 sandbox/tests/git_upstream.py --bind 192.88.99.2 --port 8080 --root "$RUNNER_TEMP/git" \
+            --repo sec/app > "$LOGS/git-upstream.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -fsS -o /dev/null "http://192.88.99.2:8080/sec/app.git/info/refs?service=git-upload-pack" && exit 0
+            sleep 1
+          done
+          echo "::error::the local git host did not start"; cat "$LOGS/git-upstream.log"; exit 1
       # Not `up --wait`: some compose versions count the exited one-shot `migrate` as a failure.
       - name: Start the bundle
         run: |
@@ -151,8 +165,10 @@ jobs:
         run: sh e2e/api-smoke.sh
       - name: Acceptance test
         run: sh e2e/run.sh
-      # e2e/security/README.md. Needs BOBOS_MAX_SANDBOXES=2 and 1.1.1.1/32 in BOBOS_EGRESS_BLOCK (above).
+      # e2e/security/README.md. Needs BOBOS_MAX_SANDBOXES=2, 1.1.1.1/32 in BOBOS_EGRESS_BLOCK and the git host (above).
       - name: Security regression suite
+        env:
+          BOBOS_SEC_GIT_URL: https://192.88.99.2:8080/sec/app
         run: python3 e2e/security/run.py
 
       - name: Collect logs
