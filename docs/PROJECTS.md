@@ -138,8 +138,8 @@ The read-only AgentOS routes (`/agents`, `/components`, `/config`, `/info`) show
 
 ## 10. The CLI
 
-- A server entry in `~/.bobos/config.json` gets an optional `project`. With the installation key, the CLI sends it as `X-Bobos-Project`. `bobos login` calls `GET /v1/me`, shows the project, the role and the member name, and stores the project of a project key.
-- `--project <name>` (or `BOBOS_PROJECT`) selects the project for one command. It is no longer an alias of `--stack`.
+- A server entry in `~/.bobos/config.json` gets an optional `project`. The CLI sends it as `X-Bobos-Project`. `bobos login` calls `GET /v1/me`, shows the project, the role and the member name, and stores the project of a project key.
+- `--project <name>` (or the environment variable `BOBOS_PROJECT_NAME`) selects the project for one command. The flag is no longer an alias of `--stack`. The environment variable `BOBOS_PROJECT` keeps its meaning: it is the stack name, for the server and for the CLI.
 - New commands:
 
 | Command | Does |

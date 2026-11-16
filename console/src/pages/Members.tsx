@@ -66,7 +66,7 @@ function NewKeyDialog({ onClose }: { onClose: () => void }) {
   const [role, setRole] = useState<Role>("member");
   const [created, setCreated] = useState<ApiKey & { token: string }>();
   const create = useAction();
-  const ok = KEY_NAME.test(name) && !RESERVED.includes(name);
+  const ok = KEY_NAME.test(name) && !RESERVED.includes(name.toLowerCase());
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
