@@ -119,6 +119,21 @@ bobos sessions interrupt <session-id>
 
 The turn stops and the session becomes `idle` with the reason `interrupted`. The workspace keeps what Bob changed until then. Send a new message to continue.
 
+## Restart a session
+
+Restart a session that is stuck or that failed, or move it to a newer agent version. It stays the same session:
+
+```bash
+bobos sessions restart <session-id> --agent-version latest --message "Go on with the review"
+```
+
+- A running turn is interrupted first.
+- Bob OS clears what a failed turn left behind: a run that is still held, and leftover sandbox containers. The workspace and Bob's conversation stay.
+- With `--agent-version` (a number or `latest`), the session uses that version from the next turn. The event log records the change. Bob keeps the conversation, and the new version's instructions and tools apply from the next turn.
+- The session becomes `idle` with the reason `restarted`. With `--message`, a turn starts at once.
+
+The member who started the session or an admin can restart it. Only the member who started it can add `--message`, because the turn spends that member's Bob API key. An archived session cannot be restarted: its workspace is gone.
+
 ## The event log
 
 `bobos sessions events <session-id>` prints the whole log in order: your messages, Bob's messages and plan, tool calls and results, approvals, state changes and the usage of each turn. `--after <seq>` starts after an event number. `--follow` keeps printing new events; when piped, it prints one JSON event per line.
@@ -233,6 +248,7 @@ Only the member who started the session or an admin can delete it.
 | `idle` | `awaiting_approval` | Bob waits for an Allow or Deny. |
 | `idle` | `limit` | A `max_turns` or `max_cost` limit stopped the turn. |
 | `idle` | `interrupted` | You stopped the turn, or an operator stopped the sandbox. |
+| `idle` | `restarted` | You restarted the session (`bobos sessions restart`). Send a message to continue. |
 | `idle` | `error` | The turn failed, or the server restarted during the turn or while an approval waited (`The server restarted during the turn; send a message to continue`). `bobos sessions events` shows the error. Send a message to try again. |
 | `ended` | `archived` | The session is closed for good. |
 

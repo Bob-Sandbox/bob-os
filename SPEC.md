@@ -282,6 +282,7 @@ First draft, not yet agreed.
 - **Follow it.** The user sees each message, tool call, and status change as it occurs.
 - **Talk to it.** The user sends more messages. Bob keeps the earlier turns.
 - **Interrupt it.** The user stops the current turn. The session stays available.
+- **Restart it.** The user puts a session that is stuck or failed back to a clean idle state, and can move it to a newer agent version. The workspace and Bob's conversation stay.
 - **Answer it.** When Bob needs approval for an action, the user approves or refuses.
 - **Leave it.** The session continues when the user disconnects. The user connects again later.
 - **Get the result.** The user reads Bob's answer and gets the changes that Bob made.
@@ -304,6 +305,17 @@ Idle is the normal resting state, as in Claude Managed Agents. An idle session i
 - Bob waits for an approval.
 - The session reached a limit from the manifest.
 - The user interrupted the turn.
+- The user restarted the session.
+
+### Restart
+
+A restart continues the same session. It is for a session that is stuck or failed, and for moving a session to a newer agent version.
+
+- **What it does.** If a turn is running, Bob OS interrupts it first. Bob OS then clears anything that a failed turn left behind in the runner and the sandbox. The session becomes idle, with the reason that it was restarted. With a message, a new turn starts at once.
+- **Agent version.** The user can choose another agent version (a number, or the latest). Bob OS records the change in the event log. The conversation goes on, and the new version's instructions and tools apply from the next turn. A version never changes by itself.
+- **What stays.** The session's id, its event log, its workspace, Bob's conversation and its usage.
+- **When.** From idle, for any reason, and from running. An archived session cannot be restarted, because its workspace is gone; a fork of a session whose workspace still exists is the way back.
+- **Who.** The member who started the session, and admins, as for an interrupt. Only the starter can send a message with the restart, because a turn spends the starter's Bob API key.
 
 ### Events
 
@@ -450,7 +462,7 @@ bobos sessions result <session>            # the answer and the changes
 | **Environments** | `environments list`, `get`, `archive` | See and manage environments. |
 | **Secrets** | `secrets set`, `list`, `delete` | Manage the vault. A value can be set but not read back. `--mine` works on the caller's own member secrets. |
 | **Projects** | `projects list`, `create`, `use`, `archive`, `keys list`, `create`, `revoke`, `whoami` | Manage projects and the keys of their members. `--project` selects the project for one command. |
-| **Sessions** | `sessions start`, `list`, `get`, `connect`, `send`, `interrupt`, `approve`, `deny`, `events`, `result`, `push`, `fork`, `archive` | Run and follow sessions. |
+| **Sessions** | `sessions start`, `list`, `get`, `connect`, `send`, `interrupt`, `approve`, `deny`, `events`, `result`, `push`, `fork`, `restart`, `archive` | Run and follow sessions. |
 | **Deployments** | `deployments apply`, `list`, `get`, `run`, `pause`, `unpause`, `archive`, `runs` | Run agents on a schedule. `get` shows the next fire times. |
 | **Memory** | `memory list`, `ls`, `cat`, `put`, `rm`, `import`, `export`, `versions`, `restore`, `redact`, `archive` | Manage memory stores and their memories. `sessions start --memory <store>[:read_only]` attaches one. |
 
@@ -495,7 +507,7 @@ The console is the web UI of Bob OS. It follows two models: the Omnara dashboard
 | Area | What the user does |
 |---|---|
 | **Agents** | Sees the configured agents. Opens one to see its definition, its versions, and its sessions. Creates or changes an agent in a form or in a manifest editor. |
-| **Sessions** | Sees all sessions and their states. Opens one to chat with it, read its event log, stop it, answer approval requests, and fork it. |
+| **Sessions** | Sees all sessions and their states. Opens one to chat with it, read its event log, stop it, restart it, answer approval requests, and fork it. |
 | **Environments** | Sees and manages environments. |
 | **Deployments** | Sees each deployment's state, schedule and next run. Creates and edits one in a side panel that previews its next runs and what will change. Pauses and unpauses it from the table, runs and archives it, and follows its runs to their sessions. |
 | **Memory** | Sees the memory stores and creates one. Opens a store to browse its files as a tree, read, add, change and delete memories, and see each memory's versions, restore one or redact one. Attaches stores when a session starts and in a deployment. |

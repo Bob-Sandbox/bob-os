@@ -1,6 +1,6 @@
 # Sessions in detail
 
-Contents: start options, memory stores, the repository and the branch, states and reasons, approvals, the event log, results, push rules, who can do what, limits, what survives between turns, fork a session, archive and delete.
+Contents: start options, memory stores, the repository and the branch, states and reasons, approvals, the event log, results, push rules, who can do what, limits, what survives between turns, fork a session, restart a session, archive and delete.
 
 ## Start options
 
@@ -37,6 +37,7 @@ On the first turn, the sandbox clones the repository into `/workspace/repository
 | `idle` | `awaiting_approval` | Bob waits for Allow or Deny. Ask the user. |
 | `idle` | `limit` | `max_turns` or `max_cost` of the agent is used up for the whole session. A new message ends at once. Start a new session, or fork this one: a fork's usage starts at zero. |
 | `idle` | `interrupted` | Someone stopped the turn, or an operator stopped the sandbox. Send a message to continue. |
+| `idle` | `restarted` | Someone ran `bobos sessions restart`. Send a message to continue. |
 | `idle` | `error` | The turn failed, or the server restarted during the turn. `bobos sessions events <id> -o wide` shows the error line (it starts with `!`). Send a message to try again. When the turn failed on the server, its run was cancelled and its sandbox removed; the workspace stays. |
 | `ended` | `archived` | Closed for good. Events and result stay readable. |
 
@@ -95,7 +96,8 @@ A refused push fails in git with a message that starts with `Bob OS:`. `bobos se
 |---|---|---|---|
 | See the session, its events and result | yes | yes | yes |
 | Send a message, push the branch | yes | no | no |
-| Interrupt, answer approvals, archive, stop the sandbox | yes | no | yes |
+| Interrupt, restart, answer approvals, archive, stop the sandbox | yes | no | yes |
+| Restart with `--message` | yes | no | no |
 | Fork (the fork is the caller's session) | yes | yes | yes |
 | Delete | yes | no | yes |
 
@@ -132,6 +134,20 @@ Tools that Bob needs on every turn belong in the environment (build-bobos-agent 
 - Its first event is `session.forked` with `from_session` and `from_seq`. The original gets `session.forked_to` with `to_session`, unless it is archived. `bobos sessions get` shows `forked_from`.
 - Only an idle session can be forked, not one that waits for an approval (`session_busy`). An archived session has no workspace left in most cases (`no_volumes`).
 - The fork is the caller's session: it uses the caller's secrets. The copied workspace and conversation can hold a secret value that Bob saw in the original. The fork's events and patch hide it, but Bob in the fork can still read it.
+
+## Restart a session
+
+`bobos sessions restart <id>` continues the same session. Use it when a session is stuck (a turn that does not end, or `idle (error)` that does not recover), or to move it to another agent version.
+
+| Option | Meaning |
+|---|---|
+| `--agent-version <n\|latest>` | The agent version from the next turn. Default: keep the session's. |
+| `-m, --message <text>` | Start a turn at once. Only the member who started the session. |
+| `--connect` | Attach the terminal at once. Only when the user runs the command in their own terminal. |
+
+- A running turn is interrupted first. A run that a failed turn left behind, and leftover containers, are cleared. The workspace, Bob's conversation, the event log and the usage stay.
+- A version change is logged as `session.agent_version` with `from` and `to`. Then `session.state` `idle (restarted)`.
+- An archived session cannot be restarted (`session_ended`).
 
 ## Archive and delete
 
