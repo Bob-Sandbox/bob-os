@@ -166,7 +166,7 @@ bobos deployments runs nightly-triage [--failed]
 4. **One host, limited sandboxes.** Bob OS runs on one host. Each run starts a sandbox. The poller's `max_concurrent` is the first limit. Managed Agents does not document what happens when a run is still going at the next firing: it simply starts another session. Bob OS should do the same at first, and count deployments toward the existing sandbox limits.
 5. **Downtime.** If the server is down at a fire time, that run is missed. No backfill, as in Managed Agents.
 6. **Jitter.** Not needed on one host. Leave it out.
-7. **The time zone and daylight saving time.** Use the same rules as Managed Agents (IANA zone, wall clock). The AgentOS cron code already does this.
+7. **The time zone and daylight saving time.** Use an IANA zone and the wall clock, as Managed Agents does. One difference, found in the implementation: the AgentOS cron code (croniter) does not skip a time that does not exist on a spring-forward day. It fires at the next valid time (02:30 fires at 03:00). Bob OS keeps this behavior. A time that occurs twice on a fall-back day fires twice, as in Managed Agents.
 
 ## Decisions
 

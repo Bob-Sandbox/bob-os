@@ -130,17 +130,162 @@ async def test_missed_occurrences_are_not_made_up(database_url):
         assert (await client.get("/v1/deployments/nightly-review/runs")).json()["runs"] == []
 
 
-async def test_a_long_poll_interval_does_not_skip_late_occurrences(database_url):
-    # With a poll every 120 s an occurrence is claimed up to 120 s late; it still fires.
-    async with running_app(make_settings(database_url, deployment_poll_seconds=120)) as client:
+async def test_late_firings_while_the_server_is_up_are_not_skipped(database_url):
+    # Only downtime skips an occurrence: one that fell due while this server polled fires, however late.
+    async with running_app(settings(database_url)) as client:
+        deps = client.app.state.bobos.deployments
         await setup_agent(client)
         await client.post("/v1/deployments/apply", json=DEPLOYMENT)
-        due(client, ago=timedelta(seconds=100))
+        deps.polling_since = db.now() - timedelta(hours=1)
+        due(client, ago=timedelta(minutes=20))
         [run] = await fire(client)
-        assert run["session_id"]
         await wait_idle(client, run["session_id"])
-        due(client, ago=timedelta(seconds=300))
+        due(client, ago=timedelta(hours=2))  # before the server started
         assert await fire(client) == []
+
+
+def slow_sessions(client, started: asyncio.Event, release: asyncio.Event):
+    """Make every session start wait until `release` is set."""
+    manager = client.app.state.bobos.sessions
+    create = manager.create
+
+    async def slow(who, body):
+        started.set()
+        await release.wait()
+        return await create(who, body)
+
+    manager.create = slow
+
+
+async def test_the_poller_does_not_wait_for_a_firing_and_bounds_them(database_url):
+    async with running_app(settings(database_url)) as client:
+        deps = client.app.state.bobos.deployments
+        deps.max_concurrent = 1
+        await setup_agent(client)
+        await client.post("/v1/deployments/apply", json=DEPLOYMENT)
+        await client.post("/v1/deployments/apply", json={**DEPLOYMENT, "name": "second"})
+        started, release = asyncio.Event(), asyncio.Event()
+        slow_sessions(client, started, release)
+        due(client)
+        due(client, "second")
+        [first] = await asyncio.wait_for(deps.poll(), 5)  # returns while the session start waits
+        await asyncio.wait_for(started.wait(), 5)
+        # No free slot: the other deployment stays due; it is neither fired nor skipped.
+        assert await deps.poll() == []
+        waiting = (await client.get("/v1/deployments/second")).json()
+        assert waiting["next_run_at"] < db.iso(db.now())
+        runs = (await client.get("/v1/deployments/nightly-review/runs")).json()["runs"]
+        assert len(runs) == 1 and runs[0]["session_id"] is None and runs[0]["error"] is None  # written first
+        release.set()
+        run = await first
+        assert run["session_id"]
+        [later] = await fire(client)
+        assert later["deployment"] == "second" and later["session_id"]
+        await wait_idle(client, run["session_id"])
+        await wait_idle(client, later["session_id"])
+
+
+async def test_every_claimed_firing_ends_with_a_run(database_url, monkeypatch):
+    from bobos_server import deployments
+
+    monkeypatch.setattr(deployments, "RETRY_DELAYS", (0.01, 0.01))
+    async with running_app(settings(database_url)) as client:
+        deps = client.app.state.bobos.deployments
+        await setup_agent(client)
+        await client.post("/v1/deployments/apply", json=DEPLOYMENT)
+        # The first write of the result fails: it is written again.
+        finish, calls = deps._finish, []
+
+        def flaky(*args):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("database gone for a moment")
+            return finish(*args)
+
+        deps._finish = flaky
+        due(client)
+        [run] = await fire(client)
+        assert len(calls) == 2 and run["session_id"]
+        stored = (await client.get("/v1/deployments/nightly-review/runs")).json()["runs"]
+        assert stored[0]["session_id"] == run["session_id"]
+        await wait_idle(client, run["session_id"])
+        deps._finish = finish
+        # A shutdown during the session start still records the run.
+        started, release = asyncio.Event(), asyncio.Event()
+        slow_sessions(client, started, release)
+        due(client)
+        [task] = await deps.poll()
+        await asyncio.wait_for(started.wait(), 5)
+        await deps.stop()
+        assert task.cancelled()
+        [interrupted, _] = (await client.get("/v1/deployments/nightly-review/runs")).json()["runs"]
+        assert interrupted["session_id"] is None and interrupted["error"]["code"] == "run_interrupted"
+        # A run that nothing completes any more (the server stopped hard) is settled as failed.
+        with client.app.state.bobos.engine.begin() as conn:
+            conn.execute(text("INSERT INTO bobos.deployment_runs VALUES ('drun_stale', 'default', 'nightly-review',"
+                              " 'schedule', now(), 1, NULL, NULL, now() - interval '1 hour')"))
+        assert await asyncio.to_thread(deps.settle_stale, db.now() - timedelta(minutes=2)) == 1
+        runs = (await client.get("/v1/deployments/nightly-review/runs")).json()["runs"]
+        assert next(r for r in runs if r["id"] == "drun_stale")["error"]["code"] == "run_interrupted"
+
+
+async def test_a_pause_after_the_claim_stops_the_firing(database_url):
+    async with running_app(settings(database_url)) as client:
+        deps = client.app.state.bobos.deployments
+        await setup_agent(client)
+        await client.post("/v1/deployments/apply", json=DEPLOYMENT)
+        due(client)
+        [claimed] = await asyncio.to_thread(deps.claim_due, db.now(), 10, db.now() - timedelta(hours=1))
+        await client.post("/v1/deployments/nightly-review/pause")
+        assert await deps.fire(claimed["project"], claimed["name"], "schedule", claimed["scheduled_at"]) is None
+        assert (await client.get("/v1/deployments/nightly-review/runs")).json()["runs"] == []
+
+
+async def test_impossible_and_overlong_schedules_are_refused(database_url):
+    async with running_app(settings(database_url)) as client:
+        await setup_agent(client)
+        for path in ("/v1/deployments/apply?dry_run=true", "/v1/deployments/apply"):
+            message = error(await client.post(path, json={**DEPLOYMENT, "schedule": {"cron": "0 0 30 2 *"}}),
+                            422, "invalid_schedule")
+            assert "never fires" in message
+            error(await client.post(path, json={**DEPLOYMENT, "schedule": {"cron": "1,2,3,4,5,6,7,8,9,10,11,12,13,14,"
+                  "15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45 * * * *"}}),
+                  422, "invalid_schedule")
+        assert (await client.get("/v1/deployments")).json()["deployments"] == []
+
+
+def test_daylight_saving_time():
+    from datetime import datetime
+
+    import pytz
+
+    from bobos_server.deployments import next_after, upcoming
+
+    chicago = pytz.timezone("America/Chicago")
+    # Spring forward (2027-03-14): 02:30 does not exist; it fires at the next valid time, 03:00 CDT.
+    before = chicago.localize(datetime(2027, 3, 13, 12, 0))
+    spring = next_after("30 2 * * *", "America/Chicago", before)
+    assert spring.astimezone(chicago).strftime("%m-%d %H:%M %Z") == "03-14 03:00 CDT"
+    assert next_after("30 2 * * *", "America/Chicago", spring).astimezone(chicago).strftime("%m-%d %H:%M") == "03-15 02:30"
+    # Fall back (2027-11-07): 01:30 happens twice, and fires twice.
+    times = upcoming("30 1 * * *", "America/Chicago", chicago.localize(datetime(2027, 11, 6, 12, 0)), 3)
+    assert [t.astimezone(chicago).strftime("%m-%d %H:%M %Z") for t in times] == [
+        "11-07 01:30 CDT", "11-07 01:30 CST", "11-08 01:30 CST"]
+
+
+async def test_the_message_is_redacted_as_in_sessions(database_url):
+    async with running_app(settings(database_url)) as client:
+        await setup_agent(client)
+        await client.put("/v1/secrets/DEPLOY_TOKEN", json={"value": "tok-very-secret-123"})
+        await client.post("/v1/deployments/apply", json={**DEPLOYMENT, "message": "Use tok-very-secret-123 here.",
+                                                         "description": "with tok-very-secret-123"})
+        got = (await client.get("/v1/deployments/nightly-review")).text
+        listed = (await client.get("/v1/deployments")).text
+        for body in (got, listed):
+            assert "tok-very-secret-123" not in body and "[secret:DEPLOY_TOKEN]" in body
+        run = (await client.post("/v1/deployments/nightly-review/run")).json()
+        session = await wait_idle(client, run["session_id"])
+        assert "tok-very-secret-123" not in json.dumps(session)
 
 
 async def test_pause_unpause_without_backfill_and_run_now_while_paused(database_url):

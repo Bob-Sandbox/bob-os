@@ -194,10 +194,19 @@ describe("deployments", () => {
     expect(sent.body!.message).toMatch(/^Read the README/);
     r = await cli(["apply", join(EXAMPLES, "scheduled"), "--yes"]);
     expect(json(r.stdout).applied).toEqual([]);
-    // `deployments apply` refuses a folder with other kinds in it.
+    // `deployments apply` takes a folder of deployment files, and finds none in an agent folder.
+    const dir = mkdtempSync(join(tmpdir(), "bobos-deps-"));
+    writeFileSync(join(dir, "a.md"), "---\nname: dep-a\nagent: hello\nschedule: {cron: \"0 1 * * *\"}\n---\nA.");
+    writeFileSync(join(dir, "b.md"), "---\nname: dep-b\nagent: hello\nschedule: {cron: \"0 2 * * *\"}\n---\nB.");
+    writeFileSync(join(dir, "notes.md"), "# Notes, not a deployment");
+    r = await cli(["deployments", "apply", dir, "--yes"]);
+    expect(r.code).toBe(0);
+    expect(json(r.stdout).applied.map((a: any) => a.name)).toEqual(["dep-a", "dep-b"]);
+    r = await cli(["deployments", "apply", join(EXAMPLES, "scheduled", "deployments"), "--dry-run"]);
+    expect(json(r.stdout).plan.map((p: any) => p.name)).toEqual(["weekday-hello"]);
     r = await cli(["deployments", "apply", join(EXAMPLES, "hello"), "--yes"]);
     expect(r.code).toBe(1);
-    expect(r.stderr).toMatch(/not only deployments/);
+    expect(r.stderr).toMatch(/No deployments in/);
   });
 
   it("applies an agent and its deployment from one folder, and moves the deployment to a new agent version", async () => {

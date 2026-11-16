@@ -99,6 +99,8 @@ export function DeploymentDetail() {
   const runNow = () => action.run(async () => {
     const run = await api.runDeployment(d.name);
     reload();
+    // The server records a run that could not start its session and answers 200 with the error.
+    if (run.error) throw new Error(`The run could not start a session: ${run.error.message} (${run.error.code})`);
     if (run.session_id) navigate(`/sessions/${encodeURIComponent(run.session_id)}`);
   });
 
@@ -163,7 +165,9 @@ export function DeploymentDetail() {
                     <td className="cell-token">
                       {r.session_id
                         ? <Link className="mono" to={`/sessions/${encodeURIComponent(r.session_id)}`}><Token text={r.session_id} /></Link>
-                        : <span className="error-text"><Badge tone="error">{r.error?.code}</Badge> {r.error?.message}</span>}
+                        : r.error
+                          ? <span className="error-text"><Badge tone="error">{r.error.code}</Badge> {r.error.message}</span>
+                          : <span className="muted">starting…</span>}
                     </td>
                   </tr>
                 ))}

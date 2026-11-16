@@ -149,45 +149,52 @@ assert "patch" in ws
 PY
 pass "result --patch"
 
-# 8. A deployment on a one-minute schedule fires and links its run to a session; pause stops it;
-#    run-now works while paused. Not with real Bob: it starts two more sessions.
+# 8. A deployment on a one-minute schedule fires and links its run to a session; pause stops it
+#    (checked past the next fire time and one poll); run-now works while paused. Not with real Bob:
+#    it starts more sessions. A new name each time, so the step can run again on the same stack.
+#    BOBOS_DEPLOYMENT_POLL_SECONDS: the server's poll interval (default 15), for the waits.
 if [ "$real" != 1 ]; then
+poll="${BOBOS_DEPLOYMENT_POLL_SECONDS:-15}"
+dep="e2e-minute-$(date +%s)"
 mkdir -p "$work/deployments"
-cat > "$work/deployments/e2e-every-minute.md" <<'MD'
+cat > "$work/deployments/$dep.md" <<MD
 ---
-name: e2e-every-minute
+name: $dep
 agent: pr-reviewer
 schedule: {cron: "* * * * *", timezone: UTC}
 ---
 
 Say hello in one sentence. Do not change files.
 MD
-bobos deployments apply "$work/deployments/e2e-every-minute.md" --yes >/dev/null
-[ "$(bobos deployments get e2e-every-minute --json | field 'len(d["upcoming_runs_at"])')" = 5 ] || fail "deployments get"
+bobos deployments apply "$work/deployments/$dep.md" --yes >/dev/null
+[ "$(bobos deployments get "$dep" --json | field 'len(d["upcoming_runs_at"])')" = 5 ] || fail "deployments get"
 run=""
-for _ in $(seq 1 60); do
-    run="$(bobos deployments runs e2e-every-minute --json | field 'next((r["session_id"] for r in d["runs"] if r["session_id"]), "")')"
+for _ in $(seq 1 $(( (60 + poll + 30) / 2 ))); do
+    run="$(bobos deployments runs "$dep" --json | field 'next((r["session_id"] for r in d["runs"] if r["session_id"]), "")')"
     [ -n "$run" ] && break
     sleep 2
 done
-[ -n "$run" ] || fail "the deployment did not fire within 2 minutes"
+[ -n "$run" ] || fail "the deployment did not fire within a minute and a poll"
 [ "$(bobos sessions get "$run" --json | field 'd["agent"]')" = pr-reviewer ] || fail "the run's session"
 pass "deployment fired: session $run"
-bobos deployments pause e2e-every-minute >/dev/null
+bobos deployments pause "$dep" >/dev/null
 sleep 3  # a firing that was already under way when the pause came is written by now
-fired="$(bobos deployments runs e2e-every-minute --json | field 'len(d["runs"])')"
-manual="$(bobos deployments run e2e-every-minute --json | field 'd["session_id"]')"
+fired="$(bobos deployments runs "$dep" --json | field 'len(d["runs"])')"
+manual="$(bobos deployments run "$dep" --json | field 'd["session_id"]')"
 [ -n "$manual" ] || fail "deployments run while paused"
-[ "$(bobos deployments runs e2e-every-minute --json | field 'd["runs"][0]["trigger"]')" = manual ] || fail "manual run"
+[ "$(bobos deployments runs "$dep" --json | field 'd["runs"][0]["trigger"]')" = manual ] || fail "manual run"
 pass "pause, then run now: session $manual"
+# Past the next fire time and one poll: a paused deployment must not have fired.
+now="$(date +%s)"
+sleep $(( 60 - now % 60 + poll + 5 ))
+[ "$(bobos deployments runs "$dep" --json | field 'len(d["runs"])')" = "$((fired + 1))" ] || fail "a paused deployment fired"
 for sid_ in "$run" "$manual"; do
     for _ in $(seq 1 150); do
         case "$(bobos sessions get "$sid_" --json | field 'd["state"]')" in running) sleep 2 ;; *) break ;; esac
     done
 done
-[ "$(bobos deployments runs e2e-every-minute --json | field 'len(d["runs"])')" = "$((fired + 1))" ] || fail "a paused deployment fired"
-bobos deployments archive e2e-every-minute >/dev/null
-pass "a paused deployment does not fire; archive"
+bobos deployments archive "$dep" >/dev/null
+pass "a paused deployment does not fire past its next time; archive"
 fi
 
 # 9. Stop (only the stack this script started).

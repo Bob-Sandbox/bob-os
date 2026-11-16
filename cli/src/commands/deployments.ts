@@ -176,7 +176,7 @@ export function registerDeployments(program: Command): void {
           display: (res.runs ?? []).map((r) => ({
             ...r,
             agent_version: `v${r.agent_version}`,
-            session_id: r.session_id ?? "",
+            session_id: r.session_id ?? (r.error ? "" : "starting"),
             error: r.error ? chalk.red(`${r.error.code}: ${r.error.message}`) : "",
           })),
         });

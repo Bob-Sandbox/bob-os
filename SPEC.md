@@ -365,7 +365,7 @@ Each firing writes a **deployment run**. It records whether the firing was sched
 - **No backfill.** A firing that was missed while the deployment was paused or the server was down is not made up. After unpause, the schedule continues at its next time.
 - **Failures.** An error that can pass, such as a full server, fails the run, and the schedule fires again at its next time. An error that the next firing cannot fix, such as an archived agent or environment or a revoked owner key, fails the run and pauses the deployment, with the reason. The user fixes the cause and unpauses it.
 - **Approvals.** A scheduled session of an agent with `approval: ask` waits idle for a person, as any session does. The console and the CLI show it as waiting.
-- **Time.** The schedule is a five-field cron expression with minute resolution, in an IANA time zone, by the wall clock of that zone.
+- **Time.** The schedule is a five-field cron expression with minute resolution, in an IANA time zone, by the wall clock of that zone. On the day the clocks move forward, a time that does not exist fires at the next valid time: 02:30 fires at 03:00. On the day the clocks move back, a time that occurs twice fires twice. A schedule that never fires, such as 30 February, is refused.
 
 ## The `bobos` CLI
 

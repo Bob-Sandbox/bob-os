@@ -2,7 +2,7 @@ import chalk from "chalk";
 import type { Command } from "commander";
 import { enc, type ApiClient } from "../lib/api.js";
 import { act, clientOf, Exit } from "../lib/context.js";
-import { loadDefinitions, type Definition } from "../lib/manifest.js";
+import { loadDefinitions, loadDeployments, type Definition } from "../lib/manifest.js";
 import { info, print, printJson, wantsJson, writeSuccess } from "../lib/output.js";
 import { sleep } from "../lib/events.js";
 import { countChanges, renderPlan, type PlanItem } from "../lib/plan.js";
@@ -99,12 +99,10 @@ export async function apply(
   cmd: Command,
   path: string,
   opts: { dryRun?: boolean; yes?: boolean; wait?: boolean },
-  only?: Definition["kind"],
+  only?: "deployment",
 ) {
   const json = wantsJson(cmd);
-  const defs = loadDefinitions(path);
-  const other = only ? defs.find((d) => d.kind !== only) : undefined;
-  if (other) throw new Error(`${path} holds ${other.kind} ${other.name}, not only ${only}s. Apply it with: bobos apply ${path}`);
+  const defs: Definition[] = only === "deployment" ? loadDeployments(path) : loadDefinitions(path);
   const client = clientOf(cmd);
 
   const plan = [];

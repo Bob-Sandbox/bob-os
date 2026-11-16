@@ -304,6 +304,26 @@ function isDeploymentFile(abs: string): boolean {
   }
 }
 
+/**
+ * The deployments at `path`: a deployment file, or a folder with deployment files in it or in its
+ * `deployments` folder. A Markdown file in the folder itself counts when its header has a `schedule`
+ * (or the folder is named `deployments`).
+ */
+export function loadDeployments(path: string): LoadedDeployment[] {
+  const abs = resolve(path);
+  if (!existsSync(abs)) throw new Error(`${abs} does not exist.`);
+  if (statSync(abs).isFile()) return [loadDeployment(abs)];
+  const files = (dir: string) =>
+    existsSync(dir) && statSync(dir).isDirectory()
+      ? readdirSync(dir).sort().filter((f) => extname(f).toLowerCase() === ".md").map((f) => join(dir, f))
+      : [];
+  const found = [...files(abs).filter(isDeploymentFile), ...files(join(abs, "deployments"))];
+  if (found.length === 0) {
+    throw new Error(`No deployments in ${abs}. Looked for .md files with a "schedule" in their header, and for deployments/*.md.`);
+  }
+  return found.map(loadDeployment);
+}
+
 const isYaml = (p: string) => [".yaml", ".yml"].includes(extname(p).toLowerCase());
 
 /**
