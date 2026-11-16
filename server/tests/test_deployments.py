@@ -428,3 +428,77 @@ async def test_the_poller_fires_by_itself(database_url):
             await asyncio.sleep(0.1)
         assert len(runs) == 1 and runs[0]["session_id"]
         await wait_idle(client, runs[0]["session_id"])
+
+
+# -- empty JSON values are SQL NULL ----------------------------------------------------------
+
+
+def test_every_nullable_json_column_stores_none_as_sql_null():
+    """A nullable JSON column must store Python None as SQL NULL: the queries test IS NULL."""
+    from sqlalchemy import JSON
+    from sqlalchemy.dialects import postgresql
+
+    checked = 0
+    for table in db.metadata.sorted_tables:
+        for column in table.columns:
+            if isinstance(column.type, JSON) and column.nullable:
+                for kind in (column.type, column.type.dialect_impl(postgresql.dialect())):
+                    assert kind.none_as_null, f"{table.name}.{column.name}"
+                checked += 1
+    assert checked == 5
+
+
+async def test_failed_runs_and_stale_runs_use_sql_null(database_url):
+    # Before: an error of None was stored as JSON null, so `failed=true` listed every run and a
+    # run that a hard stop cut off was never settled. The runs here go through the real writes.
+    async with running_app(settings(database_url)) as client:
+        deps = client.app.state.bobos.deployments
+        await setup_agent(client)
+        await client.post("/v1/deployments/apply", json=DEPLOYMENT)
+        ok = (await client.post("/v1/deployments/nightly-review/run")).json()
+        await wait_idle(client, ok["session_id"])
+        await client.delete("/v1/secrets/BOB_API_KEY")
+        bad = (await client.post("/v1/deployments/nightly-review/run")).json()
+        assert bad["error"]["code"] == "missing_bob_api_key"
+        failed = (await client.get("/v1/deployments/nightly-review/runs?failed=true")).json()["runs"]
+        assert [r["id"] for r in failed] == [bad["id"]]
+        with client.app.state.bobos.engine.connect() as conn:
+            nulls = conn.execute(text("SELECT count(*) FROM bobos.deployment_runs WHERE error IS NULL")).scalar()
+            assert nulls == 1
+            assert conn.execute(text("SELECT count(*) FROM bobos.deployments WHERE paused_reason IS NULL"
+                                     " AND repository IS NULL")).scalar() == 1
+        # A run begun (its row written as the firing writes it) and never completed: settled.
+        _, run = await asyncio.to_thread(deps._begin, "default", "nightly-review", "manual", None)
+        deps._live_runs.discard(run["id"])
+        assert await asyncio.to_thread(deps.settle_stale, db.now() + timedelta(seconds=1)) == 1
+        runs = (await client.get("/v1/deployments/nightly-review/runs")).json()["runs"]
+        assert next(r for r in runs if r["id"] == run["id"])["error"]["code"] == "run_interrupted"
+        assert await asyncio.to_thread(deps.settle_stale, db.now() + timedelta(seconds=1)) == 0
+
+
+def test_migration_6_turns_json_null_into_sql_null(database_url, monkeypatch):
+    from sqlalchemy import create_engine
+
+    from bobos_server import migrations
+
+    engine = create_engine(database_url)
+    monkeypatch.setattr(migrations, "STEPS", migrations.STEPS[:5])
+    monkeypatch.setattr(migrations, "LATEST", 5)
+    migrations.migrate(engine)
+    with engine.begin() as conn:  # rows as a 0.5.2 server wrote them
+        conn.execute(text("INSERT INTO bobos.deployments VALUES ('default', 'd', '', 'a', 1, 'default', 'null',"
+                          " 'm', '* * * * *', 'UTC', 'active', 'null', 'installation', 'installation', now(), now(), now())"))
+        conn.execute(text("INSERT INTO bobos.deployment_runs VALUES ('drun_ok', 'default', 'd', 'manual', NULL, 1,"
+                          " 'sesn_x', 'null', now()), ('drun_bad', 'default', 'd', 'manual', NULL, 1, NULL,"
+                          " '{\"code\": \"x\", \"message\": \"y\"}', now())"))
+        conn.execute(text("INSERT INTO bobos.sessions (id, project, created_by, created_by_name, agent, agent_version,"
+                          " environment, repository, state, pending_approvals, turns, usage, last_seq, run_events_seen,"
+                          " workspace, created_at, updated_at) VALUES ('sesn_x', 'default', 'installation', 'installation',"
+                          " 'a', 1, 'default', 'null', 'idle', '[]', 0, '{}', 0, 0, 'null', now(), now())"))
+    monkeypatch.undo()
+    assert migrations.migrate(engine) == ["6: SQL NULL for empty JSON values"]
+    with engine.connect() as conn:
+        for table, column in migrations.NULLABLE_JSON:
+            assert conn.execute(text(f"SELECT count(*) FROM bobos.{table} WHERE jsonb_typeof({column}) = 'null'")).scalar() == 0
+        assert conn.execute(text("SELECT id FROM bobos.deployment_runs WHERE error IS NOT NULL")).scalars().all() == ["drun_bad"]
+    engine.dispose()

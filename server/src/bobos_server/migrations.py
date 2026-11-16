@@ -185,12 +185,25 @@ def _deployments(conn: Connection) -> None:
         conn.execute(text(statement))
 
 
+# The nullable JSON columns: before step 6 the server wrote Python None into them as the JSON
+# value `null`, which `IS NULL` does not match.
+NULLABLE_JSON = (("sessions", "repository"), ("sessions", "workspace"), ("deployments", "repository"),
+                 ("deployments", "paused_reason"), ("deployment_runs", "error"))
+
+
+def _json_nulls(conn: Connection) -> None:
+    """Turn the JSON value `null` into SQL NULL in every nullable JSON column."""
+    for table, column in NULLABLE_JSON:
+        conn.execute(text(f"UPDATE {db.SCHEMA}.{table} SET {column} = NULL WHERE jsonb_typeof({column}) = 'null'"))
+
+
 STEPS: tuple[Step, ...] = (
     Step(1, "tables of Bob OS 0.1", _baseline),
     Step(2, "index on events (type, created_at)", _events_by_type),
     Step(3, "projects and members", _projects),
     Step(4, "usage of deleted sessions", _deleted_usage),
     Step(5, "scheduled deployments and their runs", _deployments),
+    Step(6, "SQL NULL for empty JSON values", _json_nulls),
 )
 LATEST = STEPS[-1].version
 
