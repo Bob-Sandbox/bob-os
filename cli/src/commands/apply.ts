@@ -117,7 +117,7 @@ export async function apply(
     const agent = def.kind === "deployment" ? agents.get(String(def.payload.agent)) : undefined;
     if (!agent) continue;
     let item = { ...plan[i], warnings: (plan[i].warnings ?? []).filter((w) => !w.startsWith(`agent ${agent.name} `)) };
-    if (item.action === "unchanged" && def.payload.agent_version == null && agent.version !== plan[i].result.agent_version) {
+    if (item.action === "unchanged" && def.kind === "deployment" && def.payload.agent_version == null && agent.version !== plan[i].result.agent_version) {
       item = { ...item, action: "update", changes: ["agent_version"] };
     }
     plan[i] = item;
