@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { ActivityChart, Sparkline } from "../components/charts";
-import { Logo, useHealth } from "../components/Layout";
+import { Logo, useCaller, useHealth } from "../components/Layout";
 import { Button, ErrorBox, StatePill } from "../components/ui";
 import type { Session } from "../lib/api";
+import { steerBlock } from "../lib/access";
 import { ago, money } from "../lib/format";
 import { agentsAtAGlance, approvalPreview, greeting, isFirstRun, keyNumbers, latestSessions, needsYou, type AgentGlance, type Attention, type KeyNumbers } from "../lib/home";
 import { useAction, useApi, useAsync } from "../lib/hooks";
@@ -18,7 +19,7 @@ export function Home() {
   const sessions = useAsync(() => api.sessions({ limit: 500 }), [], { pollMs: 5000 });
   const agents = useAsync(() => api.agents(), [], { pollMs: 15000 });
   const envs = useAsync(() => api.environments(), [], { pollMs: 15000 });
-  const secrets = useAsync(() => api.secrets(), [], { pollMs: 15000 });
+  const secrets = useAsync(() => api.usableSecrets(), [], { pollMs: 15000 });
   const [starting, setStarting] = useState<{ agent?: string } | null>(null);
 
   const ready = sessions.data && agents.data && envs.data;
@@ -288,10 +289,12 @@ function rowKey(item: Attention, i: number): string {
 
 function NeedRow({ item, onDecided }: { item: Attention; onDecided: () => void }) {
   const api = useApi();
+  const caller = useCaller();
   const action = useAction();
   const [done, setDone] = useState<string>();
   if (item.kind === "approval") {
     const s = item.session;
+    const block = steerBlock(caller, s);
     const preview = approvalPreview(item.approval.input);
     const decide = (d: "allow" | "deny") =>
       action.run(async () => {
@@ -310,8 +313,8 @@ function NeedRow({ item, onDecided }: { item: Attention; onDecided: () => void }
         <div className="need-actions">
           {done ? <span className="muted">{done}</span> : (
             <>
-              <Button small variant="primary" onClick={() => decide("allow")} disabled={action.busy || !item.approval.id}>Allow</Button>
-              <Button small variant="danger" onClick={() => decide("deny")} disabled={action.busy || !item.approval.id}>Deny</Button>
+              <Button small variant="primary" onClick={() => decide("allow")} disabled={action.busy || !item.approval.id || !!block} title={block}>Allow</Button>
+              <Button small variant="danger" onClick={() => decide("deny")} disabled={action.busy || !item.approval.id || !!block} title={block}>Deny</Button>
             </>
           )}
           <Link className="need-open" to={sessionLink(s)}>Open</Link>

@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
+import { useCaller } from "../components/Layout";
 import { Button, Empty, ErrorBox, Field, Loading, Modal, Notice, PageHeader, RawJson, Select, StatePill } from "../components/ui";
+import { hasMembers } from "../lib/access";
 import type { Session } from "../lib/api";
 import { ago, money, sessionStatus, shortId } from "../lib/format";
 import { DEFAULT_PUSH, hasGitToken, newSessionBody, PUSH_RULES, type PushRule } from "../lib/git";
@@ -15,6 +17,7 @@ const STATES = [
 ];
 
 export function SessionTable({ sessions, showAgent = true }: { sessions: Session[]; showAgent?: boolean }) {
+  const showStarter = hasMembers(useCaller());
   return (
     <div className="table-wrap">
       <table className="table">
@@ -23,6 +26,7 @@ export function SessionTable({ sessions, showAgent = true }: { sessions: Session
             <th>Session</th>
             <th>State</th>
             {showAgent && <th>Agent</th>}
+            {showStarter && <th>Started by</th>}
             <th className="num">Turns</th>
             <th className="num">Cost</th>
             <th>Updated</th>
@@ -42,6 +46,7 @@ export function SessionTable({ sessions, showAgent = true }: { sessions: Session
                   <span className="muted"> v{s.agent_version}</span>
                 </td>
               )}
+              {showStarter && <td className="nowrap">{s.created_by?.name}</td>}
               <td className="num">{s.turns}</td>
               <td className="num mono">{money(s.usage?.total_cost)}</td>
               <td className="nowrap" title={s.updated_at}>{ago(s.updated_at)}</td>
@@ -60,15 +65,17 @@ export function Sessions() {
   const rawState = params.get("state") ?? "";
   const state = STATES.some((s) => s.id === rawState) ? rawState : ""; // an unknown state in the URL is ignored
   const limit = Number(params.get("limit") ?? 100) || 100;
+  const members = hasMembers(useCaller());
+  const mine = members && params.get("mine") === "1";
   const [creating, setCreating] = useState(params.get("new") === "1");
   // The server has no filter for "awaiting approval": ask for the most idle sessions it gives
   // (500) and apply the limit after the filter, so older waiting sessions are not cut off.
   const awaiting = state === "awaiting";
   const serverState = awaiting ? "idle" : state;
   const serverLimit = awaiting ? 500 : limit;
-  const sessions = useAsync(() => api.sessions({ agent: agent || undefined, state: serverState || undefined, limit: serverLimit }), [agent, serverState, serverLimit], { pollMs: 3000 });
+  const sessions = useAsync(() => api.sessions({ agent: agent || undefined, state: serverState || undefined, limit: serverLimit, mine: mine || undefined }), [agent, serverState, serverLimit, mine], { pollMs: 3000 });
   const agents = useAsync(() => api.agents(), []);
-  const secrets = useAsync(() => api.secrets(), []);
+  const secrets = useAsync(() => api.usableSecrets(), []);
   const noKey = secrets.data && !secrets.data.some((s) => s.name === "BOB_API_KEY");
 
   const set = (k: string, v: string) => {
@@ -100,6 +107,7 @@ export function Sessions() {
           options={STATES.map((s) => ({ value: s.id, label: s.label }))} />
         <Select value={String(limit)} onChange={(v) => set("limit", v === "100" ? "" : v)} aria-label="Limit"
           options={[20, 50, 100, 200, 500].map((n) => ({ value: String(n), label: `At most ${n}` }))} />
+        {members && <label className="check"><input type="checkbox" checked={mine} onChange={(e) => set("mine", e.target.checked ? "1" : "")} /><span>Mine</span></label>}
         <span className="toolbar-note muted">Refreshes every 3 seconds</span>
       </div>
       <ErrorBox error={sessions.error} title="Cannot load the sessions" onRetry={sessions.reload} />
@@ -109,8 +117,8 @@ export function Sessions() {
         <SessionTable sessions={rows} />
       ) : (
         !sessions.error && (
-          <Empty title={agent || state ? "No sessions match the filters" : "No sessions yet"}>
-            {agent || state ? "Change the filters to see more." : <>Start one with <strong>New session</strong>, or run <code>bobos sessions start</code>.</>}
+          <Empty title={agent || state || mine ? "No sessions match the filters" : "No sessions yet"}>
+            {agent || state || mine ? "Change the filters to see more." : <>Start one with <strong>New session</strong>, or run <code>bobos sessions start</code>.</>}
           </Empty>
         )
       )}
@@ -125,7 +133,7 @@ export function NewSessionDialog({ defaultAgent, defaultVersion, onClose }: { de
   const navigate = useNavigate();
   const agents = useAsync(() => api.agents(), []);
   const envs = useAsync(() => api.environments(), []);
-  const secrets = useAsync(() => api.secrets(), []);
+  const secrets = useAsync(() => api.usableSecrets(), []);
   const gitToken = hasGitToken(secrets.data);
   const live = (agents.data ?? []).filter((a) => !a.archived);
   const [agent, setAgent] = useState(defaultAgent ?? "");
