@@ -204,6 +204,36 @@ An environment named `default` always exists and uses `BOBOS_SANDBOX_IMAGE`. Wit
 
 Names match `[A-Z][A-Z0-9_]*`. Values are encrypted at rest and never returned. A value must be at least 8 characters and at most 64 KB: a shorter one is a 422 `invalid_value`, because every stored value is replaced with `[secret:NAME]` wherever it appears. Identifiers that the server matches on (the approval id, and the runner's tool call id that it uses to deliver a decision) are never changed by redaction; only their copies in events and in `pending_approvals` are redacted. A sandbox gets `BOB_API_KEY`, the secrets that its agent names, and the secrets that its environment names. `GIT_TOKEN` and `GIT_USERNAME` go to the turn's git proxy only (section 2), for a session with a repository; the sandbox gets them only when its agent or environment names them. Starting a turn whose image has another version than the server is a 409 `sandbox_version_mismatch` (section 1). Starting a session without a `BOB_API_KEY` secret is a 409 with a message that tells the user to run `bobos secrets set BOB_API_KEY`. The server removes secret values from event payloads before it stores them.
 
+### Deployments
+
+A deployment is a saved session start plus a schedule (SPEC.md, "Deployments"). The CLI sends a `deployments/<name>.md` file as its YAML header plus `"message"`: the Markdown body.
+
+| Call | Body | Result |
+|---|---|---|
+| `POST /v1/deployments/apply?dry_run=bool` | `{"name", "description"?, "agent", "environment"?, "repository"?: {"url", "ref"?, "push"?}, "schedule": {"cron", "timezone"?}, "message"}` | `{"name", "action": "create\|update\|unchanged", "changes": ["agent_version", "schedule", "owner", ...], "agent_version", "warnings": []}`. Pins the agent's current version; the caller becomes the owner. `cron` has five fields, at most 120 characters, and must fire at some time (`0 0 30 2 *` is refused); `timezone` is an IANA zone (default `UTC`). 422 `invalid_schedule`, `unknown_agent`, `unknown_environment`, `unknown_key`; 409 `agent_archived`, `environment_archived`, `deployment_archived`. A dry run reports a missing agent or environment as a warning. |
+| `GET /v1/deployments` | | `{"deployments": [...]}` |
+| `GET /v1/deployments/{name}` | | the deployment object, with `upcoming_runs_at`: the next 5 fire times (empty unless `active`) |
+| `POST /v1/deployments/{name}/pause` | | the deployment, `state: paused`, `paused_reason: {"type": "manual"}` |
+| `POST /v1/deployments/{name}/unpause` | | the deployment, `state: active`, `next_run_at` the next occurrence after now |
+| `POST /v1/deployments/{name}/run` | | the run object, `trigger: manual`. Works while paused. A run that could not start a session is still a 200, with `error` set. |
+| `POST /v1/deployments/{name}/archive` | | the deployment, `state: archived`. Final: later pause, unpause, run and apply are a 409 `deployment_archived`. |
+| `GET /v1/deployments/{name}/runs?failed=bool&limit=` | | `{"runs": [...]}`, newest first; `failed=true` only the runs with an `error` |
+
+Pause, unpause, run and archive need the owner or an admin (403 `forbidden`). The deployment object:
+
+```json
+{
+  "name": "nightly-triage", "project": "default", "description": "", "agent": "hello", "agent_version": 3,
+  "environment": "default", "repository": {"url": "...", "push": "branches"}, "message": "...",
+  "schedule": {"cron": "0 2 * * *", "timezone": "America/Chicago"},
+  "state": "active|paused|archived",
+  "paused_reason": null | {"type": "manual"} | {"type": "error", "error": {"code", "message"}, "run_id"},
+  "owner": {"id": "key_...", "name": "dana"}, "next_run_at": "...", "created_at": "...", "updated_at": "..."
+}
+```
+
+The run object: `{"id": "drun_...", "deployment", "trigger": "schedule|manual", "scheduled_at", "agent_version", "session_id", "error": null | {"code", "message"}, "created_at"}`. A firing writes its run before it starts the session, so a run with neither `session_id` nor `error` is still starting. A run that the server could not complete (it stopped during the start) gets the error `run_interrupted`. Error codes that pause the deployment: `agent_archived`, `environment_archived`, `not_found` (the agent, its version or the environment), `project_not_found`, `owner_revoked`. Every other error, for example `too_many_sandboxes`, `environment_not_ready` or `missing_bob_api_key`, fails the run only. An occurrence that fell due while the server was down (more than 60 seconds before it started) is skipped without a run; one that fell due while the server ran fires, however late. At most 10 scheduled firings start sessions at the same time; a deployment due beyond that fires at a later poll. A pause or archive after the claim stops the firing. On a spring-forward day a time that does not exist fires at the next valid time; on a fall-back day a time that occurs twice fires twice.
+
 ### Sessions
 
 | Call | Body | Result |

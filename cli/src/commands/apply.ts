@@ -2,7 +2,7 @@ import chalk from "chalk";
 import type { Command } from "commander";
 import { enc, type ApiClient } from "../lib/api.js";
 import { act, clientOf, Exit } from "../lib/context.js";
-import { loadDefinitions, type Definition } from "../lib/manifest.js";
+import { loadDefinitions, loadDeployments, type Definition } from "../lib/manifest.js";
 import { info, print, printJson, wantsJson, writeSuccess } from "../lib/output.js";
 import { sleep } from "../lib/events.js";
 import { countChanges, renderPlan, type PlanItem } from "../lib/plan.js";
@@ -12,6 +12,7 @@ interface ApplyResult {
   id?: string;
   name?: string;
   version?: number;
+  agent_version?: number;
   action: string;
   changes?: string[];
   warnings?: string[];
@@ -19,8 +20,14 @@ interface ApplyResult {
   status?: string;
 }
 
+const APPLY_PATH: Record<Definition["kind"], string> = {
+  agent: "/v1/agents/apply",
+  environment: "/v1/environments/apply",
+  deployment: "/v1/deployments/apply",
+};
+
 async function applyOne(client: ApiClient, def: Definition, dryRun: boolean): Promise<PlanItem & { result: ApplyResult }> {
-  const path = def.kind === "agent" ? "/v1/agents/apply" : "/v1/environments/apply";
+  const path = APPLY_PATH[def.kind];
   let result: ApplyResult;
   try {
     result = await client.post<ApplyResult>(path, def.payload, { dry_run: dryRun });
@@ -34,7 +41,7 @@ async function applyOne(client: ApiClient, def: Definition, dryRun: boolean): Pr
     name: def.name,
     action: result.action,
     changes: result.changes,
-    version: result.version,
+    version: def.kind === "deployment" ? result.agent_version : result.version,
     warnings: result.warnings,
     status: result.status,
     result,
@@ -88,13 +95,26 @@ export async function waitForEnvironments(
   return done;
 }
 
-async function apply(cmd: Command, path: string, opts: { dryRun?: boolean; yes?: boolean; wait?: boolean }) {
+export async function apply(
+  cmd: Command,
+  path: string,
+  opts: { dryRun?: boolean; yes?: boolean; wait?: boolean },
+  only?: "deployment",
+) {
   const json = wantsJson(cmd);
-  const defs = loadDefinitions(path);
+  const defs: Definition[] = only === "deployment" ? loadDeployments(path) : loadDefinitions(path);
   const client = clientOf(cmd);
 
   const plan = [];
   for (const def of defs) plan.push(await applyOne(client, def, true));
+  // A deployment pins the agent's current version. Its dry run comes before the agent is
+  // applied, so when the same apply creates or changes its agent, it moves to the new version.
+  const changed = new Set(plan.filter((p) => p.kind === "agent" && p.action !== "unchanged").map((p) => p.name));
+  for (const [i, def] of defs.entries()) {
+    if (def.kind === "deployment" && plan[i].action === "unchanged" && changed.has(String(def.payload.agent))) {
+      plan[i] = { ...plan[i], action: "update", changes: ["agent_version"] };
+    }
+  }
 
   if (opts.dryRun) {
     if (json) printJson({ dry_run: true, plan: plan.map(({ result, ...p }) => p) });
@@ -128,7 +148,8 @@ async function apply(cmd: Command, path: string, opts: { dryRun?: boolean; yes?:
     const done = await applyOne(client, def, false);
     applied.push(done);
     if (!json) {
-      const v = done.kind === "agent" && done.version !== undefined ? ` version ${done.version}` : "";
+      const v = done.version === undefined ? "" : done.kind === "agent" ? ` version ${done.version}`
+        : done.kind === "deployment" ? ` (agent version ${done.version})` : "";
       const st = done.status && done.status !== "ready" ? ` (${done.status})` : "";
       writeSuccess(`${done.action === "create" ? "Created" : done.action === "update" ? "Updated" : "Applied"} ${done.kind} ${done.name}${v}${st}`);
     }
@@ -164,7 +185,7 @@ export function registerApply(program: Command): void {
   program
     .command("apply <path>")
     .description(
-      "Create or update agents and environments from files: an agent folder, an agent.md, an environment .yaml, or a project folder",
+      "Create or update agents, environments and deployments from files: an agent folder, an agent.md, an environment .yaml, a deployment .md, or a project folder",
     )
     .option("--dry-run", "show the plan and change nothing")
     .option("-y, --yes", "apply without asking")

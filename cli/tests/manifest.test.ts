@@ -240,6 +240,23 @@ describe("loadDefinitions", () => {
     expect(lastEnv).toBeLessThan(firstAgent);
   });
 
+  it("loads deployments last, from deployments/*.md and from a single file", () => {
+    const d = tmp();
+    write(d, "agents/a/agent.md", "---\nname: a\n---\nA");
+    write(d, "deployments/nightly.md", "---\nname: nightly\nagent: a\nschedule: {cron: \"0 2 * * *\"}\n---\n\nDo it.\n");
+    write(d, "environments/e.yaml", "name: e\n");
+    const defs = loadDefinitions(d);
+    expect(defs.map((x) => `${x.kind}:${x.name}`)).toEqual(["environment:e", "agent:a", "deployment:nightly"]);
+    expect(defs[2].payload).toEqual({ name: "nightly", agent: "a", schedule: { cron: "0 2 * * *" }, message: "Do it." });
+    // One file: a deployment by its folder, or by its `schedule` key.
+    expect(loadDefinitions(join(d, "deployments", "nightly.md"))[0].kind).toBe("deployment");
+    write(d, "other/x.md", "---\nname: x\nagent: a\nschedule: {cron: \"* * * * *\"}\n---\nHi");
+    expect(loadDefinitions(join(d, "other", "x.md"))[0].kind).toBe("deployment");
+    expect(loadDefinitions(join(d, "agents", "a", "agent.md"))[0].kind).toBe("agent");
+    write(d, "deployments/bad.md", "---\nname: bad\nmessage: hi\n---\n");
+    expect(() => loadDefinitions(join(d, "deployments", "bad.md"))).toThrow(/The message is the Markdown body/);
+  });
+
   it("rejects two agents with the same name", () => {
     const d = tmp();
     write(d, "agents/a/agent.md", "---\nname: same\n---\n");

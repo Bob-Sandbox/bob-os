@@ -1,4 +1,5 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runCli, tempHome } from "./helpers.js";
 import { startMockServer, type MockServer } from "./mock-server.js";
@@ -174,6 +175,88 @@ describe("apply --wait", () => {
     expect(r.code).toBe(1);
     expect(r.stderr).toContain("The image of environment broken-env failed to build.");
     expect(r.stderr).toContain("E: Unable to locate package nope");
+  });
+});
+
+describe("deployments", () => {
+  const DEP = join(EXAMPLES, "scheduled", "deployments", "weekday-hello.md");
+
+  it("applies a deployment file, also through bobos apply, and shows the plan", async () => {
+    await setupAgent();
+    let r = await cli(["deployments", "apply", DEP, "--dry-run"]);
+    expect(r.code).toBe(0);
+    expect(json(r.stdout).plan[0]).toMatchObject({ kind: "deployment", name: "weekday-hello", action: "create" });
+    r = await cli(["deployments", "apply", DEP, "--yes", "-o", "table"]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toMatch(/Created deployment weekday-hello \(agent version 1\)/);
+    const sent = mock.requests.filter((q) => q.path === "/v1/deployments/apply").at(-1)!;
+    expect(sent.body).toMatchObject({ name: "weekday-hello", agent: "hello", schedule: { cron: "0 9 * * 1-5", timezone: "America/Chicago" } });
+    expect(sent.body!.message).toMatch(/^Read the README/);
+    r = await cli(["apply", join(EXAMPLES, "scheduled"), "--yes"]);
+    expect(json(r.stdout).applied).toEqual([]);
+    // `deployments apply` takes a folder of deployment files, and finds none in an agent folder.
+    const dir = mkdtempSync(join(tmpdir(), "bobos-deps-"));
+    writeFileSync(join(dir, "a.md"), "---\nname: dep-a\nagent: hello\nschedule: {cron: \"0 1 * * *\"}\n---\nA.");
+    writeFileSync(join(dir, "b.md"), "---\nname: dep-b\nagent: hello\nschedule: {cron: \"0 2 * * *\"}\n---\nB.");
+    writeFileSync(join(dir, "notes.md"), "# Notes, not a deployment");
+    r = await cli(["deployments", "apply", dir, "--yes"]);
+    expect(r.code).toBe(0);
+    expect(json(r.stdout).applied.map((a: any) => a.name)).toEqual(["dep-a", "dep-b"]);
+    r = await cli(["deployments", "apply", join(EXAMPLES, "scheduled", "deployments"), "--dry-run"]);
+    expect(json(r.stdout).plan.map((p: any) => p.name)).toEqual(["weekday-hello"]);
+    r = await cli(["deployments", "apply", join(EXAMPLES, "hello"), "--yes"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/No deployments in/);
+  });
+
+  it("applies an agent and its deployment from one folder, and moves the deployment to a new agent version", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bobos-dep-"));
+    mkdirSync(join(dir, "agents", "sched"), { recursive: true });
+    mkdirSync(join(dir, "deployments"));
+    writeFileSync(join(dir, "agents", "sched", "agent.md"), "---\nname: sched\n---\nYou help.");
+    writeFileSync(join(dir, "deployments", "sched-daily.md"), "---\nname: sched-daily\nagent: sched\nschedule: {cron: \"0 6 * * *\"}\n---\nCheck.");
+    let r = await cli(["apply", dir, "--yes"]);
+    expect(r.code).toBe(0);
+    expect(json(r.stdout).applied.map((a: any) => `${a.kind}:${a.name}:${a.action}`)).toEqual(["agent:sched:create", "deployment:sched-daily:create"]);
+    expect(json((await cli(["deployments", "get", "sched-daily"])).stdout).agent_version).toBe(1);
+    writeFileSync(join(dir, "agents", "sched", "agent.md"), "---\nname: sched\n---\nYou help carefully.");
+    r = await cli(["apply", dir, "--dry-run"]);
+    expect(json(r.stdout).plan.map((p: any) => `${p.kind}:${p.action}:${(p.changes ?? []).join(",")}`)).toEqual([
+      "agent:update:instructions", "deployment:update:agent_version"]);
+    r = await cli(["apply", dir, "--yes"]);
+    expect(r.code).toBe(0);
+    expect(json((await cli(["deployments", "get", "sched-daily"])).stdout).agent_version).toBe(2);
+  });
+
+  it("lists, gets, pauses, runs, unpauses and lists runs", async () => {
+    await setupAgent();
+    await cli(["deployments", "apply", DEP, "--yes"]);
+    let r = await cli(["deployments", "list", "-o", "table"]);
+    expect(r.stdout).toMatch(/weekday-hello\s+active\s+hello v1\s+0 9 \* \* 1-5 \(America\/Chicago\)/);
+    r = await cli(["deployments", "get", "weekday-hello", "-o", "table"]);
+    expect(r.stdout).toMatch(/Next runs:\s+2030-01-01T02:00:00Z, 2030-01-02T02:00:00Z/);
+    expect(r.stdout).toMatch(/Read the README/);
+    r = await cli(["deployments", "pause", "weekday-hello", "-o", "table"]);
+    expect(r.stderr).toMatch(/Paused deployment weekday-hello/);
+    expect(json((await cli(["deployments", "get", "weekday-hello"])).stdout).upcoming_runs_at).toEqual([]);
+    r = await cli(["deployments", "run", "weekday-hello", "-o", "table"]);
+    expect(r.code).toBe(0);
+    const id = /Started session (\S+)\./.exec(r.stderr)![1];
+    expect((await waitIdle(id)).agent).toBe("hello");
+    r = await cli(["deployments", "runs", "weekday-hello"]);
+    expect(json(r.stdout).runs[0]).toMatchObject({ trigger: "manual", session_id: id });
+    expect(json((await cli(["deployments", "runs", "weekday-hello", "--failed"])).stdout).runs).toEqual([]);
+    r = await cli(["deployments", "unpause", "weekday-hello"]);
+    expect(json(r.stdout).state).toBe("active");
+    r = await cli(["deployments", "archive", "weekday-hello"]);
+    expect(json(r.stdout).state).toBe("archived");
+    r = await cli(["deployments", "run", "weekday-hello"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/archived/);
+    const listed = json((await cli(["deployments", "list"])).stdout).deployments;
+    expect(listed.find((d: any) => d.name === "weekday-hello").state).toBe("archived");
+    expect((await cli(["deployments", "list", "-o", "table"])).stdout).not.toMatch(/weekday-hello/);
+    expect((await cli(["deployments", "list", "--all", "-o", "table"])).stdout).toMatch(/weekday-hello\s+archived/);
   });
 });
 

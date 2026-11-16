@@ -56,7 +56,7 @@ See [Projects and members](../guides/projects-and-members.md).
 
 | Command | Options | Does |
 |---|---|---|
-| `apply <path>` | `--dry-run`, `-y, --yes`, `--wait` | Creates or updates agents and environments. `<path>` is an agent folder, an `agent.md`, an environment `.yaml`, or a project folder (`environments/*.yaml`, `agents/<name>/agent.md`, `<name>/agent.md`). Shows the plan (`+` create, `~` update with the changed parts, `=` unchanged) and asks first. Without a terminal it needs `--yes` or `--dry-run`. `--wait` waits until every environment image is built, with progress on stderr. |
+| `apply <path>` | `--dry-run`, `-y, --yes`, `--wait` | Creates or updates agents, environments and deployments. `<path>` is an agent folder, an `agent.md`, an environment `.yaml`, a deployment `.md` (in a `deployments` folder, or with a `schedule` in its header), or a project folder (`environments/*.yaml`, `agents/<name>/agent.md`, `<name>/agent.md`, `deployments/*.md`). Shows the plan (`+` create, `~` update with the changed parts, `=` unchanged) and asks first. Without a terminal it needs `--yes` or `--dry-run`. `--wait` waits until every environment image is built, with progress on stderr. |
 
 ## Agents
 
@@ -77,6 +77,21 @@ See [Projects and members](../guides/projects-and-members.md).
 | `environments get <name>` | Shows an environment, with the build log after a failed build. |
 | `environments rebuild <name>` | Builds the image again without the build cache. |
 | `environments archive <name>` | Archives an environment. `default` cannot be archived. |
+
+## Deployments
+
+A deployment runs an agent on a schedule; see SPEC.md, "Deployments".
+
+| Command | Options | Does |
+|---|---|---|
+| `deployments apply <path>` | `--dry-run`, `-y, --yes` | Applies deployment files only, as `apply` does. |
+| `deployments list` | `--all` | Lists deployments with state, agent version, schedule, next run and owner. `--all` includes archived ones. |
+| `deployments get <name>` | | Shows a deployment, its next five fire times and its message. |
+| `deployments run <name>` | | Starts a session now, as the owner. Works while paused. Exit 1 when the run could not start a session. |
+| `deployments pause <name>` | | Stops the scheduled runs. Running sessions go on. |
+| `deployments unpause <name>` | | Runs on the schedule again from the next fire time. Missed runs are not made up. |
+| `deployments archive <name>` | | Stops the deployment for good. |
+| `deployments runs <name>` | `--failed`, `--limit <n>` | Lists the runs, newest first, with their sessions or errors. |
 
 ## Secrets
 

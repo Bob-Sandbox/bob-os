@@ -5,7 +5,7 @@
  * undefined when it is allowed.
  */
 
-import { ApiError, type Api, type Me, type Session } from "./api";
+import { ApiError, type Api, type Deployment, type Me, type Session } from "./api";
 
 /** The caller. `legacy`: a server without `GET /v1/me` (before projects). */
 export interface Caller extends Me {
@@ -89,4 +89,9 @@ export function environmentBlock(c: Caller): string | undefined {
 /** Set and delete project secrets. */
 export function projectSecretBlock(c: Caller): string | undefined {
   return isAdmin(c) ? undefined : "An admin sets project secrets.";
+}
+
+/** Pause, unpause, run and archive a deployment: its owner, or an admin. */
+export function deploymentBlock(c: Caller, d: Pick<Deployment, "owner">): string | undefined {
+  return isAdmin(c) || d.owner.id === c.member.id ? undefined : `Only ${d.owner.name}, who owns this deployment, or an admin can do this.`;
 }

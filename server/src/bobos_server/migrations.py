@@ -158,11 +158,39 @@ def _deleted_usage(conn: Connection) -> None:
         " member varchar(40) NOT NULL, day date NOT NULL, sessions integer NOT NULL, turns integer NOT NULL,"
         " cost numeric NOT NULL, PRIMARY KEY (project, agent, member, day))"))
 
+
+def _deployments(conn: Connection) -> None:
+    """Scheduled deployments and their runs. A run keeps its session id without a foreign key:
+    a session can be deleted, and the run stays."""
+    s = db.SCHEMA
+    statements = [
+        f"CREATE TABLE IF NOT EXISTS {s}.deployments ("
+        f" project varchar(40) NOT NULL REFERENCES {s}.projects (name), name varchar(64) NOT NULL,"
+        " description text NOT NULL, agent varchar(64) NOT NULL, agent_version integer NOT NULL,"
+        " environment varchar(64) NOT NULL, repository jsonb, message text NOT NULL,"
+        " cron varchar(120) NOT NULL, timezone varchar(64) NOT NULL, state varchar(16) NOT NULL,"
+        " paused_reason jsonb, owner varchar(32) NOT NULL, owner_name varchar(40) NOT NULL,"
+        " next_run_at timestamptz, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL,"
+        " PRIMARY KEY (project, name))",
+        f"CREATE INDEX IF NOT EXISTS deployments_due ON {s}.deployments (next_run_at) WHERE state = 'active'",
+        f"CREATE TABLE IF NOT EXISTS {s}.deployment_runs ("
+        " id varchar(32) PRIMARY KEY, project varchar(40) NOT NULL, deployment varchar(64) NOT NULL,"
+        " trigger varchar(16) NOT NULL, scheduled_at timestamptz, agent_version integer NOT NULL,"
+        " session_id varchar(64), error jsonb, created_at timestamptz NOT NULL,"
+        f" FOREIGN KEY (project, deployment) REFERENCES {s}.deployments (project, name))",
+        f"CREATE INDEX IF NOT EXISTS deployment_runs_by_deployment"
+        f" ON {s}.deployment_runs (project, deployment, created_at)",
+    ]
+    for statement in statements:
+        conn.execute(text(statement))
+
+
 STEPS: tuple[Step, ...] = (
     Step(1, "tables of Bob OS 0.1", _baseline),
     Step(2, "index on events (type, created_at)", _events_by_type),
     Step(3, "projects and members", _projects),
     Step(4, "usage of deleted sessions", _deleted_usage),
+    Step(5, "scheduled deployments and their runs", _deployments),
 )
 LATEST = STEPS[-1].version
 

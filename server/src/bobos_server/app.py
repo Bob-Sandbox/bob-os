@@ -20,6 +20,7 @@ from bobos_server import __version__, api, console, engine as eng, errors, migra
 from bobos_server.agents import AgentStore
 from bobos_server.config import ConfigError, Settings
 from bobos_server.db import make_engine
+from bobos_server.deployments import Deployments
 from bobos_server.environments import EnvironmentStore
 from bobos_server.projects import Projects
 from bobos_server.runner import FakeRunner, NativeRunner, SandboxRunner, TurnRunner
@@ -58,6 +59,7 @@ class State:
     runner: TurnRunner
     sessions: SessionManager
     projects: Projects
+    deployments: Deployments
     guard: ImageGuard | None = None
 
 
@@ -87,7 +89,9 @@ def build_state(settings: Settings, runner: TurnRunner | None = None) -> State:
     if runner.name != "fake":
         guard = ImageGuard(binary, __version__, settings.allow_version_mismatch)
         sessions.guard = guard
-    return State(settings, engine, agno_db, vault, agents, environments, runner, sessions, Projects(engine), guard)
+    deployments = Deployments(engine, agents, environments, sessions)
+    return State(settings, engine, agno_db, vault, agents, environments, runner, sessions, Projects(engine),
+                 deployments, guard)
 
 
 def create_app(settings: Settings | None = None, runner: TurnRunner | None = None) -> FastAPI:
@@ -105,11 +109,13 @@ def create_app(settings: Settings | None = None, runner: TurnRunner | None = Non
             state.environments.ensure_default(project)
         await state.environments.resume_builds()
         await state.sessions.recover()
+        state.deployments.start(settings.deployment_poll_seconds)
         log.info("Bob OS server %s ready (runner=%s, project=%s, image=%s)", __version__, state.runner.name,
                  settings.project, settings.sandbox_image)
         try:
             yield
         finally:
+            await state.deployments.stop()
             await state.sessions.close()
 
     base = FastAPI(title="Bob OS", version=__version__)

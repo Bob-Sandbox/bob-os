@@ -155,6 +155,14 @@ export class Api {
   deleteSession = (id: string) => this.del<void>(`/v1/sessions/${enc(id)}`);
 
   usage = (days: number) => this.get<UsageReport>("/v1/usage", { days });
+
+  deployments = () => this.get<{ deployments: Deployment[] }>("/v1/deployments").then((r) => r.deployments);
+  deployment = (name: string) => this.get<Deployment>(`/v1/deployments/${enc(name)}`);
+  deploymentRuns = (name: string, failed = false) =>
+    this.get<{ runs: DeploymentRun[] }>(`/v1/deployments/${enc(name)}/runs`, { failed: failed || undefined }).then((r) => r.runs);
+  /** pause, unpause or archive. */
+  setDeployment = (name: string, action: "pause" | "unpause" | "archive") => this.post<Deployment>(`/v1/deployments/${enc(name)}/${action}`);
+  runDeployment = (name: string) => this.post<DeploymentRun>(`/v1/deployments/${enc(name)}/run`);
 }
 
 // -- types (CONTRACTS section 3) ----------------------------------------------
@@ -384,4 +392,34 @@ export interface SessionResult {
   answer: string | null;
   usage: Usage;
   workspace: Workspace;
+}
+
+export interface Deployment {
+  name: string;
+  project: string;
+  description: string;
+  agent: string;
+  agent_version: number;
+  environment: string;
+  repository: { url: string; ref?: string; push?: string } | null;
+  message: string;
+  schedule: { cron: string; timezone: string };
+  state: "active" | "paused" | "archived";
+  paused_reason: { type: "manual" | "error"; error?: { code: string; message: string }; run_id?: string } | null;
+  owner: { id: string; name: string };
+  next_run_at: string | null;
+  upcoming_runs_at?: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DeploymentRun {
+  id: string;
+  deployment: string;
+  trigger: "schedule" | "manual";
+  scheduled_at: string | null;
+  agent_version: number;
+  session_id: string | null;
+  error: { code: string; message: string } | null;
+  created_at: string;
 }

@@ -56,6 +56,8 @@ The server compares the installation key in constant time. It stores a project k
 | Send a message to a session, or push its branch | only the member who started it | only the member who started it |
 | Interrupt a session, answer its approvals, archive or delete it, stop its sandbox | only sessions they started | every session |
 | List, create and revoke the keys of the project | no | yes |
+| Apply a deployment (and become its owner) | yes | yes |
+| Pause, unpause, run now and archive a deployment | only deployments they own | every deployment |
 
 A refused action is `403 forbidden` with a message that says which role or which member can do it.
 

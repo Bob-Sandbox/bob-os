@@ -425,7 +425,7 @@ async for item in agent.arun(text, session_id=sid, run_id=rid, stream=True,
 
 ### 7.2 Storage
 
-Postgres is the only database, and it has two schemas. Agno creates and manages the tables of the schema `agno`, which holds the agents and their versions, the sessions, the runs and the approvals. Bob OS owns the schema `bobos`, which holds the projects, the keys of their members, the secrets, the environments, the sessions, the events and a schema version.
+Postgres is the only database, and it has two schemas. Agno creates and manages the tables of the schema `agno`, which holds the agents and their versions, the sessions, the runs and the approvals. Bob OS owns the schema `bobos`, which holds the projects, the keys of their members, the secrets, the environments, the sessions, the events, the deployments and their runs, and a schema version.
 
 The server never creates or changes tables. The operator command `bobos-admin migrate` does that. At start, the server checks the schema version and stops with a message when the version is not the one that it needs.
 
@@ -489,8 +489,11 @@ Every call except `GET /v1/health` carries a bearer token: the installation key 
 | Environments | `POST /v1/environments/apply`, list, get, rebuild, archive |
 | Secrets | `PUT /v1/secrets/{name}`, `GET /v1/secrets` (names only), `DELETE /v1/secrets/{name}` |
 | Sessions | `POST /v1/sessions`, list, get, `messages`, `interrupt`, `approvals/{id}`, `events`, `events/stream`, `result`, `push`, `archive` |
+| Deployments | `POST /v1/deployments/apply`, `GET /v1/deployments`, `GET /v1/deployments/{name}` (with the next fire times), `pause`, `unpause`, `run`, `archive`, `GET /v1/deployments/{name}/runs?failed=` |
 | Platform | `GET /v1/status`, `GET /v1/usage`, `GET /v1/sandboxes`, `POST /v1/sandboxes/{id}/stop` |
 | Projects and keys | `GET /v1/me`, `GET /v1/projects`, `POST /v1/projects`, archive, `GET /v1/keys`, `POST /v1/keys`, `DELETE /v1/keys/{id}`, and the caller's own secrets under `/v1/me/secrets` |
+
+A deployment starts its sessions inside the server. A background task of the server looks for due deployments every 15 seconds (`BOBOS_DEPLOYMENT_POLL_SECONDS`). It claims each due deployment with `SELECT ... FOR UPDATE SKIP LOCKED` and moves its next fire time past now in the same transaction, so one occurrence fires once and nothing missed while the server was down is made up. The poller never waits for a firing: each claimed occurrence fires in a task of its own, at most 10 at a time. A firing writes its run first, then starts the session through the same code as `POST /v1/sessions` with the identity of the deployment's owner, then completes the run with the session id or the error. The write of the result is retried and survives a shutdown, so every firing ends with a run. The cron and time zone code is Agno's (`agno.scheduler.cron`). The AgentOS scheduler's tables and executor are not used: the executor records no session id for `/v1/sessions`, and it signs every call with one token for the whole server.
 
 ### 7.6 Environments
 
@@ -964,6 +967,8 @@ A role is the only source of permissions. The table states the rules in full.
 | Send a message to a session, or push its branch | only the member who started it | only the member who started it |
 | Interrupt a session, answer its approvals, archive it | only sessions they started | every session |
 | List, create and revoke the keys of the project | no | yes |
+| Apply a deployment, and become its owner | yes | yes |
+| Pause, unpause, run now and archive a deployment | only deployments they own | every deployment |
 
 Two of these rules follow from the design of the earlier sections. Only an admin changes environments, because an environment sets the network rules, and the network rules are the main control on where a secret can go (section 12.2). Only the starter sends a message to a session, an admin included, because a turn runs with the starter's Bob API key and a message from another person would spend that member's credits.
 

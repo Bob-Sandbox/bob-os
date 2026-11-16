@@ -9,6 +9,7 @@
 #   BOBOS_VERSION  image version (default: the VERSION file at the repository root)
 #   BOBOS_ENGINE   podman or docker (default: podman if found)
 #   BOBOS_STATE    folder for the generated token and keys (default ~/.bobos-dev)
+#   BOBOS_DEPLOYMENT_POLL_SECONDS  passed to the server when set (e2e/run.sh waits for it)
 #   BOBOS_SANDBOX_BACKEND  native (default: bobos_sandbox, unpatched Agno, image bobos-sandbox:<v>)
 #                  or agno (Agno's sandbox: image bobos-sandbox:<v>-agno, server image
 #                  bobos-server:<v>-agno built with the Agno patches)
@@ -109,6 +110,7 @@ DOCKER_HOST=unix:///var/run/docker.sock
 CONTAINER_HOST=unix:///var/run/docker.sock
 ENV
 [ "$fake_bob" = 1 ] && echo "BOBOS_FAKE_BOB=1" >> "$env_file"
+[ -n "${BOBOS_DEPLOYMENT_POLL_SECONDS:-}" ] && echo "BOBOS_DEPLOYMENT_POLL_SECONDS=$BOBOS_DEPLOYMENT_POLL_SECONDS" >> "$env_file"
 e rm -f "$project-server" >/dev/null 2>&1 || true
 # The server does not create the schema itself: migrate first (safe to run again).
 e run --rm --network "$project" --env-file "$env_file" "$server_image" bobos-admin migrate

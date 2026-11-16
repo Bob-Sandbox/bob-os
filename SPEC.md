@@ -331,6 +331,42 @@ When a turn is complete, the session has:
 
 The changes leave the sandbox in two ways. The user can download them as a patch at any time. The user can also ask Bob OS to push the session's branch to the repository, and Bob can push branches and open pull requests itself. Both need a git credential in the vault under the name `GIT_TOKEN`. That credential stays outside the sandbox: a git proxy beside the sandbox adds it, and applies the session's push rule.
 
+## Deployments
+
+Decided on 2026-11-15: part of the MVP. First version built. The research is in `research/scheduled-deployments.md`.
+
+### The idea
+
+A **deployment** runs an agent on a schedule, as scheduled deployments do in Claude Managed Agents. It is a saved session start plus a schedule: the agent, the environment, an optional repository, the first message, and a cron expression with a time zone. Each time the schedule fires, Bob OS starts a new, ordinary session. The user follows it, talks to it and gets its result like any other session.
+
+A deployment is a file of its own, `deployments/<name>.md`, beside the agents and the environments. The YAML header holds the fields, and the Markdown body is the first message. One agent can have several deployments, each with its own message, repository and schedule, and the agent's folder does not change.
+
+```markdown
+---
+name: nightly-triage
+agent: hello
+environment: default
+repository: {url: https://github.com/org/repo, push: branches}
+schedule: {cron: "0 2 * * *", timezone: America/Chicago}
+---
+
+Triage the open issues and write a summary.
+```
+
+### Runs
+
+Each firing writes a **deployment run**. It records whether the firing was scheduled or manual, the time it was scheduled for, the agent version, and the session it started or the error that stopped it. A run records whether the session started, not whether the agent's work succeeded: that is in the session.
+
+### Rules
+
+- **The owner.** The member who applies a deployment owns it. Its sessions start as that member, use that member's secrets, and are billed to them. Applying the file again makes the person who applies it the owner.
+- **The agent version.** A deployment uses the agent version that is current when it is applied. Applying the file again moves it to the latest version.
+- **Pause, unpause, run now, archive.** Pause stops the firings, and running sessions continue. Run now starts a session at once, also while the deployment is paused. Archive is final: an archived deployment cannot change again. The owner and every admin can do these four.
+- **No backfill.** A firing that was missed while the deployment was paused or the server was down is not made up. After unpause, the schedule continues at its next time.
+- **Failures.** An error that can pass, such as a full server, fails the run, and the schedule fires again at its next time. An error that the next firing cannot fix, such as an archived agent or environment or a revoked owner key, fails the run and pauses the deployment, with the reason. The user fixes the cause and unpauses it.
+- **Approvals.** A scheduled session of an agent with `approval: ask` waits idle for a person, as any session does. The console and the CLI show it as waiting.
+- **Time.** The schedule is a five-field cron expression with minute resolution, in an IANA time zone, by the wall clock of that zone. On the day the clocks move forward, a time that does not exist fires at the next valid time: 02:30 fires at 03:00. On the day the clocks move back, a time that occurs twice fires twice. A schedule that never fires, such as 30 February, is refused.
+
 ## The `bobos` CLI
 
 First draft, not yet agreed.
@@ -355,12 +391,13 @@ bobos sessions result <session>            # the answer and the changes
 | Group | Commands | Purpose |
 |---|---|---|
 | **Platform** | `up`, `down`, `status` | Start, stop, and check Bob OS on this machine. |
-| **Definitions** | `apply` | Create or update agents and environments from files. It shows what will change before it changes it. |
+| **Definitions** | `apply` | Create or update agents, environments and deployments from files. It shows what will change before it changes it. |
 | **Agents** | `agents list`, `get`, `versions`, `archive` | See and manage agents. |
 | **Environments** | `environments list`, `get`, `archive` | See and manage environments. |
 | **Secrets** | `secrets set`, `list`, `delete` | Manage the vault. A value can be set but not read back. `--mine` works on the caller's own member secrets. |
 | **Projects** | `projects list`, `create`, `use`, `archive`, `keys list`, `create`, `revoke`, `whoami` | Manage projects and the keys of their members. `--project` selects the project for one command. |
 | **Sessions** | `sessions start`, `list`, `get`, `connect`, `send`, `interrupt`, `approve`, `deny`, `events`, `result`, `push`, `archive` | Run and follow sessions. |
+| **Deployments** | `deployments apply`, `list`, `get`, `run`, `pause`, `unpause`, `archive`, `runs` | Run agents on a schedule. `get` shows the next fire times. |
 
 ### `sessions connect`
 
@@ -386,6 +423,8 @@ my-agents/
       skills/...
   environments/
     python-dev.yaml
+  deployments/
+    nightly-triage.md
 ```
 
 `bobos apply` with a folder applies everything in it.
@@ -403,6 +442,7 @@ The console is the web UI of Bob OS. It follows two models: the Omnara dashboard
 | **Agents** | Sees the configured agents. Opens one to see its definition, its versions, and its sessions. Creates or changes an agent in a form or in a manifest editor. |
 | **Sessions** | Sees all sessions and their states. Opens one to chat with it, read its event log, stop it, and answer approval requests. |
 | **Environments** | Sees and manages environments. |
+| **Deployments** | Sees each deployment's state, schedule and next run, pauses, runs and archives it, and follows its runs to their sessions. |
 | **Secrets** | Adds and removes secrets in the vault. A value cannot be read back. |
 | **Usage** | Sees the cost and the activity of agents and sessions. |
 
