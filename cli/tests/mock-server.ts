@@ -441,15 +441,20 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       const last = rec?.versions.at(-1);
       let action = "create";
       let changes: string[] = [];
+      // As the server: the same definition of an archived agent restores it, at the same version.
+      const restore = !!last && last.hash === hash && rec!.archived;
       if (last) {
         if (last.hash === hash && !rec!.archived) action = "unchanged";
         else {
           action = "update";
-          changes = diff(last.definition, def);
+          changes = restore ? ["archived"] : diff(last.definition, def);
         }
       }
-      const version = action === "unchanged" ? last!.version : (last?.version ?? 0) + 1;
-      if (!dry && action !== "unchanged") {
+      const version = action === "unchanged" || restore ? last!.version : (last?.version ?? 0) + 1;
+      if (!dry && restore) {
+        rec!.archived = false;
+        rec!.updated_at = now();
+      } else if (!dry && action !== "unchanged") {
         const r: AgentRecord = rec ?? { id: manifest.name, versions: [], archived: false, created_at: now(), updated_at: now() };
         r.versions.push({ version, created_at: now(), definition: def, hash, body: body! });
         r.archived = false;
@@ -549,6 +554,7 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       if (!name) return err(res, 422, "invalid_name", "A deployment needs a name.");
       const a = agents.get(body?.agent);
       if (!a && !dry) return err(res, 422, "unknown_agent", `Agent '${body?.agent}' does not exist; apply it first`);
+      if (a?.archived && !dry) return err(res, 409, "agent_archived", `Agent '${body?.agent}' is archived; apply it again first`);
       const cron = body?.schedule?.cron;
       if (typeof cron !== "string" || cron.trim().split(/\s+/).length !== 5) {
         return err(res, 422, "invalid_schedule", "schedule.cron must be a five-field cron expression");
@@ -565,7 +571,8 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       const changes = prev ? diff({ ...prev, state: undefined, paused_reason: undefined, created_at: undefined, updated_at: undefined },
         { ...next, state: undefined, paused_reason: undefined, created_at: undefined, updated_at: undefined }) : [];
       const action = !prev ? "create" : changes.length ? "update" : "unchanged";
-      const warnings = a ? [] : [`agent ${body?.agent} does not exist yet; apply it first or in the same apply`];
+      const warnings = !a ? [`agent ${body?.agent} does not exist yet; apply it first or in the same apply`]
+        : a.archived ? [`agent ${body?.agent} is archived`] : [];
       if (!dry && action !== "unchanged") deployments.set(name, next);
       return send(res, 200, { name, action, changes, agent_version: next.agent_version, warnings, ...(dry ? { dry_run: true } : {}) });
     }

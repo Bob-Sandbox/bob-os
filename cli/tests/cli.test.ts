@@ -228,6 +228,30 @@ describe("deployments", () => {
     expect(json((await cli(["deployments", "get", "sched-daily"])).stdout).agent_version).toBe(2);
   });
 
+  it("restores an archived agent in the same apply without moving or re-applying its deployment", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bobos-dep-"));
+    mkdirSync(join(dir, "agents", "keep"), { recursive: true });
+    mkdirSync(join(dir, "deployments"));
+    writeFileSync(join(dir, "agents", "keep", "agent.md"), "---\nname: keep\n---\nYou help.");
+    writeFileSync(join(dir, "deployments", "keep-daily.md"), "---\nname: keep-daily\nagent: keep\nschedule: {cron: \"0 6 * * *\"}\n---\nCheck.");
+    expect((await cli(["apply", dir, "--yes"])).code).toBe(0);
+    await cli(["agents", "archive", "keep"]);
+    // Alone, the deployment warns that its agent is archived.
+    let r = await cli(["deployments", "apply", join(dir, "deployments"), "--dry-run"]);
+    expect(json(r.stdout).plan[0]).toMatchObject({ action: "unchanged", warnings: ["agent keep is archived"] });
+    // With its agent restored in the same apply: no warning, no version move, nothing applied to it.
+    r = await cli(["apply", dir, "--dry-run"]);
+    expect(json(r.stdout).plan).toEqual([
+      expect.objectContaining({ kind: "agent", action: "update", changes: ["archived"], version: 1 }),
+      expect.objectContaining({ kind: "deployment", action: "unchanged", warnings: [] }),
+    ]);
+    r = await cli(["apply", dir, "--yes", "-o", "table"]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toMatch(/Updated agent keep version 1/);
+    expect(r.stderr).not.toMatch(/deployment keep-daily/);
+    expect(json((await cli(["deployments", "get", "keep-daily"])).stdout).agent_version).toBe(1);
+  });
+
   it("lists, gets, pauses, runs, unpauses and lists runs", async () => {
     await setupAgent();
     await cli(["deployments", "apply", DEP, "--yes"]);

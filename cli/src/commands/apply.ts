@@ -105,15 +105,21 @@ export async function apply(
   const defs: Definition[] = only === "deployment" ? loadDeployments(path) : loadDefinitions(path);
   const client = clientOf(cmd);
 
-  const plan = [];
+  const plan: (PlanItem & { result: ApplyResult })[] = [];
   for (const def of defs) plan.push(await applyOne(client, def, true));
   // A deployment pins the agent's current version. Its dry run comes before the agent is
-  // applied, so when the same apply creates or changes its agent, it moves to the new version.
-  const changed = new Set(plan.filter((p) => p.kind === "agent" && p.action !== "unchanged").map((p) => p.name));
+  // applied, so it reports the agent as it is now. When the same apply creates or changes the
+  // agent: the deployment moves to the agent's new version if there is one (a restore of an
+  // archived agent keeps its version), and the warnings about the agent's present state go.
+  const agents = new Map(plan.filter((p) => p.kind === "agent" && p.action !== "unchanged").map((p) => [p.name, p]));
   for (const [i, def] of defs.entries()) {
-    if (def.kind === "deployment" && plan[i].action === "unchanged" && changed.has(String(def.payload.agent))) {
-      plan[i] = { ...plan[i], action: "update", changes: ["agent_version"] };
+    const agent = def.kind === "deployment" ? agents.get(String(def.payload.agent)) : undefined;
+    if (!agent) continue;
+    let item = { ...plan[i], warnings: (plan[i].warnings ?? []).filter((w) => !w.startsWith(`agent ${agent.name} `)) };
+    if (item.action === "unchanged" && agent.version !== plan[i].result.agent_version) {
+      item = { ...item, action: "update", changes: ["agent_version"] };
     }
+    plan[i] = item;
   }
 
   if (opts.dryRun) {
@@ -147,7 +153,7 @@ export async function apply(
     if (plan[i].action === "unchanged") continue;
     const done = await applyOne(client, def, false);
     applied.push(done);
-    if (!json) {
+    if (!json && done.action !== "unchanged") {
       const v = done.version === undefined ? "" : done.kind === "agent" ? ` version ${done.version}`
         : done.kind === "deployment" ? ` (agent version ${done.version})` : "";
       const st = done.status && done.status !== "ready" ? ` (${done.status})` : "";
