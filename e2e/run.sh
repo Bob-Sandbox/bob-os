@@ -2,7 +2,7 @@
 # The MVP acceptance test (CONTRACTS section 4): the whole user path through the `bobos` CLI.
 #
 #   bobos up / secrets set / apply / sessions start --repo / connect (leave, come back) /
-#   events / result --patch / down
+#   events / result --patch / deployments (fire, pause, run now) / down
 #
 # Usage: e2e/run.sh
 # Environment:
@@ -149,7 +149,46 @@ assert "patch" in ws
 PY
 pass "result --patch"
 
-# 8. Stop (only the stack this script started).
+# 8. A deployment on a one-minute schedule fires and links its run to a session; pause stops it;
+#    run-now works while paused.
+mkdir -p "$work/deployments"
+cat > "$work/deployments/e2e-every-minute.md" <<'MD'
+---
+name: e2e-every-minute
+agent: pr-reviewer
+schedule: {cron: "* * * * *", timezone: UTC}
+---
+
+Say hello in one sentence. Do not change files.
+MD
+bobos deployments apply "$work/deployments/e2e-every-minute.md" --yes >/dev/null
+[ "$(bobos deployments get e2e-every-minute --json | field 'len(d["upcoming_runs_at"])')" = 5 ] || fail "deployments get"
+run=""
+for _ in $(seq 1 60); do
+    run="$(bobos deployments runs e2e-every-minute --json | field '(d["runs"] or [{}])[-1].get("session_id") or ""')"
+    [ -n "$run" ] && break
+    sleep 2
+done
+[ -n "$run" ] || fail "the deployment did not fire within 2 minutes"
+[ "$(bobos sessions get "$run" --json | field 'd["agent"]')" = pr-reviewer ] || fail "the run's session"
+pass "deployment fired: session $run"
+bobos deployments pause e2e-every-minute >/dev/null
+sleep 3  # a firing that was already under way when the pause came is written by now
+fired="$(bobos deployments runs e2e-every-minute --json | field 'len(d["runs"])')"
+manual="$(bobos deployments run e2e-every-minute --json | field 'd["session_id"]')"
+[ -n "$manual" ] || fail "deployments run while paused"
+[ "$(bobos deployments runs e2e-every-minute --json | field 'd["runs"][0]["trigger"]')" = manual ] || fail "manual run"
+pass "pause, then run now: session $manual"
+for sid_ in "$run" "$manual"; do
+    for _ in $(seq 1 150); do
+        case "$(bobos sessions get "$sid_" --json | field 'd["state"]')" in running) sleep 2 ;; *) break ;; esac
+    done
+done
+[ "$(bobos deployments runs e2e-every-minute --json | field 'len(d["runs"])')" = "$((fired + 1))" ] || fail "a paused deployment fired"
+bobos deployments archive e2e-every-minute >/dev/null
+pass "a paused deployment does not fire; archive"
+
+# 9. Stop (only the stack this script started).
 if [ "$external" = 0 ] && [ "${BOBOS_E2E_KEEP:-0}" != 1 ]; then
     bobos down --volumes --yes >/dev/null
     engine="${BOBOS_ENGINE:-$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)}"

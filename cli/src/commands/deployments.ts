@@ -102,7 +102,7 @@ export function registerDeployments(program: Command): void {
             repository: d.repository ? `${d.repository.url}${d.repository.ref ? `@${d.repository.ref}` : ""} (push ${d.repository.push ?? "branches"})` : "",
             schedule: schedule(d),
             owner: d.owner?.name,
-            next: (d.upcoming_runs_at ?? []).join("\n") || "none (not active)",
+            next: (d.upcoming_runs_at ?? []).join(", ") || "none (not active)",
             updated: d.updated_at,
           },
         });

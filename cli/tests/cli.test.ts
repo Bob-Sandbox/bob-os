@@ -205,7 +205,7 @@ describe("deployments", () => {
     let r = await cli(["deployments", "list", "-o", "table"]);
     expect(r.stdout).toMatch(/weekday-hello\s+active\s+hello v1\s+0 9 \* \* 1-5 \(America\/Chicago\)/);
     r = await cli(["deployments", "get", "weekday-hello", "-o", "table"]);
-    expect(r.stdout).toMatch(/Next runs:\s+2030-01-01T02:00:00Z/);
+    expect(r.stdout).toMatch(/Next runs:\s+2030-01-01T02:00:00Z, 2030-01-02T02:00:00Z/);
     expect(r.stdout).toMatch(/Read the README/);
     r = await cli(["deployments", "pause", "weekday-hello", "-o", "table"]);
     expect(r.stderr).toMatch(/Paused deployment weekday-hello/);
