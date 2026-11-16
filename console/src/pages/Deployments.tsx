@@ -86,7 +86,7 @@ export function Deployments() {
     <div className="page">
       <PageHeader
         title="Deployments"
-        subtitle="Agents that run on a schedule. Each run starts an ordinary session as the member who created the deployment."
+        subtitle="Run Bob agents on a schedule"
       />
       <ErrorBox error={toggle.error} title="The deployment did not change" />
       <ErrorBox error={deps.error} title="Cannot load the deployments" onRetry={deps.reload} />

@@ -20,7 +20,7 @@ export function Members() {
     <div className="page">
       <PageHeader
         title="Members"
-        subtitle={<>The keys of <span className="mono">{caller.project}</span>.</>}
+        subtitle={<>Manage the API keys of <span className="mono">{caller.project}</span></>}
         actions={<Button variant="primary" onClick={() => setCreating(true)}>New key</Button>}
       />
       <ErrorBox error={keys.error} title="Cannot load the keys" onRetry={keys.reload} />

@@ -134,7 +134,6 @@ export function AgentDetail() {
       {tab === "definition" && <><DefinitionView d={a.definition} /><RawJson value={a} label={`bobos agents get ${a.id}${isLatest ? "" : ` --version ${a.version}`}`} /></>}
       {tab === "manifest" && (
         <div className="card">
-          <div className="muted small">The manifest as the console rebuilds it from the stored definition. It applies to the same definition.</div>
           <pre className="code-block file-text">{manifestFromDefinition(a.definition)}</pre>
         </div>
       )}

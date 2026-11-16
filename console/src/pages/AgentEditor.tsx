@@ -170,8 +170,8 @@ export function AgentEditor() {
       <PageHeader
         title={title}
         subtitle={editing
-          ? <>Save stores a new version of the agent. The form and <span className="mono">agent.md</span> are two views of the same agent.{version ? ` Started from v${version}.` : ""}</>
-          : <>Fill in a form, or start from a template or a file. Both make the same <span className="mono">agent.md</span> that <code>bobos apply</code> reads.</>}
+          ? <>Edit the form or <span className="mono">agent.md</span>{version ? `, from v${version}` : ""}</>
+          : "Fill in a form, or start from a template or a file"}
         actions={
           <Segmented label="How to edit the agent" value={view} onChange={switchTo}
             options={editing

@@ -26,7 +26,7 @@ export function Environments() {
     <div className="page">
       <PageHeader
         title="Environments"
-        subtitle="Sandboxes for sessions: the base image plus packages, variables, secrets and network rules. One agent can run in many environments."
+        subtitle="Configure the sandboxes that sessions run in"
         actions={<><Button onClick={() => navigate("/apply")}>Apply from files</Button><Button variant="primary" onClick={() => navigate("/environments/new")} disabled={!!block} title={block}>Create environment</Button></>}
       />
       {block && <div className="muted small">{block}</div>}
@@ -280,9 +280,7 @@ export function EnvironmentEditor() {
       <div className="crumbs"><Link to="/environments">Environments</Link> <span>/</span> {name && <><Link to={`/environments/${encodeURIComponent(name)}`}>{name}</Link> <span>/</span></>}</div>
       <PageHeader
         title={name ? <>Edit <span className="mono">{name}</span></> : "New environment"}
-        subtitle={editing
-          ? "A reusable sandbox for sessions. The form and the YAML file are two views of the same environment."
-          : <>A reusable sandbox for sessions. Fill in a form, or start from a template or a file. Both make the same YAML file that <code>bobos apply</code> reads.</>}
+        subtitle={editing ? "Edit the form or the YAML file" : "Fill in a form, or start from a template or a file"}
         actions={
           <Segmented label="How to edit the environment" value={view} onChange={switchTo}
             options={editing
