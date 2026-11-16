@@ -66,8 +66,8 @@ function ProjectSwitcher({ caller, onSwitch, inStatusBar = false }: { caller: Ca
   const live = (projects.data ?? []).filter((p) => !p.archived);
   const names = live.some((p) => p.name === caller.project) ? live.map((p) => p.name) : [caller.project, ...live.map((p) => p.name)];
   return (
-    <div className={inStatusBar ? "statusbar-item statusbar-project" : "project-switch"}>
-      {inStatusBar ? "Project" : <span className="sidebar-label">Project</span>}
+    <div className={inStatusBar ? "statusbar-item statusbar-project" : "project-switch"} title={inStatusBar ? "Project: click to switch" : undefined}>
+      {inStatusBar ? <BarIcon name="project" /> : <span className="sidebar-label">Project</span>}
       <Select
         value={caller.project}
         onChange={(v) => (v === NEW_PROJECT ? setCreating(true) : onSwitch(v))}
@@ -111,6 +111,22 @@ function NewProjectDialog({ onClose, onCreated }: { onClose: () => void; onCreat
   );
 }
 
+/** The small icons of the status bar, one for each kind of item. */
+const BAR_ICONS = {
+  version: "M3 12V4h8l10 10-8 8zM7.5 7.5h.01",
+  project: "M3 6h6l2 2h10v11H3z",
+  member: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 20c0-4 4-6 8-6s8 2 8 6",
+  key: "M16 12a4 4 0 1 0-3.5-2L4 18.5V21h3v-2h2v-2h2l2-2.2A4 4 0 0 0 16 12z",
+  stack: "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
+  sandbox: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9",
+  fake: "M9 3h6M10 3v6l-5 10a1 1 0 0 0 1 2h12a1 1 0 0 0 1-2l-5-10V3",
+  signOut: "M10 4H5v16h5M15 8l4 4-4 4M19 12H9",
+};
+
+function BarIcon({ name }: { name: keyof typeof BAR_ICONS }) {
+  return <svg viewBox="0 0 24 24" className="statusbar-icon" aria-hidden><path d={BAR_ICONS[name]} /></svg>;
+}
+
 function StatusBar({ onSignOut, onSwitchProject }: { onSignOut: () => void; onSwitchProject: (project: string) => void }) {
   const { health, error } = useHealth();
   const caller = useContext(CallerContext);
@@ -121,16 +137,21 @@ function StatusBar({ onSignOut, onSwitchProject }: { onSignOut: () => void; onSw
         <span className={`status-dot ${error ? "bad" : ok ? "good" : health ? "warn" : ""}`} aria-hidden />
         {error ? "Bob OS is not reachable" : health ? (ok ? "Healthy" : `Database ${health.database}, engine ${health.engine}`) : "Checking…"}
       </span>
-      {health && <span className="statusbar-item mono">Bob OS {health.version}</span>}
+      {health && <span className="statusbar-item mono" title="The version of this Bob OS server"><BarIcon name="version" />{health.version}</span>}
       {hasMembers(caller) && (canManageProjects(caller)
         ? <ProjectSwitcher caller={caller} onSwitch={onSwitchProject} inStatusBar />
-        : <span className="statusbar-item" title="Project">Project <span className="mono">{caller.project}</span></span>)}
-      {hasMembers(caller) && <span className="statusbar-item" title={caller.installation ? "You are signed in with the installation key: an admin of every project" : "Your member name and role in this project"}>{caller.installation ? "installation key" : `${caller.member.name} · ${caller.role}`}</span>}
-      {health?.project && <span className="statusbar-item statusbar-optional" title="The Bob OS installation that this console talks to">Stack <span className="mono">{health.project}</span></span>}
-      {health?.backend && <span className="statusbar-item statusbar-optional">{health.backend} sandboxes</span>}
-      {health?.runner === "fake" && <span className="statusbar-item statusbar-accent">fake runner</span>}
+        : <span className="statusbar-item mono" title="Project"><BarIcon name="project" />{caller.project}</span>)}
+      {hasMembers(caller) && (
+        <span className="statusbar-item" title={caller.installation ? "You are signed in with the installation key: an admin of every project" : "Your member name and role in this project"}>
+          <BarIcon name={caller.installation ? "key" : "member"} />
+          {caller.installation ? "installation key" : `${caller.member.name} · ${caller.role}`}
+        </span>
+      )}
+      {health?.project && <span className="statusbar-item statusbar-optional mono" title="Stack: the Bob OS installation that this console talks to"><BarIcon name="stack" />{health.project}</span>}
+      {health?.backend && <span className="statusbar-item statusbar-optional" title="The sandbox backend"><BarIcon name="sandbox" />{health.backend}</span>}
+      {health?.runner === "fake" && <span className="statusbar-item statusbar-accent"><BarIcon name="fake" />fake runner</span>}
       <span className="statusbar-spacer" />
-      <button type="button" className="statusbar-item statusbar-button" onClick={onSignOut} title="Forget the API token in this tab">Sign out</button>
+      <button type="button" className="statusbar-item statusbar-button" onClick={onSignOut} title="Forget the API token in this tab"><BarIcon name="signOut" />Sign out</button>
     </footer>
   );
 }
