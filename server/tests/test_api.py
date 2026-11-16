@@ -796,3 +796,80 @@ async def test_when_the_end_of_a_turn_is_refused_its_usage_and_state_are_still_s
         assert types(events)[-2:] == ["session.error", "session.state"]
         assert "could not store the end of this turn" in events[-2]["data"]["message"]
         assert events[-1]["data"] == {"state": "idle", "reason": "error"}
+
+
+# -- a stale run after a failure on the server (issue #48) -----------------------------------------
+
+
+async def test_a_turn_that_fails_on_the_server_ends_its_run_and_the_next_message_works(database_url):
+    runner = FakeRunner()
+    async with running_app(make_settings(database_url), runner=runner) as client:
+        await setup_agent(client)
+        _refuse(client, "approval.requested")  # the turn fails in the server, while the run waits
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "APPROVAL"})).json()
+        s = await wait_idle(client, s["id"])
+        assert s["reason"] == "error"
+        events = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
+        assert "IntegrityError" in [e for e in events if e["type"] == "session.error"][-1]["data"]["message"]
+        # The run was cancelled and read to its end: the runner holds nothing.
+        assert runner.in_flight == {} and runner._live == {}
+        r = await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "go on"})
+        assert r.status_code == 200
+        assert (await wait_idle(client, s["id"]))["reason"] == "end_turn"
+
+
+async def test_a_new_message_clears_a_stale_run_and_starts_the_turn(database_url):
+    runner = FakeRunner()
+    async with running_app(make_settings(database_url), runner=runner) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one"})).json()
+        await wait_idle(client, s["id"])
+        runner.in_flight[s["id"]] = "stale-run"  # as a failed turn of an older server leaves it
+        await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "two"})
+        s = await wait_idle(client, s["id"])
+        assert s["reason"] == "end_turn" and s["turns"] == 2 and runner.in_flight == {}
+        assert "session.error" not in types((await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"])
+
+
+async def test_interrupt_and_sandbox_stop_clear_a_stale_run_of_an_idle_session(database_url):
+    runner = FakeRunner()
+    async with running_app(make_settings(database_url), runner=runner) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one"})).json()
+        await wait_idle(client, s["id"])
+        r = await client.post(f"/v1/sandboxes/{s['id']}/stop")
+        assert r.status_code == 409 and r.json()["error"]["code"] == "no_sandbox"
+        runner.in_flight[s["id"]] = "stale-run"
+        r = await client.post(f"/v1/sessions/{s['id']}/interrupt")
+        assert r.status_code == 200 and r.json()["reason"] == "end_turn" and runner.in_flight == {}
+        runner.in_flight[s["id"]] = "stale-run"
+        r = await client.post(f"/v1/sandboxes/{s['id']}/stop")
+        assert r.status_code == 200 and runner.in_flight == {}
+        assert "user.interrupt" not in types((await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"])
+
+
+async def test_interrupt_and_sandbox_stop_of_an_idle_session_of_an_archived_agent(database_url):
+    async with running_app(make_settings(database_url), runner=FakeRunner()) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one"})).json()
+        await wait_idle(client, s["id"])
+        assert (await client.post("/v1/agents/pr-reviewer/archive")).status_code == 200
+        r = await client.post(f"/v1/sessions/{s['id']}/interrupt")
+        assert r.status_code == 200 and r.json()["reason"] == "end_turn"
+        r = await client.post(f"/v1/sandboxes/{s['id']}/stop")
+        assert r.status_code == 409 and r.json()["error"]["code"] == "no_sandbox"
+        await client.post(f"/v1/sessions/{s['id']}/archive")
+        assert (await client.post(f"/v1/sessions/{s['id']}/interrupt")).status_code == 200
+
+
+async def test_clear_stale_run_leaves_a_live_turn_alone(database_url):
+    runner = FakeRunner(slow_seconds=5)
+    async with running_app(make_settings(database_url), runner=runner) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "SLOW"})).json()
+        await asyncio.sleep(0.3)
+        manager = client.app.state.bobos.sessions
+        assert await manager.clear_stale_run(s["id"]) == [] and s["id"] in runner.in_flight
+        await client.post(f"/v1/sessions/{s['id']}/interrupt")
+        assert (await wait_idle(client, s["id"]))["reason"] == "interrupted"
+        assert runner.in_flight == {}

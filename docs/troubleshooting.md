@@ -145,6 +145,14 @@ The database refused the last events of the turn. The session is `idle (error)`.
 
 `send` and `push` need an idle session. Wait for the turn, or stop it with `bobos sessions interrupt <session-id>`.
 
+### `SessionBusyError: Session <id> already has run <run-id> in flight`
+
+The session is idle, but every message fails at once with this error. An earlier turn failed on the server, and the server did not end that turn's run (Bob OS 0.5.4 and earlier). The run stays in flight in the server process.
+
+On a server with this fix, send the message again: Bob OS clears the stale run and starts the turn. `bobos sessions interrupt <session-id>` and `bobos sandboxes stop <session-id>` also clear it. The workspace and Bob's conversation are kept.
+
+On an older server, restart the server: for a local stack, `bobos local down` and then `bobos local up` (the data is kept). The restart clears the run. `bobos sandboxes stop` does not help there.
+
 ### `Approval <id> is not pending on this session`
 
 Someone already answered it, or the turn ended. `bobos sessions get <session-id>` lists the approvals that still wait.

@@ -114,7 +114,7 @@ bobos sessions result sesn_df958710ef114d35bb85453a --patch -o wide
 
 **Follow-up.** `bobos sessions send <id> "<text>"` sends one message to an idle session. Only the member who started the session can send to it or push its branch, because a turn spends that member's Bob API key.
 
-**Stop.** `bobos sessions interrupt <id>` stops the current turn; the session becomes `idle (interrupted)` and keeps its workspace.
+**Stop.** `bobos sessions interrupt <id>` stops the current turn; the session becomes `idle (interrupted)` and keeps its workspace. On an idle session that fails every message with `SessionBusyError`, it clears the run a failed turn left in flight.
 
 States, reasons, push rules, the event types and who may do what are in [references/sessions.md](references/sessions.md).
 

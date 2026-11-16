@@ -177,13 +177,16 @@ async def sandboxes(state: Any, project: str) -> dict[str, Any]:
 
 async def stop(state: Any, project: str, session_id: str) -> dict[str, Any]:
     """Stop the sandbox of a session: interrupt its live turn and remove what is left of it.
-    The session becomes idle with reason `interrupted`."""
+    The session becomes idle with reason `interrupted`. On an idle session, a stale run that a
+    failed turn left in flight is cleared as well."""
     manager = state.sessions
     row = await manager.row(project, session_id)  # 404 for a session of another project
     leftovers = [c for c in await _containers(state, project) if c["labels"].get(LABEL_SESSION) == session_id]
-    if row["run_id"] is None and not leftovers:
-        raise ApiError(409, "no_sandbox", f"Session {session_id} has no sandbox")
-    if row["run_id"] is not None:
+    if row["run_id"] is None:
+        cleared = await manager.clear_stale_run(session_id)
+        if not cleared and not leftovers:
+            raise ApiError(409, "no_sandbox", f"Session {session_id} has no sandbox")
+    else:
         await manager.interrupt(session_id)
         task = manager._tasks.get(session_id)
         if task is not None and not task.done():

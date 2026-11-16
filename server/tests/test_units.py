@@ -276,6 +276,33 @@ def test_native_runner_passes_the_redactor_to_the_agent():
     assert agent.redact is redact
 
 
+async def test_native_runner_clear_releases_a_stale_claim_and_removes_the_containers():
+    from bobos_server.config import Settings
+    from bobos_server.runner import NativeRunner, TurnRequest
+
+    settings = Settings(database_url="x", api_token="t", vault_key="k", sandbox_image="img", checkpoint_dir="/tmp",
+                        project="bobos-dev-unit")
+    request = TurnRequest(session_id="sesn_clear", run_id="new-run", agent_id="a", agent_version=1,
+                          definition={"name": "a", "instructions": "x"}, image="img", env={}, input="", metadata={})
+    removed = []
+
+    class Manager:
+        async def containers(self, session_id):
+            return ["sbx-sesn_clear-1-infra", "sbx-sesn_clear-1"] if session_id == "sesn_clear" else []
+
+        async def remove_container(self, name):
+            removed.append(name)
+            return True
+
+    runner = NativeRunner(settings, None, "podman")
+    runner._manager = Manager
+    # The claim of a run whose stream nobody reads any more (a failed turn of an older server).
+    runner._agent(request)._sessions_in_flight["sesn_clear"] = "stale-run"
+    assert await runner.clear(request) == ["stale-run"]
+    assert "sesn_clear" not in runner._agent(request)._sessions_in_flight
+    assert removed == ["sbx-sesn_clear-1", "sbx-sesn_clear-1-infra"]
+
+
 def test_git_proxy_events_become_session_events():
     from bobos_server.eventmap import Translator
 

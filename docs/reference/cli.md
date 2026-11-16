@@ -49,7 +49,7 @@ See [Projects and members](../guides/projects-and-members.md).
 | `status` | | The project, version, sandbox image and backend, stack, engine and database checks, session and sandbox counts. Exit code 1 when a check fails. |
 | `usage` | `--days <n>` (1 to 366, default 30), `--agent <agent>` | Sessions, turns and cost of the project: in total, per agent (`AGENT`), per member who started sessions (`MEMBER`) and per day (`DAY`). The `--json` result has them as `by_agent`, `by_member` and `by_day`. |
 | `sandboxes list` | | The sandboxes of running sessions and the containers left over. |
-| `sandboxes stop <session-id>` | | Stops the sandbox of a session. The session becomes idle with the reason `interrupted`. |
+| `sandboxes stop <session-id>` | | Stops the sandbox of a session. The session becomes idle with the reason `interrupted`. On an idle session, it also clears a run that a failed turn left in flight. |
 | `console` | `--print` | Opens the web console, signed in with the current server's token. `--print` prints the URL; it contains the token. |
 
 ## Definitions
@@ -132,7 +132,7 @@ A memory store keeps text files from one session to the next. For a step-by-step
 | `sessions get <id>` | | Shows a session and its pending approvals. |
 | `sessions connect <id>` | | Attaches the terminal: follow, talk, approve. |
 | `sessions send <id> <text>` | | Sends a message to an idle session. Only the member who started the session can. |
-| `sessions interrupt <id>` | | Stops the current turn. |
+| `sessions interrupt <id>` | | Stops the current turn. On an idle session, it clears a run that a failed turn left in flight. |
 | `sessions approve <id> <approval-id>` | | Allows an action that waits for approval. |
 | `sessions deny <id> <approval-id>` | | Refuses it. |
 | `sessions events <id>` | `--after <seq>` (default 0), `-f, --follow` | Prints the event log. With `--follow` and piped output, one JSON event per line. |

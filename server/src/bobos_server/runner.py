@@ -13,10 +13,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Protocol
 from uuid import uuid4
 
+from agno.exceptions import SessionBusyError
 from agno.models.response import ToolExecution
 from agno.run.agent import (
     CustomEvent,
@@ -89,6 +91,12 @@ class TurnRunner(Protocol):
     async def abandon(self, request: TurnRequest) -> None:
         """Settle a turn that a previous server process left live and that cannot be reattached."""
 
+    async def clear(self, request: TurnRequest) -> list[str]:
+        """Settle every run of the request's session that is still in flight, and remove the
+        session's leftover turn containers (not its volumes). Only for a session none of whose runs
+        is live: a run a failed turn left behind keeps the session busy (SessionBusyError) until
+        then. Returns the ids of the runs it settled."""
+
     async def archive_session(self, request: TurnRequest) -> None:
         """Remove the session's sandbox resources when the session is archived."""
 
@@ -138,7 +146,8 @@ class SandboxRunner:
         agent = await asyncio.to_thread(self._agent, request)
         self._agents[request.run_id] = agent
         try:
-            async for item in agent.arun(
+            # Closed with this stream, in this task: Agno's run then ends and frees the session.
+            async with aclosing(agent.arun(
                 request.input,
                 session_id=request.session_id,
                 run_id=request.run_id,
@@ -146,8 +155,9 @@ class SandboxRunner:
                 stream_events=True,
                 yield_run_output=True,
                 metadata=request.metadata,
-            ):
-                yield item
+            )) as items:
+                async for item in items:
+                    yield item
         finally:
             self._agents.pop(request.run_id, None)
 
@@ -189,6 +199,21 @@ class SandboxRunner:
 
     async def abandon(self, request: TurnRequest) -> None:
         await self.cancel(request)
+
+    async def clear(self, request: TurnRequest) -> list[str]:
+        agent = self._agent(request)
+        session = await agent.aget_session(request.session_id)
+        unfinished = (RunStatus.pending.value, RunStatus.running.value, RunStatus.paused.value)
+        stale = [run.run_id for run in (getattr(session, "runs", None) or [])
+                 if getattr(run.status, "value", run.status) in unfinished]
+        # This process's claim on the session, held by a run whose stream nobody reads any more.
+        held = agent._sessions_in_flight.get(request.session_id)
+        if held is not None and held not in stale:
+            stale.append(held)
+        for run_id in stale:
+            await agent.acancel_run(run_id)  # no live handle: Agno stores the run as cancelled
+            agent._release_session(request.session_id, run_id)
+        return stale
 
     async def archive_session(self, request: TurnRequest) -> None:
         return None  # checkpoints are kept, as Agno keeps them
@@ -255,6 +280,14 @@ class NativeRunner(SandboxRunner):
         # No live handle exists in this process, so Agno marks the stored run cancelled.
         await self._agent(request).acancel_run(request.run_id)
 
+    async def clear(self, request: TurnRequest) -> list[str]:
+        stale = await super().clear(request)
+        manager = self._manager()
+        # Turn containers before the infra container whose namespaces they use; volumes stay.
+        for name in sorted(await manager.containers(request.session_id), key=lambda n: n.endswith("-infra")):
+            await manager.remove_container(name)
+        return stale
+
     async def archive_session(self, request: TurnRequest) -> None:
         await self._agent(request).aarchive_session(request.session_id)
 
@@ -292,6 +325,10 @@ class FakeRunner:
     the sandbox variable NAME (to test redaction). A change to a read-only store is refused, as the
     runtime does; `MEMORY-FORCE <store> <path> <text>` reports the change anyway (a runtime that
     breaks the rule, to test the server's own check).
+
+    As Agno, a session takes one run at a time: a run holds the session until its stream ends, and
+    a stream that nobody reads to its end keeps holding it. A new run then raises SessionBusyError
+    until `clear` settles the stale one.
     """
 
     name = "fake"
@@ -302,10 +339,24 @@ class FakeRunner:
         self.approval_call_id = approval_call_id
         self.turns: dict[str, int] = {}
         self._live: dict[str, _FakeTurn] = {}
+        # The run that holds each session (Agno's run in flight), by session id.
+        self.in_flight: dict[str, str] = {}
 
     async def stream(self, request: TurnRequest) -> AsyncIterator[Any]:
         if request.reattach:
             raise RuntimeError("The fake runner cannot reattach to a turn after a restart")
+        held = self.in_flight.get(request.session_id)
+        if held is not None and held != request.run_id:
+            raise SessionBusyError(f"Session {request.session_id} already has run {held} in flight.",
+                                   run_id=held, session_id=request.session_id)
+        self.in_flight[request.session_id] = request.run_id
+        async for item in self._script(request):
+            yield item
+        # Only a run that reached its end frees the session.
+        if self.in_flight.get(request.session_id) == request.run_id:
+            del self.in_flight[request.session_id]
+
+    async def _script(self, request: TurnRequest) -> AsyncIterator[Any]:
         turn = _FakeTurn()
         self._live[request.run_id] = turn
         self.inputs = getattr(self, "inputs", []) + [request.input]
@@ -451,6 +502,10 @@ class FakeRunner:
 
     async def abandon(self, request: TurnRequest) -> None:
         return None
+
+    async def clear(self, request: TurnRequest) -> list[str]:
+        held = self.in_flight.pop(request.session_id, None)
+        return [held] if held is not None else []
 
     async def archive_session(self, request: TurnRequest) -> None:
         self.archived = getattr(self, "archived", []) + [request.session_id]

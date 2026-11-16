@@ -166,7 +166,7 @@ Same token. None of these return a secret value or event content.
 | `GET /v1/status` | `{"version", "sandbox_image", "sandbox_backend", "stack", "engine": "ok\|error", "database": "ok\|error", "sessions": {"running", "idle", "awaiting_approval"}, "sandboxes": {"running"}}`. Ended sessions are not counted; `idle` does not include `awaiting_approval`. `sandboxes.running` is the number of sessions with a running turn container (native), or with a live turn (agno). |
 | `GET /v1/usage?days=30&agent=` | `{"days", "agent", "totals": {"sessions", "turns", "cost"}, "by_agent": [{"agent", "sessions", "turns", "cost"}], "by_day": [{"date", "sessions", "turns", "cost"}]}`. `days` 1 to 366 (default 30), counted in UTC days back from today, and `by_day` has every day of them. `sessions` counts sessions started in the window, `turns` counts `turn.completed` events in it, and `cost` sums their `usage.cost`. `by_agent` is ordered by cost. Deleted sessions are counted too. |
 | `GET /v1/sandboxes` | `{"sandboxes": [{"session_id", "agent", "state", "started_at", "containers": [{"name", "state", "role", "turn"}]}]}`. One entry for each session with a live turn and for each session that still has sandbox containers. `state`: `running`, `awaiting_approval`, `leftover` (containers of an ended turn) or `unknown` (containers of no known session). `role`: `turn`, `infra` or `helper`. |
-| `POST /v1/sandboxes/{session_id}/stop` | The session object. Interrupts the live turn (as `interrupt`), waits up to 60 s for it to end, and removes containers of the session that are left. The session becomes `idle` with reason `interrupted`. 404 for an unknown session, 409 `no_sandbox` when it has neither a live turn nor containers. |
+| `POST /v1/sandboxes/{session_id}/stop` | The session object. Interrupts the live turn (as `interrupt`), waits up to 60 s for it to end, and removes containers of the session that are left. The session becomes `idle` with reason `interrupted`. On an idle session it also clears a stale in-flight run (see below); the session keeps its state. 404 for an unknown session, 409 `no_sandbox` when it has no live turn, no stale run and no containers. |
 
 ### Agents
 
@@ -243,7 +243,7 @@ The run object: `{"id": "drun_...", "deployment", "trigger": "schedule|manual", 
 | `GET /v1/sessions?agent=&state=&limit=` | | `{"sessions": [...]}` |
 | `GET /v1/sessions/{id}` | | the session object |
 | `POST /v1/sessions/{id}/messages` | `{"message"}` | the session object. 409 `session_busy` while running. |
-| `POST /v1/sessions/{id}/interrupt` | | the session object |
+| `POST /v1/sessions/{id}/interrupt` | | the session object. On an idle session, clears a stale in-flight run (see below) and logs nothing. |
 | `POST /v1/sessions/{id}/approvals/{approval_id}` | `{"decision": "allow\|deny"}` | the session object |
 | `GET /v1/sessions/{id}/events?after=<seq>&limit=` | | `{"events": [...], "last_seq"}` |
 | `GET /v1/sessions/{id}/events/stream?after=<seq>` | | Server-sent events. `id:` is the `seq`. Includes `agent.message_delta`, which is not stored. Stays open while the session is not `ended`. |
@@ -267,6 +267,8 @@ The session object:
 ```
 
 A turn runs in the background on the server. The session keeps running when the client disconnects. If the server restarts during a turn, the session becomes `idle` with reason `error` or resumes the turn; it never stays `running` forever.
+
+When a turn fails on the server (not in Bob), Bob OS cancels the turn's run in the runner and reads it to its end before the session becomes `idle (error)`. The runner then stores the run as cancelled and removes the turn's sandbox containers; the workspace volumes and Bob's conversation stay. A run that the runner still holds in flight while the session is idle is a stale run (an older server left it after a failed turn). A new message clears it and starts the turn; `interrupt` and `POST /v1/sandboxes/{id}/stop` on the idle session clear it too.
 
 ### Events
 

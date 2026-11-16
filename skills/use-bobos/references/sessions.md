@@ -37,7 +37,7 @@ On the first turn, the sandbox clones the repository into `/workspace/repository
 | `idle` | `awaiting_approval` | Bob waits for Allow or Deny. Ask the user. |
 | `idle` | `limit` | `max_turns` or `max_cost` of the agent is used up for the whole session. A new message ends at once. Start a new session. |
 | `idle` | `interrupted` | Someone stopped the turn, or an operator stopped the sandbox. Send a message to continue. |
-| `idle` | `error` | The turn failed, or the server restarted during the turn. `bobos sessions events <id> -o wide` shows the error line (it starts with `!`). Send a message to try again. |
+| `idle` | `error` | The turn failed, or the server restarted during the turn. `bobos sessions events <id> -o wide` shows the error line (it starts with `!`). Send a message to try again. When the turn failed on the server, its run was cancelled and its sandbox removed; the workspace stays. |
 | `ended` | `archived` | Closed for good. Events and result stay readable. |
 
 ## Approvals
