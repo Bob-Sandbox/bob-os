@@ -2,7 +2,7 @@
 
 Bob OS (Bob Managed Agents) runs custom IBM Bob agents as autonomous agents, on infrastructure you host. You define an agent in one Markdown file with a YAML header, in the formats Bob already uses. Bob OS runs each session of that agent in its own sandbox container, keeps the full event log, asks you before sensitive actions, and gives you the answer and the changes as a patch or a branch. You use it from the `bobos` CLI or from the web console.
 
-**Status:** version 0.5.0, private: the repository, the images and the releases need access to the `Bob-Sandbox` organization. Tested on macOS with Podman.
+**Status:** version 0.5.1, private: the repository, the images and the releases need access to the `Bob-Sandbox` organization. Tested on macOS with Podman.
 
 ![The Bob OS console: the Home page with an approval request, the key numbers and the live activity](docs/images/console-home.png)
 
@@ -11,8 +11,8 @@ Bob OS (Bob Managed Agents) runs custom IBM Bob agents as autonomous agents, on 
 You need Node 22 or later, Podman (or Docker) with compose, a GitHub token with `read:packages`, and a Bob API key.
 
 ```bash
-gh release download v0.5.0 --repo Bob-Sandbox/bob-os --pattern 'bobos-0.5.0.tgz'
-npm install -g ./bobos-0.5.0.tgz
+gh release download v0.5.1 --repo Bob-Sandbox/bob-os --pattern 'bobos-0.5.1.tgz'
+npm install -g ./bobos-0.5.1.tgz
 podman login ghcr.io -u <your-github-user>
 bobos local up
 bobos secrets set BOB_API_KEY
