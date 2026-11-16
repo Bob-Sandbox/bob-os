@@ -66,7 +66,7 @@ bobos sessions start hello --message "..." --memory team-notes --memory style-gu
 | Form | Access |
 |---|---|
 | `--memory <store>` or `--memory <store>:read_write` | Bob reads and writes. Its changes are saved. |
-| `--memory <store>:read_only` | Bob reads. Its changes are refused and not saved. |
+| `--memory <store>:read_only` | Bob reads. Bob's file tools refuse edits in the folder at once; a change made with a shell command is refused at turn end and not saved. |
 
 `--memory` is repeatable, at most 8 stores per session. The stores are fixed for the life of the session: they cannot be added or removed later. The start line names them: `Started session sesn_... (running, memory: team-notes (read_write), style-guide (read_only)).` `bobos sessions get <id>` shows them too.
 
