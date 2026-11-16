@@ -30,7 +30,7 @@ SCHEMA = "bobos"
 metadata = MetaData(schema=SCHEMA)
 Json = JSON().with_variant(JSONB(), "postgresql")
 
-# Schema version 4. The shapes of older versions are in migrations.py.
+# Schema version 5. The shapes of older versions are in migrations.py.
 projects = Table(
     "projects",
     metadata,
@@ -138,6 +138,47 @@ deleted_usage = Table(
     Column("turns", Integer, nullable=False),
     Column("cost", Numeric, nullable=False),
 )
+
+# A saved session start plus a cron schedule (`deployments/<name>.md`). `owner` is the member who
+# applied it: its sessions start as that member. `state` is active, paused or archived;
+# `next_run_at` is set only while active.
+deployments = Table(
+    "deployments",
+    metadata,
+    Column("project", String(40), primary_key=True),
+    Column("name", String(64), primary_key=True),
+    Column("description", Text, nullable=False),
+    Column("agent", String(64), nullable=False),
+    Column("agent_version", Integer, nullable=False),
+    Column("environment", String(64), nullable=False),
+    Column("repository", Json),
+    Column("message", Text, nullable=False),
+    Column("cron", String(120), nullable=False),
+    Column("timezone", String(64), nullable=False),
+    Column("state", String(16), nullable=False),
+    Column("paused_reason", Json),
+    Column("owner", String(32), nullable=False),
+    Column("owner_name", String(40), nullable=False),
+    Column("next_run_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+# One firing of a deployment: the session it started, or the error that stopped it.
+deployment_runs = Table(
+    "deployment_runs",
+    metadata,
+    Column("id", String(32), primary_key=True),
+    Column("project", String(40), nullable=False),
+    Column("deployment", String(64), nullable=False),
+    Column("trigger", String(16), nullable=False),
+    Column("scheduled_at", DateTime(timezone=True)),
+    Column("agent_version", Integer, nullable=False),
+    Column("session_id", String(64)),
+    Column("error", Json),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
 
 def now() -> datetime:
     return datetime.now(timezone.utc)

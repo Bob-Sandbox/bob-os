@@ -502,3 +502,63 @@ async def stream(request: Request, session_id: str, after: int | None = Query(No
 
     return StreamingResponse(body(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# -- deployments ------------------------------------------------------------------
+# Any member applies a deployment and becomes its owner: its sessions start as that member. The
+# owner and every admin pause, unpause, run and archive it; a run always starts as the owner,
+# with the stored message.
+
+
+async def deployment_of(request: Request, name: str, action: str) -> Identity:
+    who = caller(request)
+    owner = await db.off_loop(_state(request).deployments.owner_of, who.project, name)
+    if who.role != "admin" and who.member_id != owner:
+        raise ApiError(403, "forbidden", f"Only the owner of deployment {name!r} or an admin can {action}")
+    return who
+
+
+@router.post("/deployments/apply")
+async def apply_deployment(request: Request, body: Any = Body(...), dry_run: bool = False) -> dict:
+    return await db.off_loop(_state(request).deployments.apply, caller(request), _object(body), dry_run)
+
+
+@router.get("/deployments")
+async def list_deployments(request: Request) -> dict:
+    return {"deployments": await db.off_loop(_state(request).deployments.list, caller(request).project)}
+
+
+@router.get("/deployments/{name}")
+async def get_deployment(request: Request, name: str) -> dict:
+    return await db.off_loop(_state(request).deployments.get, caller(request).project, name)
+
+
+@router.get("/deployments/{name}/runs")
+async def deployment_runs(request: Request, name: str, failed: bool = False,
+                          limit: int = Query(50, ge=1, le=500)) -> dict:
+    runs = await db.off_loop(_state(request).deployments.runs, caller(request).project, name, failed, limit)
+    return {"runs": runs}
+
+
+@router.post("/deployments/{name}/pause")
+async def pause_deployment(request: Request, name: str) -> dict:
+    who = await deployment_of(request, name, "pause it")
+    return await db.off_loop(_state(request).deployments.set_state, who.project, name, "paused")
+
+
+@router.post("/deployments/{name}/unpause")
+async def unpause_deployment(request: Request, name: str) -> dict:
+    who = await deployment_of(request, name, "unpause it")
+    return await db.off_loop(_state(request).deployments.set_state, who.project, name, "active")
+
+
+@router.post("/deployments/{name}/archive")
+async def archive_deployment(request: Request, name: str) -> dict:
+    who = await deployment_of(request, name, "archive it")
+    return await db.off_loop(_state(request).deployments.set_state, who.project, name, "archived")
+
+
+@router.post("/deployments/{name}/run")
+async def run_deployment(request: Request, name: str) -> dict:
+    who = await deployment_of(request, name, "run it")
+    return await _state(request).deployments.run_now(who.project, name)

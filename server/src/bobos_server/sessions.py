@@ -80,6 +80,28 @@ def repository(row: dict[str, Any]) -> dict[str, Any] | None:
     return {**repo, "push": repo.get("push") or "branches"} if repo else None
 
 
+def check_repository(repository: Any) -> dict[str, Any] | None:
+    """A session's `repository` as given, checked, with its push rule (`branches` by default)."""
+    if repository is None:
+        return None
+    if not isinstance(repository, dict) or not isinstance(repository.get("url"), str):
+        raise ApiError(422, "invalid_request", "repository must be {\"url\", \"ref\"?}")
+    bad = [k for k in repository if k not in ("url", "ref", "push")]
+    if bad:
+        raise ApiError(422, "unknown_key", f"unknown repository key: {bad[0]!r}")
+    push = repository.get("push", "branches")
+    if push not in PUSH_RULES:
+        raise ApiError(422, "invalid_repository", f"repository.push must be one of {', '.join(PUSH_RULES)}")
+    if not REPO_URL.fullmatch(repository["url"]):
+        raise ApiError(422, "invalid_repository",
+                       "repository.url must be an HTTPS git URL without credentials in it")
+    ref = repository.get("ref")
+    if ref is not None and not (isinstance(ref, str) and REPO_REF.fullmatch(ref) and ".." not in ref
+                                and "//" not in ref and not ref.endswith(("/", ".", ".lock"))):
+        raise ApiError(422, "invalid_repository", "repository.ref must be a branch, tag or commit name")
+    return {"url": repository["url"], **({"ref": ref} if ref else {}), "push": push}
+
+
 def public(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": row["id"], "project": row["project"],
@@ -393,24 +415,7 @@ class SessionManager:
         version = body.get("agent_version")
         if version is not None and (type(version) is not int or version < 1):
             raise ApiError(422, "invalid_request", "agent_version must be a positive integer")
-        repository = body.get("repository")
-        if repository is not None:
-            if not isinstance(repository, dict) or not isinstance(repository.get("url"), str):
-                raise ApiError(422, "invalid_request", "repository must be {\"url\", \"ref\"?}")
-            bad = [k for k in repository if k not in ("url", "ref", "push")]
-            if bad:
-                raise ApiError(422, "unknown_key", f"unknown repository key: {bad[0]!r}")
-            push = repository.get("push", "branches")
-            if push not in PUSH_RULES:
-                raise ApiError(422, "invalid_repository", f"repository.push must be one of {', '.join(PUSH_RULES)}")
-            if not REPO_URL.fullmatch(repository["url"]):
-                raise ApiError(422, "invalid_repository",
-                               "repository.url must be an HTTPS git URL without credentials in it")
-            ref = repository.get("ref")
-            if ref is not None and not (isinstance(ref, str) and REPO_REF.fullmatch(ref) and ".." not in ref
-                                        and "//" not in ref and not ref.endswith(("/", ".", ".lock"))):
-                raise ApiError(422, "invalid_repository", "repository.ref must be a branch, tag or commit name")
-            repository = {"url": repository["url"], **({"ref": ref} if ref else {}), "push": push}
+        repository = check_repository(body.get("repository"))
         environment = body.get("environment") or DEFAULT
         title = body.get("title")
         if title is not None and not isinstance(title, str):

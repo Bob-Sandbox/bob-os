@@ -117,6 +117,8 @@ class Settings:
     # Tests only: repository hosts (`host:port`) that the git proxy talks to in plain HTTP
     # (BOBOS_TEST_INSECURE_GIT, comma-separated).
     test_insecure_git: tuple[str, ...] = ()
+    # How often the server looks for scheduled deployments that are due (BOBOS_DEPLOYMENT_POLL_SECONDS).
+    deployment_poll_seconds: float = 15.0
 
     @property
     def sandbox_prefix(self) -> str:
@@ -174,6 +176,13 @@ class Settings:
         max_sandboxes = int(sandboxes_text) if sandboxes_text.isdigit() and int(sandboxes_text) > 0 else 0
         if not max_sandboxes:
             problems.append(f"BOBOS_MAX_SANDBOXES must be a positive number, not {sandboxes_text!r}")
+        poll_text = env.get("BOBOS_DEPLOYMENT_POLL_SECONDS") or "15"
+        try:
+            poll = float(poll_text)
+        except ValueError:
+            poll = 0.0
+        if not 0 < poll <= 3600:
+            problems.append(f"BOBOS_DEPLOYMENT_POLL_SECONDS must be a number of seconds from 0 to 3600, not {poll_text!r}")
         if problems:
             raise ConfigError("Bob OS cannot start. Fix these settings:\n" + "\n".join(f"  - {p}" for p in problems))
         return cls(
@@ -197,4 +206,5 @@ class Settings:
             env_allow_url_packages=_bool(env.get("BOBOS_ENV_ALLOW_URL_PACKAGES")),
             max_sandboxes=max_sandboxes,
             test_insecure_git=tuple(_list(env.get("BOBOS_TEST_INSECURE_GIT"))),
+            deployment_poll_seconds=poll,
         )
