@@ -1,6 +1,6 @@
 # CLI reference
 
-Every command and option of `bobos` 0.2.0. `bobos <command> --help` prints the same options. To install the CLI, see the [Quickstart](../quickstart.md#install-the-cli).
+Every command and option of `bobos`. `bobos <command> --help` prints the same options. To install the CLI, see the [Quickstart](../quickstart.md#install-the-cli).
 
 ## Global options
 
@@ -80,7 +80,7 @@ See [Projects and members](../guides/projects-and-members.md).
 
 ## Deployments
 
-A deployment runs an agent on a schedule; see SPEC.md, "Deployments".
+A deployment runs an agent on a schedule. For a step-by-step guide, see [Scheduled deployments](../guides/scheduled-deployments.md).
 
 | Command | Options | Does |
 |---|---|---|

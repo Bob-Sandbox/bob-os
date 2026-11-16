@@ -11,8 +11,8 @@ You need Node 22 or later. For `bobos local` you also need Podman or Docker with
 From a release:
 
 ```bash
-gh release download v0.5.2 --repo Bob-Sandbox/bob-os --pattern 'bobos-0.5.2.tgz'
-npm install -g ./bobos-0.5.2.tgz
+gh release download --repo Bob-Sandbox/bob-os --pattern 'bobos-*.tgz'
+npm install -g ./bobos-*.tgz
 ```
 
 From this checkout:

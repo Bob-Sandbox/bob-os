@@ -49,7 +49,7 @@ cd server && uv sync     # unpatched Agno: the native backend
 # for BOBOS_SANDBOX_BACKEND=agno: sh ../runtime/agno-patches/apply.sh .venv/lib/python3.12/site-packages
 # (undo with: uv sync --reinstall-package agno)
 export BOBOS_DATABASE_URL=postgresql+psycopg://bobos:bobos@127.0.0.1:25701/bobos BOBOS_API_TOKEN=... \
-       BOBOS_VAULT_KEY=... BOBOS_SANDBOX_IMAGE=localhost/bobos-sandbox:0.2.0 \
+       BOBOS_VAULT_KEY=... BOBOS_SANDBOX_IMAGE=localhost/bobos-sandbox:<version> \
        BOBOS_CHECKPOINT_DIR=$HOME/.bobos-dev/checkpoints BOBOS_PROJECT=bobos-dev BOBOS_ENGINE=podman
 uv run bobos-admin migrate && uv run bobos-server          # or: uv run uvicorn bobos_server.app:create_app --factory --port 7701
 ```
@@ -64,7 +64,7 @@ The full list is in `docs/CONTRACTS.md` section 1, and `deploy/.env.example` doc
 | `BOBOS_API_TOKEN` / `BOBOS_API_TOKEN_FILE` | Bearer token for every route except health (required). |
 | `BOBOS_VAULT_KEY` / `BOBOS_VAULT_KEY_FILE` | Fernet key that encrypts secrets (required). |
 | `BOBOS_SANDBOX_BACKEND` | `native` (default) or `agno`. |
-| `BOBOS_SANDBOX_IMAGE` | Image of the `default` environment, and the base of environments with `packages`. Default `ghcr.io/bob-sandbox/bobos-sandbox:<server version>` (`bobos-sandbox:<version>-agno` for agno). Use the name the engine reports, for example `localhost/bobos-sandbox:0.2.0` for a local build. |
+| `BOBOS_SANDBOX_IMAGE` | Image of the `default` environment, and the base of environments with `packages`. Default `ghcr.io/bob-sandbox/bobos-sandbox:<server version>` (`bobos-sandbox:<version>-agno` for agno). Use the name the engine reports, for example `localhost/bobos-sandbox:<version>` for a local build. |
 | `BOBOS_ALLOW_VERSION_MISMATCH=1` | Allow a sandbox image whose version label differs from the server's. |
 | `BOBOS_MAX_SANDBOXES` | Running turns (sandboxes) at most, default 8. A turn beyond it is refused with HTTP 429 `too_many_sandboxes`. |
 | `BOBOS_DEPLOYMENT_POLL_SECONDS` | How often the server looks for scheduled deployments that are due, default 15. |

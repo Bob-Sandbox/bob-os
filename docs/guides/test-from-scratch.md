@@ -1,6 +1,6 @@
 # Test everything from scratch
 
-This guide is a complete manual test of Bob OS 0.2.0 on one machine. You start a new local server next to any stack you already have, log in with the CLI, create agents and environments, run sessions with real Bob, use the console, and remove everything again. It takes about 45 minutes and costs less than 1 Bobcoin (Bob's unit of cost).
+This guide is a complete manual test of Bob OS on one machine. You start a new local server next to any stack you already have, log in with the CLI, create agents and environments, run sessions with real Bob, use the console, and remove everything again. It takes about 45 minutes and costs less than 1 Bobcoin (Bob's unit of cost).
 
 The guide has eleven parts. Each part ends with what you should see. When you see something else, look it up in [If something fails](#if-something-fails). Without a Bob API key, run the [free dry run with fake Bob](#a-free-dry-run-with-fake-bob) instead.
 
@@ -8,7 +8,7 @@ The guide has eleven parts. Each part ends with what you should see. When you se
 
 | Item | Check |
 |---|---|
-| A checkout of this repository on `main` | `git log -1 --oneline` in the checkout. `cat VERSION` prints `0.2.0`. |
+| A checkout of this repository on `main` | `git log -1 --oneline` in the checkout. `cat VERSION` prints the version under test, written `<version>` below. |
 | Node 22 or later | `node --version` |
 | Podman, running, with compose | `podman info` and `podman compose version` print no error. |
 | Read access to the published images | `podman login ghcr.io -u <your-github-user>` with a token that has `read:packages`. Or use `--build` in Part 2. |
@@ -25,7 +25,7 @@ Build the CLI from the checkout and put `bobos` on your PATH. This replaces a `b
 cd cli && npm ci && npm run build && npm link && cd ..
 ```
 
-`bobos --cli-version` prints `0.2.0`.
+`bobos --cli-version` prints the content of `VERSION`.
 
 ## Part 2: Start a new stack
 
@@ -38,8 +38,8 @@ bobos local up --stack test --port 7711
 You see the steps on stderr, then:
 
 ```text
-· Stack: test. Engine: podman (docker-compose). Port: 7711. Version: 0.2.0.
-· Pulling ghcr.io/bob-sandbox/bobos-server:0.2.0
+· Stack: test. Engine: podman (docker-compose). Port: 7711. Version: <version>.
+· Pulling ghcr.io/bob-sandbox/bobos-server:<version>
 ...
 · Starting the stack (Postgres, migrate, server)
 · Waiting for http://127.0.0.1:7711/v1/health
@@ -68,8 +68,8 @@ bobos status
 
 ```text
 Server:         local-test · http://127.0.0.1:7711
-Version:        0.2.0
-Sandbox image:  ghcr.io/bob-sandbox/bobos-sandbox:0.2.0
+Version:        <version>
+Sandbox image:  ghcr.io/bob-sandbox/bobos-sandbox:<version>
 Backend:        native
 Stack:          test
 Engine:         ok
@@ -111,7 +111,7 @@ grep '^BOBOS_API_TOKEN=' "$(bobos local path --stack test -o table)/.env" | cut 
 ```
 
 ```text
-Success: Logged in to http://127.0.0.1:7711 as server "local-test" (version 0.2.0). It is now the current server.
+Success: Logged in to http://127.0.0.1:7711 as server "local-test" (version <version>). It is now the current server.
 ```
 
 ## Part 5: Secrets
