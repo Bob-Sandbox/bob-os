@@ -59,15 +59,15 @@ const NEW_PROJECT = "\u0000new";
 const PROJECT_NAME = /^[a-z0-9](?:-?[a-z0-9])*$/;
 
 /** The project list of the installation key: switches the project of the console. */
-function ProjectSwitcher({ caller, onSwitch }: { caller: Caller; onSwitch: (project: string) => void }) {
+function ProjectSwitcher({ caller, onSwitch, inStatusBar = false }: { caller: Caller; onSwitch: (project: string) => void; inStatusBar?: boolean }) {
   const api = useApi();
   const projects = useAsync(() => api.projects(), [caller.project]);
   const [creating, setCreating] = useState(false);
   const live = (projects.data ?? []).filter((p) => !p.archived);
   const names = live.some((p) => p.name === caller.project) ? live.map((p) => p.name) : [caller.project, ...live.map((p) => p.name)];
   return (
-    <div className="project-switch">
-      <span className="sidebar-label">Project</span>
+    <div className={inStatusBar ? "statusbar-item statusbar-project" : "project-switch"}>
+      {inStatusBar ? "Project" : <span className="sidebar-label">Project</span>}
       <Select
         value={caller.project}
         onChange={(v) => (v === NEW_PROJECT ? setCreating(true) : onSwitch(v))}
@@ -111,7 +111,7 @@ function NewProjectDialog({ onClose, onCreated }: { onClose: () => void; onCreat
   );
 }
 
-function StatusBar({ onSignOut }: { onSignOut: () => void }) {
+function StatusBar({ onSignOut, onSwitchProject }: { onSignOut: () => void; onSwitchProject: (project: string) => void }) {
   const { health, error } = useHealth();
   const caller = useContext(CallerContext);
   const ok = health && health.database === "ok" && health.engine === "ok";
@@ -122,7 +122,9 @@ function StatusBar({ onSignOut }: { onSignOut: () => void }) {
         {error ? "Bob OS is not reachable" : health ? (ok ? "Healthy" : `Database ${health.database}, engine ${health.engine}`) : "Checking…"}
       </span>
       {health && <span className="statusbar-item mono">Bob OS {health.version}</span>}
-      {hasMembers(caller) && <span className="statusbar-item" title="Project">Project <span className="mono">{caller.project}</span></span>}
+      {hasMembers(caller) && (canManageProjects(caller)
+        ? <ProjectSwitcher caller={caller} onSwitch={onSwitchProject} inStatusBar />
+        : <span className="statusbar-item" title="Project">Project <span className="mono">{caller.project}</span></span>)}
       {hasMembers(caller) && <span className="statusbar-item" title="Member">{caller.installation ? "installation key" : `${caller.member.name} · ${caller.role}`}</span>}
       {health?.project && <span className="statusbar-item statusbar-optional mono" title="Stack">{health.project}</span>}
       {health?.backend && <span className="statusbar-item statusbar-optional">{health.backend} sandboxes</span>}
@@ -193,7 +195,7 @@ export function Layout({ children, caller, onSignOut, onSwitchProject }: { child
         </div>
       </nav>
       <main className="main">{children}</main>
-      <StatusBar onSignOut={onSignOut} />
+      <StatusBar onSignOut={onSignOut} onSwitchProject={onSwitchProject} />
     </div>
   );
 }

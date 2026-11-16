@@ -120,6 +120,9 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 .statusbar-spacer { flex: 1; }
 .statusbar-button { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; border-radius: 2px; }
 .statusbar-button:hover { background: var(--status-bar-hover); }
+/* The project list in the status bar: the trigger looks like the other items of the bar. */
+.statusbar-project .select-trigger { height: 20px; min-height: 0; padding: 0 4px; box-shadow: none; border: 0; border-radius: 2px; background: transparent; color: inherit; font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12px; gap: 4px; }
+.statusbar-project .select-trigger:hover { background: var(--status-bar-hover); }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
 .status-dot.good { background: var(--status-good); }
 .status-dot.warn { background: var(--status-warn); }
