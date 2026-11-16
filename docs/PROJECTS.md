@@ -55,7 +55,7 @@ The server compares the installation key in constant time. It stores a project k
 | Start a session | yes | yes |
 | Fork any session of the project (the fork is the caller's session, with the caller's secrets) | yes | yes |
 | Send a message to a session, or push its branch | only the member who started it | only the member who started it |
-| Interrupt a session, answer its approvals, archive or delete it, stop its sandbox | only sessions they started | every session |
+| Interrupt or restart a session, answer its approvals, archive or delete it, stop its sandbox (a restart with a message: only the member who started it) | only sessions they started | every session |
 | List, create and revoke the keys of the project | no | yes |
 | Apply a deployment (and become its owner) | yes | yes |
 | Pause, unpause, run now and archive a deployment | only deployments they own | every deployment |

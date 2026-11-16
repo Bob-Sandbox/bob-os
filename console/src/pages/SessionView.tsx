@@ -12,6 +12,7 @@ import { followEvents, type StreamStatus } from "../lib/sse";
 import { applyEvent, emptyTranscript, reasonText, refusalText, toolSummary, type Item, type PlanEntry, type Transcript } from "../lib/transcript";
 import { ACCESS_LABELS } from "../lib/memory";
 import { ForkSessionDialog } from "./Sessions";
+import { RestartDialog } from "./RestartDialog";
 
 type Tab = "transcript" | "changes" | "log" | "raw";
 
@@ -311,6 +312,8 @@ function TranscriptItem({ item, session, pending, onSession }: { item: Item; ses
           </span>
         </div>
       );
+    case "agent_version":
+      return <div className="divider"><span>Agent version {item.from ?? "?"} → {item.to ?? "?"} from the next turn</span></div>;
   }
 }
 
@@ -607,7 +610,7 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
   const navigate = useNavigate();
   const noArchive = steerBlock(caller, session);
   const noDelete = deleteBlock(caller, session);
-  const [confirm, setConfirm] = useState<"push" | "archive" | "delete" | "fork">();
+  const [confirm, setConfirm] = useState<"push" | "archive" | "delete" | "fork" | "restart">();
   const ws = result?.workspace ?? {};
   const files = ws.changed_files ?? [];
   const usage = session.usage ?? {};
@@ -681,6 +684,8 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
         <div className="side-actions">
           <Button onClick={() => setConfirm("push")} disabled={!free || !session.repository || readOnly || !!noPush} title={!session.repository ? "The session has no repository" : readOnly ? "The session is read-only (push rule off)" : noPush ?? (!free ? "Wait until the session is idle" : "")}>Push branch</Button>
           <Button onClick={() => setConfirm("fork")} disabled={!free && session.state !== "ended"} title={!free && session.state !== "ended" ? "Wait until the session is idle" : "A new session from a copy of this one"}>Fork</Button>
+          <Button onClick={() => setConfirm("restart")} disabled={session.state === "ended" || !!noArchive}
+            title={noArchive ?? "Stop the turn, clear a stuck run, and optionally move to another agent version"}>Restart</Button>
           <Button variant="danger" onClick={() => setConfirm("archive")} disabled={session.state === "ended" || !!noArchive} title={noArchive}>Archive</Button>
           {!noDelete && <Button variant="danger" onClick={() => setConfirm("delete")}>Delete</Button>}
         </div>
@@ -694,6 +699,7 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
         </Confirm>
       )}
       {confirm === "fork" && <ForkSessionDialog session={session} onClose={() => setConfirm(undefined)} />}
+      {confirm === "restart" && <RestartDialog session={session} onSession={onSession} onClose={() => setConfirm(undefined)} />}
       {confirm === "archive" && (
         <Confirm title="Archive the session" confirmLabel="Archive" danger onClose={() => setConfirm(undefined)} onConfirm={async () => onSession(await api.archiveSession(session.id))}>
           Archiving ends the session for good. A running turn is stopped, and the sandbox and its workspace are removed. The event log and the last result, with its patch, stay readable.

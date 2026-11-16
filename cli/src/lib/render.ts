@@ -144,6 +144,8 @@ export function formatEvent(ev: SessionEvent): string | undefined {
       return chalk.dim(`· forked from session ${d.from_session ?? "?"} at event ${d.from_seq ?? "?"}`);
     case "session.forked_to":
       return chalk.dim(`· forked to session ${d.to_session ?? "?"}`);
+    case "session.agent_version":
+      return chalk.dim(`· agent version ${d.from ?? "?"} -> ${d.to ?? "?"}`);
     case "memory.conflict":
       return chalk.yellow(`! memory ${d.store ?? "?"}: conflict on ${d.path ?? "?"}; the store changed first and keeps its version`);
     case "agent.message_delta":

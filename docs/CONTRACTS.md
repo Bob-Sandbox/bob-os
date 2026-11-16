@@ -250,6 +250,7 @@ The run object: `{"id": "drun_...", "deployment", "trigger": "schedule|manual", 
 | `GET /v1/sessions/{id}/result` | | `{"session": {...}, "answer", "usage", "workspace": {...section 2...}}` (`?patch=false` leaves out the patch) |
 | `POST /v1/sessions/{id}/push` | | starts the `/bobos:push` control turn, which pushes the session branch through the git proxy; the session object. 409 `no_repository` without a repository, 409 `push_not_allowed` with push rule `off`. |
 | `POST /v1/sessions/{id}/fork` | `{"agent_version"?: <n> \| "latest", "environment"?, "title"?, "message"?, "empty"?: bool}` (no body is `{}`) | the new session object, started by the caller (any member of the project). Below. |
+| `POST /v1/sessions/{id}/restart` | `{"agent_version"?: <n> \| "latest", "message"?}` (no body is `{}`) | the session object. Below. |
 | `POST /v1/sessions/{id}/archive` | | the session object, `state: ended` |
 | `DELETE /v1/sessions/{id}` | | 204. Removes the session for good: its sandbox resources, Agno's runs of it, its events and the session itself. A session that is not ended is archived first, so a stream sees it end. Afterwards every call on it is a 404. Its usage stays in `GET /v1/usage`: the delete keeps the counts and the cost by agent, member and day, without any content. 409 `session_busy` while an archived turn is still stopping. 500 `delete_failed` when the sandbox resources cannot be removed: the session stays archived, and the delete can be sent again. The agno backend does not remove its checkpoints. |
 
@@ -269,7 +270,7 @@ The session object:
   "id": "sesn_...", "title": "...", "agent": "pr-reviewer", "agent_version": 3,
   "environment": "default", "repository": {"url": "...", "ref": "main", "push": "branches"},
   "state": "running|idle|ended",
-  "reason": "end_turn|awaiting_approval|limit|interrupted|error|archived|null",
+  "reason": "end_turn|awaiting_approval|limit|interrupted|error|restarted|archived|null",
   "pending_approvals": [{"id": "...", "tool": "execute_command", "input": {...}}],
   "turns": 2, "usage": {"total_cost": 1.2},
   "forked_from": null | {"session": "sesn_...", "seq": 40},
@@ -280,6 +281,15 @@ The session object:
 A turn runs in the background on the server. The session keeps running when the client disconnects. If the server restarts during a turn, the session becomes `idle` with reason `error` or resumes the turn; it never stays `running` forever.
 
 When a turn fails on the server (not in Bob), Bob OS cancels the turn's run in the runner and reads it to its end before the session becomes `idle (error)`. The runner then stores the run as cancelled and removes the turn's sandbox containers; the workspace volumes and Bob's conversation stay. A run that the runner still holds in flight while the session is idle is a stale run (an older server left it after a failed turn). A new message clears it and starts the turn; `interrupt` and `POST /v1/sandboxes/{id}/stop` on the idle session clear it too.
+
+A restart continues the same session (SPEC.md, "Restart"):
+
+1. A live turn (running, or waiting for an approval) is interrupted, and the server waits up to 60 s for it to end. A run that no turn of this server holds is ended as an error.
+2. A stale run is cleared as for `interrupt` (above): the runner settles the runs it holds in flight and removes the session's leftover containers. The volumes stay.
+3. With `agent_version` (a positive integer, or `"latest"` for the agent's current version), the session's `agent_version` changes for the next turns, and `session.agent_version` is logged. The same version logs nothing. 404 `not_found` for a version the agent does not have, 409 `agent_archived` for `"latest"` of an archived agent.
+4. `session.state` `{"state": "idle", "reason": "restarted"}`, with `pending_approvals` empty. With `message`, a turn starts at once, as for `POST /v1/sessions/{id}/messages`.
+
+The starter or an admin can restart (403 `forbidden` for another member). With `message`, only the starter can, as for messages. 409 `session_ended` for an archived session (fork it instead, while its volumes exist). 409 `session_busy` while another restart of the session runs, or when the turn did not stop in time. While a restart runs, a new turn of the session is a 409 `session_busy`. The workspace, Bob's conversation, the event log, `turns` and `usage` stay.
 
 ### Events
 
@@ -302,6 +312,7 @@ Each event: `{"seq": 12, "session_id": "...", "type": "...", "created_at": "..."
 | `session.error` | `{"message"}` |
 | `session.forked` | `{"from_session", "from_seq"}`: the first event of a fork. `from_seq` is the source's last event at the fork. |
 | `session.forked_to` | `{"to_session", "from_seq"}`: in the source, after a fork was made from it. Not in an ended source. |
+| `session.agent_version` | `{"from", "to"}`: a restart moved the session to another agent version, from the next turn. |
 | `repository.pushed` | `{"refs": [{"ref", "old", "new", "created"}], "repository", "turn"}`: the git proxy forwarded a push and the git host reported each ref as updated. `new` is all zeros for a deleted ref (push rule `all`). |
 | `repository.push_refused` | `{"refs": [{"ref", "old", "new", "created"}], "reason", "repository", "turn"}`: the push rule refused a push; nothing went to the git host. `refs` is empty when the push was refused before git sent its ref list (push rule `off`). `reason` starts with `Bob OS:`. |
 | `repository.pull_request` | `{"number", "url", "title", "head", "base", "repository", "turn"}`: the git host created a pull request (`bobos-pr create`). |

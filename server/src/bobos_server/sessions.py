@@ -5,6 +5,7 @@ State machine: `running` (a turn works) / `idle` with a reason / `ended`.
   approval request             running  -> idle (awaiting_approval); the turn stays live
   decision (last pending)      idle (awaiting_approval) -> running
   turn ends                    running  -> idle (end_turn | limit | interrupted | error)
+  restart                      idle|running -> idle (restarted); a live turn is interrupted first
   archive                      any      -> ended (archived)
   fork                         a new session, idle, from an idle or archived one with its volumes
 The event log is gap-free per session: each append takes the next `seq` under a lock on the
@@ -364,6 +365,8 @@ class SessionManager:
         self._clearing: set[str] = set()
         # Sessions whose volumes are being copied to a fork: no turn starts and no archive runs.
         self._forking: dict[str, int] = defaultdict(int)
+        # Sessions being restarted: no other turn starts until the restart has set the session idle.
+        self._restarting: set[str] = set()
         # The runner's own tool call id of each pending approval, by session and approval id. It is
         # kept raw, in memory only: stored events and pending_approvals carry the redacted form,
         # which may not match what the runner waits for.
@@ -522,6 +525,8 @@ class SessionManager:
             raise ApiError(409, "session_busy", "A stale run of the session is being cleared; send again in a moment")
         if self._forking.get(session_id):
             raise ApiError(409, "session_busy", "The session is being forked; try again in a moment")
+        if session_id in self._restarting:
+            raise ApiError(409, "session_busy", "The session is being restarted; send again in a moment")
         self._check_capacity(session_id)
 
         def redacted(row: dict) -> tuple[list, dict]:
@@ -684,6 +689,75 @@ class SessionManager:
             raise ApiError(429, "too_many_sandboxes",
                            f"The server already runs {live} sandboxes, its limit (BOBOS_MAX_SANDBOXES={limit}). "
                            "Wait until a turn ends, or stop one with: bobos sandboxes stop <session>")
+
+    async def restart(self, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Continue a session in place (CONTRACTS section 3): stop a live turn, clear a stale run in
+        the runner (`clear_stale_run`), optionally move the session to another agent version, and
+        leave it `idle (restarted)`. With `message`, a turn starts at once. The workspace and Bob's
+        conversation are kept."""
+        version = body.get("agent_version")
+        if version is not None and version != "latest" and (type(version) is not int or version < 1):
+            raise ApiError(422, "invalid_request", 'agent_version must be a positive integer or "latest"')
+        message = body.get("message")
+        if message is not None and (not isinstance(message, str) or not message.strip()):
+            raise ApiError(422, "invalid_request", "message must be text")
+        if message is not None and message.startswith(PUSH):
+            raise ApiError(422, "invalid_request", f"Messages that start with {PUSH} are control messages; use push")
+        row = await self._row(session_id)
+        if row["state"] == "ended" or session_id in self._archiving:
+            raise ApiError(409, "session_ended", "The session is archived and its volumes are gone; "
+                                                 "fork it while its volumes exist, or start a new session")
+        if session_id in self._restarting:
+            raise ApiError(409, "session_busy", "The session is already being restarted")
+        self._restarting.add(session_id)  # no other turn starts until the session is idle (restarted)
+        try:
+            if row["run_id"] is not None:
+                await self._stop_turn(row)
+            await self.clear_stale_run(session_id)
+            row = await self._row(session_id)
+            if row["state"] == "ended":
+                raise ApiError(409, "session_ended", "The session was archived during the restart")
+            if row["run_id"] is not None:
+                raise ApiError(409, "session_busy", "The turn did not stop in time; restart the session again")
+            new_version = row["agent_version"]
+            if version is not None:
+                new_version, _ = await db.off_loop(self.agents.resolve, row["project"], row["agent"],
+                                                   None if version == "latest" else version)
+
+            def change(current: dict) -> tuple[list, dict]:
+                if current["run_id"] is not None or current["state"] == "ended":
+                    raise ApiError(409, "session_busy", "The session changed during the restart; restart it again")
+                items: list[tuple[str, dict]] = []
+                updates: dict[str, Any] = {"state": "idle", "reason": "restarted", "pending_approvals": []}
+                if new_version != current["agent_version"]:
+                    items.append(("session.agent_version", {"from": current["agent_version"], "to": new_version}))
+                    updates["agent_version"] = new_version
+                items.append(("session.state", {"state": "idle", "reason": "restarted"}))
+                return items, updates
+
+            row = await self._append(session_id, [], fn=change)
+        finally:
+            self._restarting.discard(session_id)
+        if message is None:
+            return public(row)
+        request = await self._request(row, message, str(uuid4()))
+        return await self._start_turn(row, request, kind="message", user_text=message)
+
+    async def _stop_turn(self, row: dict[str, Any]) -> None:
+        """Interrupt the session's live turn and wait for it to end. A turn that no task of this
+        server runs any more is ended as an error, so its run can be cleared."""
+        session_id = row["id"]
+        request = self._requests.get(session_id)
+        if request is None or request.run_id != row["run_id"]:
+            await self._fail_live(row, "The turn was not live on this server; the restart ended it")
+            return
+        await self.interrupt(session_id)
+        task = self._tasks.get(session_id)
+        if task is not None and not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), ARCHIVE_WAIT_SECONDS)
+            except (asyncio.TimeoutError, Exception):
+                pass
 
     def _check_free(self, row: dict) -> None:
         if row["state"] == "ended" or row["id"] in self._archiving:

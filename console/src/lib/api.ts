@@ -155,6 +155,8 @@ export class Api {
   archiveSession = (id: string) => this.post<Session>(`/v1/sessions/${enc(id)}/archive`);
   /** A new session from a copy of this one: its workspace and, unless `empty`, Bob's conversation. */
   forkSession = (id: string, body: ForkSession) => this.post<Session>(`/v1/sessions/${enc(id)}/fork`, body);
+  /** Continue the session in place: stop its turn, clear a stuck run, optionally change its agent version. */
+  restartSession = (id: string, body: RestartSession) => this.post<Session>(`/v1/sessions/${enc(id)}/restart`, body);
   /** Removes the session for good: its events, result and workspace. The server answers 204. */
   deleteSession = (id: string) => this.del<void>(`/v1/sessions/${enc(id)}`);
 
@@ -389,6 +391,11 @@ export interface ForkSession {
   title?: string;
   message?: string;
   empty?: boolean;
+}
+
+export interface RestartSession {
+  agent_version?: number | "latest";
+  message?: string;
 }
 
 export interface NewSession {

@@ -257,6 +257,32 @@ export function registerSessions(program: Command): void {
       }),
     );
 
+  sessions
+    .command("restart <id>")
+    .description("Continue a session in place: stop its turn, clear a stuck run, optionally move it to another agent version")
+    .option("--agent-version <n>", "the agent version for the next turns: a number, or latest (default: keep the session's)")
+    .option("-m, --message <text>", "a message: a turn starts at once (only the member who started the session)")
+    .option("--connect", "attach to the session at once")
+    .action(
+      act(async (id: string, opts, cmd: Command) => {
+        const body: Record<string, unknown> = {};
+        if (opts.agentVersion !== undefined) {
+          const v = String(opts.agentVersion);
+          if (v !== "latest" && !/^[1-9][0-9]*$/.test(v)) throw new Error(`Invalid --agent-version ${v}: use a number or latest.`);
+          body.agent_version = v === "latest" ? "latest" : Number(v);
+        }
+        if (opts.message !== undefined) body.message = opts.message;
+        const client = clientOf(cmd);
+        const s = await client.post<Session>(`/v1/sessions/${enc(id)}/restart`, body);
+        if (opts.connect) {
+          info(chalk.dim(`Restarted session ${id}.`));
+          return connect(client, cmd, s.id);
+        }
+        const version = s.agent_version !== undefined ? `, ${s.agent} version ${s.agent_version}` : "";
+        reportMutation(cmd, s, `Restarted session ${chalk.bold(s.id)} (${stateText(s)}${version}).`);
+      }),
+    );
+
   sessions.command("interrupt <id>").description("Stop the current turn").action(sessionAction("/interrupt", "Interrupted"));
   sessions.command("push <id>").description("Push the session's branch to the repository").action(sessionAction("/push", "Pushing the branch of"));
   sessions.command("archive <id>").description("End a session for good; its events stay readable").action(sessionAction("/archive", "Archived"));
