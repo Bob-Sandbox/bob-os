@@ -105,9 +105,10 @@ export function AgentEditor() {
   const errorField = serverError ? agentFieldOf(serverError.message) : undefined;
   const errors: AgentErrors = { ...checks, ...(view === "form" ? invalid : {}), ...(errorField ? { [errorField]: serverError!.message } : {}) };
   const general = serverError && !errorField ? serverError : undefined;
-  const canSave = !!current && validName(current) && !blocked && !needsBody && !apply.busy && (!editing || dirty)
-    // The dry run said no, or that nothing changes: wait for the next edit.
-    && !dry.error && dry.result?.action !== "unchanged";
+  // Save follows the dry run: an agent opened from an older version, or an archived one, can be
+  // stored again with no edit; "unchanged" or an error keeps it off until the next edit.
+  const canSave = !!current && validName(current) && !blocked && !needsBody && !apply.busy
+    && !dry.checking && !!dry.result && dry.result.action !== "unchanged";
 
   const edited = () => apply.setError(undefined);
   const changeForm = (p: AgentPayload) => {
@@ -193,6 +194,7 @@ export function AgentEditor() {
           {files && (
             <>
               {parsed.error && <Notice tone="error"><div className="notice-text mono">{parsed.error.message}</div></Notice>}
+              {Object.values(checks).map((c) => <Notice key={c} tone="error"><div className="notice-text">{c}</div></Notice>)}
               {editing && parsed.payload && parsed.payload.manifest.name !== id && (
                 <Notice tone="warning">The name in agent.md is <span className="mono">{String(parsed.payload.manifest.name)}</span>. Save creates or updates that agent, not <span className="mono">{id}</span>.</Notice>
               )}

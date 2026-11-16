@@ -70,10 +70,16 @@ export function Segmented<T extends string>({ value, onChange, options, label, d
  * A titled part of a form that can fold. `side` puts the title and help in a column on the
  * left, beside the fields; without it the help sits under the title and the fields below.
  */
-export function Section({ title, hint, optional, summary, defaultOpen = true, side, children }: {
-  title: string; hint?: ReactNode; optional?: boolean; summary?: ReactNode; defaultOpen?: boolean; side?: boolean; children: ReactNode;
+export function Section({ title, hint, optional, summary, defaultOpen = true, side, error, children }: {
+  title: string; hint?: ReactNode; optional?: boolean; summary?: ReactNode; defaultOpen?: boolean; side?: boolean;
+  /** A field of the section has an error: the section opens to show it. */
+  error?: boolean;
+  children: ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(defaultOpen || !!error);
+  useEffect(() => {
+    if (error) setOpen(true);
+  }, [error]);
   const id = useId();
   const head = (
     <div className="form-section-head">

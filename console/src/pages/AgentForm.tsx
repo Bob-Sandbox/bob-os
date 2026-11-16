@@ -42,7 +42,7 @@ export function AgentForm({ value, onChange, editing, errors, onInvalid, secretN
 
   return (
     <div className="agent-form">
-      <Section title="Basics" hint="The agent's name, what it is for, and how it works.">
+      <Section title="Basics" error={has("name", "description", "instructions")} hint="The agent's name, what it is for, and how it works.">
         <FormField label="Agent name" error={errors.name}
           hint={editing ? "An agent cannot be renamed. A new name in agent.md makes a new agent." : "Lowercase letters, digits and dashes. It is the agent's id."}>
           <input value={asText(m.name)} onChange={(e) => set("name", e.target.value)} placeholder="Enter agent name" spellCheck={false} readOnly={editing} aria-invalid={!!errors.name} />
@@ -57,7 +57,7 @@ export function AgentForm({ value, onChange, editing, errors, onInvalid, secretN
         </FormField>
       </Section>
 
-      <Section title="Tools and approval" hint="What Bob can do in a session, and who decides on a risky action."
+      <Section title="Tools and approval" error={has("groups", "approval", "mode")} hint="What Bob can do in a session, and who decides on a risky action."
         defaultOpen={!!groups || m.approval === "auto" || !!mode || has("groups", "approval", "mode")}
         summary={<>{groups ? `${groups.length} tool groups` : "All tool groups"} · approval {asText(m.approval) || "ask"}{mode ? ` · starts in ${mode}` : ""}</>}>
         <FormField label="Tool groups" group error={errors.groups} hint={groups ? <button type="button" className="link-btn" onClick={() => set("groups", undefined)}>Allow all groups</button> : "All groups are on. Turn one off to limit the agent."}>
@@ -83,7 +83,7 @@ export function AgentForm({ value, onChange, editing, errors, onInvalid, secretN
         </FormField>
       </Section>
 
-      <Section title="Limits" optional hint="Stop a session that runs too long or costs too much."
+      <Section title="Limits" error={has("max_turns", "max_cost", "limits")} optional hint="Stop a session that runs too long or costs too much."
         defaultOpen={m.limits !== undefined || has("max_turns", "max_cost", "limits")}
         summary={m.limits ? [limitText("max_turns") && `${limitText("max_turns")} turns`, limitText("max_cost") && `${limitText("max_cost")} Bobcoins`].filter(Boolean).join(" · ") : "None"}>
         <div className="field-pair">
@@ -96,7 +96,7 @@ export function AgentForm({ value, onChange, editing, errors, onInvalid, secretN
         </div>
       </Section>
 
-      <Section title="Secrets" optional hint="Vault secrets that the sandbox gets as environment variables."
+      <Section title="Secrets" error={has("secrets")} optional hint="Vault secrets that the sandbox gets as environment variables."
         defaultOpen={secrets.length > 0 || has("secrets")} summary={secrets.length ? secrets.join(", ") : "None"}>
         <FormField label="Secret names" optional error={errors.secrets} hint="One name per line, such as GITHUB_TOKEN.">
           <LinesField value={secrets} onChange={(v) => set("secrets", v.length ? v : undefined)} placeholder={"GITHUB_TOKEN"} />
@@ -104,7 +104,7 @@ export function AgentForm({ value, onChange, editing, errors, onInvalid, secretN
         <NamePicks names={secretNames} chosen={secrets} onAdd={(n) => set("secrets", [...secrets, n])} label="In the vault:" />
       </Section>
 
-      <Section title="MCP servers and hooks" optional hint="Tools from MCP servers, and commands that run on Bob's events. Written as YAML, as in agent.md."
+      <Section title="MCP servers and hooks" error={has("mcp_servers", "hooks")} optional hint="Tools from MCP servers, and commands that run on Bob's events. Written as YAML, as in agent.md."
         defaultOpen={m.mcp_servers !== undefined || m.hooks !== undefined || has("mcp_servers", "hooks")}
         summary={[count(m.mcp_servers, "MCP server"), count(m.hooks, "hook event")].filter(Boolean).join(" · ") || "None"}>
         <FormField label="MCP servers" optional error={errors.mcp_servers} hint={<>Server name, then <code>url</code> (and <code>headers</code>) or <code>command</code> and <code>args</code>. <code>{"${NAME}"}</code> is replaced with a secret.</>}>
@@ -117,7 +117,7 @@ export function AgentForm({ value, onChange, editing, errors, onInvalid, secretN
         </FormField>
       </Section>
 
-      <Section title="Files" optional hint="Skills, subagents, rules, hook scripts and modes: the other files of the agent folder."
+      <Section title="Files" error={has("files")} optional hint="Skills, subagents, rules, hook scripts and modes: the other files of the agent folder."
         defaultOpen={fileList.length > 0 || has("files")} summary={fileList.length ? `${fileList.length} files` : "None"}>
         {errors.files && <span className="field-hint error-text" role="alert">{errors.files}</span>}
         {fileList.length > 0 ? (

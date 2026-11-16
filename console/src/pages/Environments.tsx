@@ -222,9 +222,10 @@ export function EnvironmentEditor() {
   const errors: EnvErrors = { ...checks, ...(errorField ? { [errorField]: serverError!.message } : {}) };
   const general = serverError && !errorField ? serverError : undefined;
   const stop = block ?? fixed;
-  const canSave = !!current && validEnvName(current) && !Object.keys(checks).length && !stop && !apply.busy && (!editing || dirty)
-    // The dry run said no, or that nothing changes: wait for the next edit.
-    && !dry.error && dry.result?.action !== "unchanged";
+  // Save follows the dry run: an archived environment, or one whose build failed, can be applied
+  // again with no edit; "unchanged" or an error keeps it off until the next edit.
+  const canSave = !!current && validEnvName(current) && !Object.keys(checks).length && !stop && !apply.busy
+    && !dry.checking && !!dry.result && dry.result.action !== "unchanged";
 
   const changeSpec = (s: Record<string, unknown>) => {
     setSpec(s);
@@ -300,6 +301,7 @@ export function EnvironmentEditor() {
           {text !== undefined && (
             <>
               {parsed.error && <Notice tone="error"><div className="notice-text mono">{parsed.error.message}</div></Notice>}
+              {Object.values(checks).map((c) => <Notice key={c} tone="error"><div className="notice-text">{c}</div></Notice>)}
               <div className="editor">
                 <textarea className="editor-text mono" value={text} spellCheck={false} aria-label="Environment YAML" onChange={(e) => changeText(e.target.value)} />
               </div>

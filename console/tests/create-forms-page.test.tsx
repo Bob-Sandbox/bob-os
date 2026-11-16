@@ -150,6 +150,30 @@ describe("the new-agent form", () => {
   });
 });
 
+describe("the agent File view", () => {
+  it("says why Create is off when agent.md has a bad name", async () => {
+    const api = fakeApi();
+    await render(api, "/agents/new?view=file");
+    await click([...host.querySelectorAll(".template-card")].find((c) => c.querySelector(".template-name")?.textContent === "hello")!);
+    const md = host.querySelector<HTMLTextAreaElement>("textarea[aria-label='Text of agent.md']")!;
+    await type(md, md.value.replace("name: hello", "name: My_Agent"));
+    await until(() => text().includes("Use 1 to 63 lowercase letters"));
+    expect(button("Create agent").disabled).toBe(true);
+  });
+
+  it("opens a folded section of the form when the server's error is about its field", async () => {
+    const api = fakeApi((p) => ((p.manifest.limits as { max_turns?: unknown } | undefined)?.max_turns === 0
+      ? new ApiError("limits.max_turns must be a positive integer", 422, "invalid_manifest") : plan()));
+    await render(api, "/agents/new?view=file");
+    await click([...host.querySelectorAll(".template-card")].find((c) => c.querySelector(".template-name")?.textContent === "hello")!);
+    const md = host.querySelector<HTMLTextAreaElement>("textarea[aria-label='Text of agent.md']")!;
+    await type(md, md.value.replace("name: hello", "name: hello\nlimits:\n  max_turns: 0"));
+    await until(() => text().includes("limits.max_turns must be a positive integer"));
+    await click(button("Fill in a form"));
+    await until(() => field("Max turns")?.querySelector("[role=alert]"));
+  });
+});
+
 describe("the agent edit form", () => {
   it("opens filled in, with Save off until something changes, and keeps what the form does not show", async () => {
     const api = fakeApi((p) => plan({ id: "pr-reviewer", version: p.manifest.approval === "auto" ? 4 : 3, action: p.manifest.approval === "auto" ? "update" : "unchanged", changes: p.manifest.approval === "auto" ? ["approval"] : [] }));
@@ -209,6 +233,18 @@ describe("the environment form", () => {
     await type(input<HTMLTextAreaElement>("npm"), "bad|name");
     await until(() => field("npm").querySelector("[role=alert]"));
     expect(button("Create environment").disabled).toBe(true);
+  });
+
+  it("applies an archived environment again with no edit, to restore it", async () => {
+    const api = fakeApi();
+    api.environment.mockResolvedValue({ name: "data", description: "Data.", image: "i", base_image: HEALTH.sandbox_image, status: "ready", network: { mode: "open" }, archived: true } as never);
+    api.applyEnvironment.mockImplementation(async (b, dry) => ({ name: String(b.name), action: "update", changes: ["archived"], image: "i", status: "ready", warnings: [], dry_run: dry || undefined }));
+    await render(api, "/environments/data/edit");
+    await until(() => text().includes("Save updates data"));
+    expect(button("Save").disabled).toBe(false);
+    await click(button("Save"));
+    await until(() => text().includes("environment page"));
+    expect(api.applyEnvironment).toHaveBeenLastCalledWith({ name: "data", description: "Data.", network: { mode: "open" } }, false);
   });
 
   it("opens an environment filled in, and a member cannot save", async () => {

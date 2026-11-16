@@ -31,7 +31,7 @@ export function EnvironmentForm({ value, onChange, editing, errors, sandboxImage
 
   return (
     <div className="env-form">
-      <Section side title="General" hint="What the environment is for. Sessions name it to run in it.">
+      <Section side title="General" error={has("name", "description")} hint="What the environment is for. Sessions name it to run in it.">
         <FormField label="Name" error={errors.name}
           hint={editing ? "An environment cannot be renamed." : "Lowercase letters, digits and dashes."}>
           <input value={text(value.name)} onChange={(e) => set("name", e.target.value)} placeholder="E.g. data-analysis" spellCheck={false} readOnly={editing} aria-invalid={!!errors.name} />
@@ -41,7 +41,7 @@ export function EnvironmentForm({ value, onChange, editing, errors, sandboxImage
         </FormField>
       </Section>
 
-      <Section side title="Networking" hint="What the sandbox can reach over the network.">
+      <Section side title="Networking" error={has("network")} hint="What the sandbox can reach over the network.">
         <FormField label="Outbound traffic" group error={net.mode === "restricted" ? undefined : errors.network}
           hint={net.mode === "restricted"
             ? "Only the hosts below, and Bob's own service hosts, on ports 80 and 443. DNS stays open."
@@ -56,7 +56,7 @@ export function EnvironmentForm({ value, onChange, editing, errors, sandboxImage
         )}
       </Section>
 
-      <Section side title="Packages" optional hint="Packages make the server build an image on top of the base image."
+      <Section side title="Packages" error={has("packages", "packages.apt", "packages.pip", "packages.npm")} optional hint="Packages make the server build an image on top of the base image."
         defaultOpen={!!pkgCount || has("packages", "packages.apt", "packages.pip", "packages.npm")} summary={pkgCount || "None"}>
         {errors.packages && <span className="field-hint error-text" role="alert">{errors.packages}</span>}
         {pkgs.map((p) => (
@@ -66,7 +66,7 @@ export function EnvironmentForm({ value, onChange, editing, errors, sandboxImage
         ))}
       </Section>
 
-      <Section side title="Variables and secrets" optional hint="Environment variables of the sandbox, and vault secrets that it gets as variables."
+      <Section side title="Variables and secrets" error={has("env", "secrets")} optional hint="Environment variables of the sandbox, and vault secrets that it gets as variables."
         defaultOpen={Object.keys(vars).length > 0 || secrets.length > 0 || has("env", "secrets")}
         summary={[Object.keys(vars).length && `${Object.keys(vars).length} variables`, secrets.length && `${secrets.length} secrets`].filter(Boolean).join(", ") || "None"}>
         <FormField label="Variables" optional group error={errors.env} hint="Names must not start with BOBOS_ or LD_.">
@@ -78,7 +78,7 @@ export function EnvironmentForm({ value, onChange, editing, errors, sandboxImage
         <NamePicks names={secretNames} chosen={secrets} onAdd={(n) => set("secrets", [...secrets, n])} label="In the vault:" />
       </Section>
 
-      <Section side title="Base image" optional hint="The image that sessions start from. It must contain Bob Shell and the Bob OS sandbox runner."
+      <Section side title="Base image" error={has("image")} optional hint="The image that sessions start from. It must contain Bob Shell and the Bob OS sandbox runner."
         defaultOpen={!!text(value.image) || has("image")} summary={text(value.image) ? <span className="mono">{text(value.image)}</span> : "The server's sandbox image"}>
         <FormField label="Image" optional error={errors.image} hint="Leave it empty to use the server's sandbox image. Build your own FROM that image.">
           <input className="mono" value={text(value.image)} onChange={(e) => set("image", e.target.value.trim())} placeholder={sandboxImage ?? "registry/name:tag"} spellCheck={false} />
