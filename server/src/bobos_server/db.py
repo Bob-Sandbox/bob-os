@@ -28,9 +28,11 @@ from sqlalchemy.engine import Engine
 
 SCHEMA = "bobos"
 metadata = MetaData(schema=SCHEMA)
-Json = JSON().with_variant(JSONB(), "postgresql")
+# Python None is stored as SQL NULL, not as the JSON value `null`: queries test the nullable JSON
+# columns with IS NULL (migration step 6 converted the `null` values that were stored before).
+Json = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
 
-# Schema version 5. The shapes of older versions are in migrations.py.
+# Schema version 6. The shapes of older versions are in migrations.py.
 projects = Table(
     "projects",
     metadata,
