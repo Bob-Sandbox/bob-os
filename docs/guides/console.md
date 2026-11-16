@@ -16,7 +16,9 @@ Your browser opens the console, signed in with the API token of the current serv
 
 `bobos console --print` prints the URL instead. The URL contains the token: do not share it. You can load that URL in a tab where the console is already open: the console signs in with the new token. For another local stack add `--stack <name>`, and for another server `--server <name>`.
 
-Without the CLI, open `<server-url>/console/` and paste the API token when the console asks for it. **Sign out**, at the bottom right, removes the token from the tab.
+Without the CLI, open `<server-url>/console/` and paste the token when the console asks for it: the installation key or your project key (see [Projects and members](projects-and-members.md)). **Sign out**, at the bottom right, removes the token from the tab.
+
+The status bar at the bottom shows the project and who you are: your member name and role, or `installation key`.
 
 ## Home
 
@@ -41,7 +43,7 @@ Keyboard shortcuts on Home:
 
 ## Sessions
 
-**Sessions** lists every session with its state, agent, turns and cost. **New session** asks for the agent, the environment, the repository and the first message. With a repository, it also asks what Bob can push, and it shows if the vault has a `GIT_TOKEN`.
+**Sessions** lists every session of the project with its state, agent, turns and cost. **Started by** names the member who started each session, and **Mine** shows only your own. **New session** asks for the agent, the environment, the repository and the first message. With a repository, it also asks what Bob can push, and it shows if the vault has a `GIT_TOKEN`.
 
 Open a session to work with it:
 
@@ -51,7 +53,8 @@ Open a session to work with it:
 - **Changes** shows the changed files and the diff, with **Download patch**.
 - **Event log** is the full log. **Follow new events** keeps it live.
 - **Raw JSON** shows the API data.
-- The box at the bottom sends the next message. **Interrupt** stops the running turn.
+- The box at the bottom sends the next message. **Interrupt** stops the running turn. Only the member who started the session can send messages. In a session that another member started, the box is replaced by the notice `Only <name> can send messages to this session.`
+- An action that your role does not allow is disabled, and its tooltip says who can do it. A refused call shows the server's message and does not sign you out.
 - The details panel, on the right, shows the session, the usage, the plan and the result, and has **Push branch** and **Archive**. **Details** at its top hides the panel and shows it again. The panel is shown when you open a session for the first time, and the browser remembers your choice for each session.
 
 ## Agents
@@ -76,15 +79,25 @@ Open a session to work with it:
 
 **Secrets** sets a secret (a name and a value), lists the names with the time of the last change, and deletes a secret. A value cannot be read back.
 
+The page has two lists. **My secrets** are your member secrets: only the sessions that you start use them. **Project secrets** are for every session of the project. **Store in** chooses the list for a new secret. A member sees the names of the project secrets and cannot change them. See [Secrets](secrets.md#project-secrets-and-member-secrets).
+
 ![The Secrets page in the Bob Light theme](../images/console-secrets-light.png)
 
 ## Usage
 
-**Usage** shows the cost and the sessions per day, and the cost per agent, as `bobos usage` does.
+**Usage** shows the cost and the sessions per day, and the cost per agent, as `bobos usage` does. **Cost per member** shows the cost of the last 14 days for each member who started sessions.
+
+## Members
+
+**Members** is for an admin of the project. It lists the keys of the project with their role, prefix, last use and status. **New key** asks for a name and a role. The console shows the token once, with **Copy**, and the `bobos login` command for the member. **Revoke** stops a key at once; its sessions and secrets stay.
+
+## Projects
+
+With the installation key, the menu has a **Project** list. It switches the console to another project. The browser tab keeps the choice. **New project…** at the end of the list creates a project. With a project key, the console works in that key's project and has no list.
 
 ## Platform
 
-**Platform** shows the server's status: API address, health, database, engine, version, sandbox image and backend, as `bobos status` does.
+**Platform** is shown only with the installation key. It shows the server's status: API address, health, database, engine, version, sandbox image and backend, as `bobos status` does.
 
 ## What the console cannot do
 

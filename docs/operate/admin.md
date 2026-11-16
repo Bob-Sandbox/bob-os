@@ -1,6 +1,6 @@
 # bobos-admin
 
-`bobos-admin` is the operator's tool. It is inside the server image and works on the database and the configuration directly, without the API, so it also works when the server does not start. This page shows each command, then the tasks: upgrade, back up and restore, rotate the vault key, rotate the API token.
+`bobos-admin` is the operator's tool. It is inside the server image and works on the database and the configuration directly, without the API, so it also works when the server does not start. This page shows each command, then the tasks: upgrade, back up and restore, rotate the vault key, rotate the installation key.
 
 Run the commands in the bundle folder, the one with `compose.yaml` and `.env`.
 
@@ -24,7 +24,7 @@ Checks the configuration, the database and its schema version, that the vault ke
 
 ```text
 ok    configuration: stack bobos, backend native, sandbox image ghcr.io/bob-sandbox/bobos-sandbox:0.2.0
-ok    database: reachable, schema version 2
+ok    database: reachable, schema version 3, 2 projects, 3 active keys
 ok    vault: 2 secrets open with BOBOS_VAULT_KEY
 ok    engine: podman-remote answers
 ok    sandbox image: ghcr.io/bob-sandbox/bobos-sandbox:0.2.0 present, version 0.2.0
@@ -36,8 +36,8 @@ A failed check starts with `FAIL`. The exit code is 0 only when every check pass
 
 ```text
 server 0.2.0
-schema needed 2
-schema in database: 2
+schema needed 3
+schema in database: 3
 ```
 
 `schema in database` is `none` for an empty database and `pre-0.2` for a database from before 0.2.
@@ -48,11 +48,22 @@ The container's health check. It asks `/v1/health` of the server in the same con
 
 ### `migrate [--wait <seconds>]`
 
-Creates or updates the database schema. It is safe to run again: `schema version 2 (already up to date)`. `--wait` retries while the database does not answer. The bundle's `migrate` service runs it before every server start.
+Creates or updates the database schema. It is safe to run again: `schema version 3 (already up to date)`. `--wait` retries while the database does not answer. The bundle's `migrate` service runs it before every server start, so an upgrade migrates the database by itself. Schema version 3 adds [projects and members](../guides/projects-and-members.md): the tables `projects` and `api_keys`, and a project on every secret, environment and session. The migration puts every existing row into the project `default` and loses nothing.
 
 ### `token create`
 
 Prints a new API token, for example `bobos_<43 characters>`. It does not change the running server: you put the value in `.env`.
+
+### `key create --project <name> --name <name> --role <admin|member>`
+
+Creates a key of a project and prints its token once, on stdout. Use it for the first admin of a project when no installation key is at hand. The project must exist and not be archived. The message goes to stderr:
+
+```text
+created key key_3f9a1c2b7d4e (admin) named dana in project payments; the token is shown only now:
+bobos_...
+```
+
+Give the token to the member, who logs in with `bobos login <url>`.
 
 ### `vault create-key`
 
@@ -64,9 +75,9 @@ Encrypts every secret again with a new key, in one transaction. `-` reads the ke
 
 ### `backup --out <file>` and `restore --in <file>`
 
-Write and read everything Bob OS keeps in the database: agents, environments, secrets, sessions and events (the Postgres schemas `bobos` and `agno`), in the `pg_dump` custom format. `-` means stdout or stdin. See [Back up and restore](#back-up-and-restore).
+Write and read everything Bob OS keeps in the database: projects, keys, agents, environments, secrets, sessions and events (the Postgres schemas `bobos` and `agno`), in the `pg_dump` custom format. `-` means stdout or stdin. See [Back up and restore](#back-up-and-restore).
 
-`token create` and `vault create-key` are the only commands that print a secret.
+`token create`, `key create` and `vault create-key` are the only commands that print a secret.
 
 ## Upgrade
 
@@ -110,7 +121,7 @@ podman compose run --rm migrate
 podman compose start server
 ```
 
-`restore` prints `restored -; schema version 2`. It replaces the content of both schemas in one transaction; if it fails, the database is unchanged. The second command brings an older backup to the current schema.
+`restore` prints `restored -; schema version 3`. It replaces the content of both schemas in one transaction; if it fails, the database is unchanged. The second command brings an older backup to the current schema.
 
 ## Rotate the vault key
 
@@ -143,11 +154,13 @@ podman compose start server
 
 Between steps 2 and 3, the server cannot read the secrets, so no turn starts. Running step 2 again with the same key is safe: `re-encrypted 0 secrets (2 were already under the new key)`.
 
-## Rotate the API token
+## Rotate the installation key
+
+The installation key is the token in `BOBOS_API_TOKEN`. The keys of the projects do not depend on it and keep working. To remove one member, revoke their key with `bobos keys revoke`; see [Projects and members](../guides/projects-and-members.md#remove-a-member).
 
 1. Create a token: `podman compose exec -T server bobos-admin token create`.
 2. Put it in `BOBOS_API_TOKEN` in `.env`.
 3. Restart the server: `podman compose up -d server`.
-4. Give the new token to every user. The old token stops working at once: the CLI shows `Missing or wrong bearer token`. Each user runs `bobos login <url> --name <name>` again.
+4. Give the new token to each person who holds the installation key. The old token stops working at once: the CLI shows `Missing or wrong bearer token`. Each of them runs `bobos login <url> --name <name>` again.
 
 On a local stack, run `bobos local up` after step 3. It reads the new token from the stack's `.env` and saves it for the CLI.
