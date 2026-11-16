@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import secrets as pysecrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -68,6 +69,9 @@ STALE_RUN = timedelta(seconds=120)
 CRON_MAX = 120
 # The largest context, as compact JSON in UTF-8.
 CONTEXT_MAX = 16 * 1024
+# The text fields that get and list show redacted, with the mark that stands for a secret.
+REDACTED = ("message", "description", "context")
+SECRET_MARK = re.compile(r"\[secret:[A-Za-z0-9_]+\]")
 
 
 def check_cron(expr: Any) -> str:
@@ -116,7 +120,11 @@ def check_context(value: Any) -> dict[str, Any] | None:
         return None
     if not isinstance(value, dict):
         raise ApiError(422, "invalid_request", "context must be a JSON object, such as {\"team\": \"web\"}")
-    if len(json.dumps(value, separators=(",", ":")).encode()) > CONTEXT_MAX:
+    try:
+        size = len(json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode())
+    except ValueError:
+        raise ApiError(422, "invalid_request", "context must be JSON: NaN and Infinity are not JSON numbers") from None
+    if size > CONTEXT_MAX:
         raise ApiError(422, "invalid_request", f"context must be at most {CONTEXT_MAX // 1024} KB as JSON")
     return value or None
 
@@ -126,7 +134,9 @@ def first_message(name: str, message: str, context: dict[str, Any] | None) -> st
     if not context:
         return message
     block = json.dumps(context, indent=2, ensure_ascii=False)
-    return f"{message}\n\nContext for this run (from deployment {name}):\n```json\n{block}\n```"
+    # A fence longer than any run of backticks in the block, so a string cannot close it.
+    fence = "`" * max(3, max((len(run) for run in re.findall(r"`+", block)), default=0) + 1)
+    return f"{message}\n\nContext for this run (from deployment {name}):\n{fence}json\n{block}\n{fence}"
 
 
 def _redact_json(value: Any, text: Any) -> Any:
@@ -277,6 +287,14 @@ class Deployments:
             if current is not None and current["state"] == "archived":
                 raise ApiError(409, "deployment_archived",
                                f"Deployment {fields['name']!r} is archived; an archived deployment cannot change")
+            if current is not None:
+                self._keep_hidden_secrets(project, current, values)
+            for key in REDACTED:
+                mark = SECRET_MARK.search(json.dumps(values[key], ensure_ascii=False) if key == "context" else values[key])
+                if mark:
+                    raise ApiError(422, "redacted_secret",
+                                   f"The {key} contains a hidden secret ({mark.group(0)}). Retype the text without it, "
+                                   "or apply the file from the CLI.")
             if current is None:
                 action, changes = "create", []
             else:
@@ -314,6 +332,16 @@ class Deployments:
 
     def _public(self, row: dict[str, Any]) -> dict[str, Any]:
         return public(row, self._redactor(row["project"], row["owner"]))
+
+    def _keep_hidden_secrets(self, project: str, current: dict[str, Any], values: dict[str, Any]) -> None:
+        """A field sent back exactly as get shows it, with its secrets hidden, is unchanged: keep the
+        stored value, so that an edit of other fields does not store `[secret:NAME]` marks."""
+        redact = self._redactor(project, current["owner"])
+        for key in REDACTED:
+            stored = current[key]
+            shown = (_redact_json(stored, redact.text) if stored else None) if key == "context" else redact.text(stored)
+            if values[key] != stored and values[key] == shown:
+                values[key] = stored
 
     def list(self, project: str) -> list[dict[str, Any]]:
         d = db.deployments

@@ -333,6 +333,60 @@ async def test_the_context_is_redacted(database_url):
             assert "tok-very-secret-123" not in body and "[secret:DEPLOY_TOKEN]" in body
 
 
+async def test_an_edit_keeps_the_hidden_secrets(database_url):
+    # The console edits what get shows: secrets as [secret:NAME]. Sent back unchanged, they stay.
+    async with running_app(settings(database_url)) as client:
+        await setup_agent(client)
+        await client.put("/v1/secrets/DEPLOY_TOKEN", json={"value": "tok-very-secret-123"})
+        await client.post("/v1/deployments/apply", json={
+            **DEPLOYMENT, "message": "Use tok-very-secret-123 here.", "description": "with tok-very-secret-123",
+            "context": {"token": "tok-very-secret-123"}})
+        shown = (await client.get("/v1/deployments/nightly-review")).json()
+        assert shown["message"] == "Use [secret:DEPLOY_TOKEN] here."
+        edit = {key: shown[key] for key in ("name", "description", "agent", "environment", "message", "context")}
+        edit["schedule"] = {"cron": "*/5 * * * *", "timezone": "UTC"}
+        r = (await client.post("/v1/deployments/apply?dry_run=true", json=edit)).json()
+        assert r["changes"] == ["schedule"]
+        r = (await client.post("/v1/deployments/apply", json=edit)).json()
+        assert r["action"] == "update" and r["changes"] == ["schedule"]
+        with client.app.state.bobos.engine.connect() as conn:
+            row = conn.execute(text("SELECT message, description, context FROM bobos.deployments")).one()
+        assert row == ("Use tok-very-secret-123 here.", "with tok-very-secret-123", {"token": "tok-very-secret-123"})
+        # The run starts its session with the real values (the session's own events are redacted).
+        sessions, sent = client.app.state.bobos.deployments.sessions, []
+        create = sessions.create
+
+        async def spy(who, body):
+            sent.append(body["message"])
+            return await create(who, body)
+
+        sessions.create = spy
+        await client.post("/v1/deployments/nightly-review/run")
+        sessions.create = create
+        assert sent[0].startswith("Use tok-very-secret-123 here.") and '"token": "tok-very-secret-123"' in sent[0]
+        # Text typed around a mark cannot be applied: the mark would replace the secret.
+        for key, value in (("message", "Use [secret:DEPLOY_TOKEN] there."), ("description", "x [secret:DEPLOY_TOKEN]"),
+                           ("context", {"token": "[secret:DEPLOY_TOKEN]", "more": 1})):
+            message = error(await client.post("/v1/deployments/apply", json={**edit, key: value}), 422, "redacted_secret")
+            assert f"The {key} contains a hidden secret ([secret:DEPLOY_TOKEN])" in message
+
+
+async def test_a_context_that_is_not_plain_json_or_has_backticks(database_url):
+    async with running_app(settings(database_url)) as client:
+        await setup_agent(client)
+        for number in ("NaN", "Infinity", "-Infinity"):
+            body = ('{"name": "x", "agent": "pr-reviewer", "message": "m", "schedule": {"cron": "* * * * *"},'
+                    ' "context": {"n": %s}}' % number)
+            r = await client.post("/v1/deployments/apply", content=body, headers={"content-type": "application/json"})
+            error(r, 422, "invalid_request")
+        # 16 KB is measured in UTF-8 bytes of the compact JSON: 6000 "é" are 12000 bytes, not 36000.
+        r = await client.post("/v1/deployments/apply", json={**DEPLOYMENT, "context": {"t": "\u00e9" * 6000}})
+        assert r.status_code == 200, r.text
+    from bobos_server.deployments import first_message
+    text_ = first_message("d", "m", {"code": "a ``` b ```` c"})
+    assert "\n`````json\n" in text_ and text_.endswith("\n`````")
+
+
 async def test_pause_unpause_without_backfill_and_run_now_while_paused(database_url):
     async with running_app(settings(database_url)) as client:
         await setup_agent(client)
