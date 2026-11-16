@@ -77,7 +77,7 @@ describe("login, servers, logout", () => {
     const { cli, config, home } = setup();
     const r = await cli(["login", `${mock.url}/`, "--name", "m", "--token-stdin"], { input: `${mock.token}\n` });
     expect(r.code).toBe(0);
-    expect(JSON.parse(r.stdout)).toEqual({ name: "m", url: mock.url, current: true, version: "test" });
+    expect(JSON.parse(r.stdout)).toEqual({ name: "m", url: mock.url, current: true, version: "test", project: "default", role: "admin", member: "installation" });
     expect(config()).toEqual({ servers: [{ name: "m", url: mock.url, token: mock.token }], current: "m" });
     expect(statSync(join(home, "config.json")).mode & 0o777).toBe(0o600);
     expect(r.stdout + r.stderr).not.toContain(mock.token);
@@ -98,6 +98,7 @@ describe("login, servers, logout", () => {
     expect(config().current).toBe("o");
     const paths = old.requests.map((q) => q.path);
     expect(paths).toEqual(expect.arrayContaining(["/v1/status", "/v1/health", "/v1/agents"]));
+    expect(JSON.parse(r.stdout)).toMatchObject({ project: null, role: null, member: null });
   });
 
   it("switches with servers use and --server, and removes and logs out", async () => {

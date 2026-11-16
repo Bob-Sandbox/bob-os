@@ -1,8 +1,10 @@
 /**
  * An in-memory server that implements the /v1 API of docs/CONTRACTS.md
- * section 3, with a scripted Bob, for the CLI tests.
+ * section 3, with a scripted Bob, for the CLI tests. It also implements the projects, keys,
+ * member secrets and session owners of docs/PROJECTS.md sections 2 to 7. Agents and
+ * environments are shared by all projects here; sessions and secrets are not.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -37,16 +39,43 @@ export interface MockOptions {
   stepMs?: number;
   /** Act as a server from before 0.2: no /v1/status, /v1/usage or /v1/sandboxes. */
   old?: boolean;
+  /** Act as a server from before projects: no /v1/me, /v1/projects or /v1/keys, no `created_by`. */
+  noProjects?: boolean;
+}
+
+/** Who a call is from (docs/PROJECTS.md section 2). */
+interface Identity {
+  project: string;
+  role: "admin" | "member";
+  member: { id: string; name: string };
+  installation: boolean;
+}
+
+interface KeyRecord {
+  id: string;
+  project: string;
+  name: string;
+  role: "admin" | "member";
+  token: string;
+  prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
 }
 
 export interface MockServer {
   url: string;
   token: string;
   server: Server;
-  requests: { method: string; path: string; rawUrl: string; body?: Json }[];
+  requests: { method: string; path: string; rawUrl: string; body?: Json; project?: string }[];
   streamConnections: number;
+  /** The project secrets of `default`. */
   secrets: Map<string, { value: string; updated_at: string }>;
   sessions: Map<string, SessionRecord>;
+  projects: Map<string, Json>;
+  keys: Map<string, KeyRecord>;
+  /** Add a project, if it is not there, and a key of it; returns the token. */
+  addKey(project: string, name: string, role: "admin" | "member"): string;
   close(): Promise<void>;
 }
 
@@ -106,9 +135,36 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
   const envs = new Map<string, Json>([
     ["default", { name: "default", description: "The base image", image: "bobos-sandbox:test", status: "ready", archived: false }],
   ]);
-  const secrets = new Map<string, { value: string; updated_at: string }>();
+  type Secrets = Map<string, { value: string; updated_at: string }>;
+  const secrets: Secrets = new Map();
+  const projectSecrets = new Map<string, Secrets>([["default", secrets]]);
+  const memberSecrets = new Map<string, Secrets>();
+  const secretsOf = (m: Map<string, Secrets>, k: string): Secrets => {
+    if (!m.has(k)) m.set(k, new Map());
+    return m.get(k)!;
+  };
   const sessions = new Map<string, SessionRecord>();
+  const projects = new Map<string, Json>([
+    ["default", { name: "default", description: "", archived: false, created_at: now() }],
+  ]);
+  const keys = new Map<string, KeyRecord>();
   let sessionCounter = 0;
+  const projectsOn = !opts.old && !opts.noProjects;
+
+  function newKey(project: string, name: string, role: "admin" | "member"): KeyRecord {
+    const t = "bobos_" + randomBytes(32).toString("base64url");
+    const k: KeyRecord = {
+      id: `key_${randomBytes(6).toString("hex")}`, project, name, role, token: t, prefix: t.slice(0, 12),
+      created_at: now(), last_used_at: null, revoked_at: null,
+    };
+    keys.set(k.id, k);
+    return k;
+  }
+  const keyObj = ({ token: _t, project: _p, ...k }: KeyRecord) => k;
+  const projectObj = (p: Json) => ({
+    ...p,
+    members: [...keys.values()].filter((k) => k.project === p.name && !k.revoked_at).length,
+  });
 
   const state: MockServer = {
     url: "",
@@ -118,8 +174,44 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
     streamConnections: 0,
     secrets,
     sessions,
+    projects,
+    keys,
+    addKey: (project, name, role) => {
+      if (!projects.has(project)) projects.set(project, { name: project, description: "", archived: false, created_at: now() });
+      return newKey(project, name, role).token;
+    },
     close: async () => {},
   };
+
+  /** The identity of a call, or an error that has been sent. */
+  function identify(req: IncomingMessage, res: ServerResponse): Identity | undefined {
+    const auth = req.headers.authorization ?? "";
+    const header = req.headers["x-bobos-project"] as string | undefined;
+    if (auth === `Bearer ${token}`) {
+      const project = (projectsOn && header) || "default";
+      const p = projects.get(project);
+      if (!p || p.archived) {
+        err(res, 404, "project_not_found", `There is no project "${project}".`);
+        return undefined;
+      }
+      return { project, role: "admin", member: { id: "installation", name: "installation" }, installation: true };
+    }
+    const k = projectsOn ? [...keys.values()].find((x) => `Bearer ${x.token}` === auth) : undefined;
+    if (!k || k.revoked_at || projects.get(k.project)?.archived) {
+      err(res, 401, "unauthorized", "Missing or wrong API token.");
+      return undefined;
+    }
+    if (header && header !== k.project) {
+      err(res, 403, "wrong_project", `This key belongs to the project "${k.project}", not "${header}".`);
+      return undefined;
+    }
+    k.last_used_at = now();
+    return { project: k.project, role: k.role, member: { id: k.id, name: k.name }, installation: false };
+  }
+
+  function forbidden(res: ServerResponse, message: string) {
+    err(res, 403, "forbidden", message);
+  }
 
   function emit(s: SessionRecord, type: string, data: Json, stored = true) {
     const ev: Json = { session_id: s.obj.id, type, created_at: now(), data };
@@ -196,16 +288,94 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
     const path = url.pathname;
     const method = req.method ?? "GET";
     const body = method === "GET" || method === "DELETE" ? undefined : await readBody(req);
-    state.requests.push({ method, path, rawUrl: req.url ?? "", body });
+    state.requests.push({ method, path, rawUrl: req.url ?? "", body, project: req.headers["x-bobos-project"] as string | undefined });
 
     if (path === "/v1/health") {
       return send(res, 200, { status: "ok", version: "test", sandbox_image: "bobos-sandbox:test", engine: "ok", database: "ok" });
     }
-    if (req.headers.authorization !== `Bearer ${token}`) {
-      return err(res, 401, "unauthorized", "Missing or wrong API token.");
-    }
+    const who = identify(req, res);
+    if (!who) return;
     const dry = url.searchParams.get("dry_run") === "true";
     let m: RegExpMatchArray | null;
+
+    // Projects and members (docs/PROJECTS.md sections 2, 4, 5 and 6)
+    if (projectsOn) {
+      if (method === "GET" && path === "/v1/me") return send(res, 200, who);
+      if (method === "GET" && path === "/v1/projects") {
+        const list = [...projects.values()].filter((p) => who.installation || p.name === who.project);
+        return send(res, 200, { projects: list.map(projectObj) });
+      }
+      if (method === "POST" && path === "/v1/projects") {
+        if (!who.installation) return forbidden(res, "Only the installation key can create projects.");
+        const name = body?.name;
+        if (typeof name !== "string" || !/^(?!.*--)[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(name)) {
+          return err(res, 422, "invalid_name", "Invalid project name.");
+        }
+        if (projects.has(name)) return err(res, 409, "project_exists", `The project "${name}" exists.`);
+        const p = { name, description: body?.description ?? "", archived: false, created_at: now() };
+        projects.set(name, p);
+        return send(res, 201, projectObj(p));
+      }
+      if ((m = path.match(/^\/v1\/projects\/([^/]+)(\/archive)?$/))) {
+        const name = decodeURIComponent(m[1]);
+        const p = projects.get(name);
+        if (!p || (!who.installation && name !== who.project)) return err(res, 404, "project_not_found", `There is no project "${name}".`);
+        if (!m[2] && method === "GET") return send(res, 200, projectObj(p));
+        if (m[2] && method === "POST") {
+          if (!who.installation) return forbidden(res, "Only the installation key can archive projects.");
+          if (name === "default") return err(res, 409, "default_project", "The project default cannot be archived.");
+          if ([...sessions.values()].some((x) => x.obj.project === name && x.obj.state === "running")) {
+            return err(res, 409, "project_busy", `A session of the project "${name}" is running.`);
+          }
+          p.archived = true;
+          return send(res, 200, projectObj(p));
+        }
+      }
+      if (path === "/v1/keys" || path.startsWith("/v1/keys/")) {
+        if (who.role !== "admin") return forbidden(res, "Only an admin of the project can manage its keys.");
+        if (method === "GET" && path === "/v1/keys") {
+          const list = [...keys.values()].filter((k) => k.project === who.project)
+            .sort((a, b) => Number(Boolean(a.revoked_at)) - Number(Boolean(b.revoked_at)));
+          return send(res, 200, { keys: list.map(keyObj) });
+        }
+        if (method === "POST" && path === "/v1/keys") {
+          const name = body?.name;
+          if (typeof name !== "string" || !/^[A-Za-z0-9._-]{1,40}$/.test(name) || name === "installation" || name === "bobos") {
+            return err(res, 422, "invalid_name", "Invalid key name.");
+          }
+          if (body?.role !== "admin" && body?.role !== "member") return err(res, 422, "invalid_role", "The role is admin or member.");
+          if ([...keys.values()].some((k) => k.project === who.project && k.name === name && !k.revoked_at)) {
+            return err(res, 409, "key_exists", `The project has a key named "${name}".`);
+          }
+          const k = newKey(who.project, name, body.role);
+          return send(res, 201, { ...keyObj(k), token: k.token });
+        }
+        if (method === "DELETE" && (m = path.match(/^\/v1\/keys\/([^/]+)$/))) {
+          const k = keys.get(decodeURIComponent(m[1]));
+          if (!k || k.project !== who.project) return err(res, 404, "not_found", `Key "${m[1]}" not found.`);
+          k.revoked_at ??= now();
+          return send(res, 204);
+        }
+      }
+      if ((m = path.match(/^\/v1\/me\/secrets(?:\/([^/]+))?$/))) {
+        const mine = secretsOf(memberSecrets, who.member.id);
+        if (method === "GET" && !m[1]) {
+          return send(res, 200, { secrets: [...mine.entries()].map(([name, x]) => ({ name, updated_at: x.updated_at })) });
+        }
+        const name = decodeURIComponent(m[1] ?? "");
+        if (!/^[A-Z][A-Z0-9_]*$/.test(name)) return err(res, 422, "invalid_name", "Invalid secret name.");
+        if (method === "PUT") {
+          if (typeof body?.value !== "string") return err(res, 422, "invalid_value", "A value is required.");
+          mine.set(name, { value: body.value, updated_at: now() });
+          return send(res, 200, { name, updated_at: mine.get(name)!.updated_at });
+        }
+        if (method === "DELETE") {
+          if (!mine.delete(name)) return err(res, 404, "not_found", `Secret ${name} not found.`);
+          return send(res, 204);
+        }
+      }
+    }
+    const projSecrets = secretsOf(projectSecrets, who.project);
 
     // Platform (docs/DISTRIBUTION.md section 5)
     if (!opts.old && method === "GET" && path === "/v1/status") {
@@ -353,26 +523,29 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
     if ((m = path.match(/^\/v1\/secrets\/([^/]+)$/))) {
       const name = decodeURIComponent(m[1]);
       if (!/^[A-Z][A-Z0-9_]*$/.test(name)) return err(res, 422, "invalid_name", "Invalid secret name.");
+      if ((method === "PUT" || method === "DELETE") && who.role !== "admin") {
+        return forbidden(res, "Only an admin can change project secrets. Set your own with --mine.");
+      }
       if (method === "PUT") {
         if (typeof body?.value !== "string") return err(res, 422, "invalid_value", "A value is required.");
-        secrets.set(name, { value: body.value, updated_at: now() });
-        return send(res, 200, { name, updated_at: secrets.get(name)!.updated_at });
+        projSecrets.set(name, { value: body.value, updated_at: now() });
+        return send(res, 200, { name, updated_at: projSecrets.get(name)!.updated_at });
       }
       if (method === "DELETE") {
-        if (!secrets.delete(name)) return err(res, 404, "not_found", `Secret ${name} not found.`);
+        if (!projSecrets.delete(name)) return err(res, 404, "not_found", `Secret ${name} not found.`);
         return send(res, 204);
       }
     }
     if (method === "GET" && path === "/v1/secrets") {
-      return send(res, 200, { secrets: [...secrets.entries()].map(([name, s]) => ({ name, updated_at: s.updated_at })) });
+      return send(res, 200, { secrets: [...projSecrets.entries()].map(([name, s]) => ({ name, updated_at: s.updated_at })) });
     }
 
     // Sessions
     if (method === "POST" && path === "/v1/sessions") {
       const a = agents.get(body?.agent);
       if (!a || a.archived) return err(res, 404, "not_found", `Agent "${body?.agent}" not found.`);
-      if (!secrets.has("BOB_API_KEY")) {
-        return err(res, 409, "missing_bob_api_key", "No BOB_API_KEY secret. Run `bobos secrets set BOB_API_KEY`.");
+      if (!projSecrets.has("BOB_API_KEY") && !memberSecrets.get(who.member.id)?.has("BOB_API_KEY")) {
+        return err(res, 409, "missing_bob_api_key", "No BOB_API_KEY secret. Run `bobos secrets set BOB_API_KEY --mine` or `bobos secrets set BOB_API_KEY`.");
       }
       if (body?.environment && !envs.has(body.environment)) return err(res, 404, "not_found", `Environment "${body.environment}" not found.`);
       if (body?.environment && envs.get(body.environment)!.status !== "ready") {
@@ -386,6 +559,7 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
           environment: body?.environment ?? "default", repository: body?.repository ?? null,
           state: "idle", reason: null, pending_approvals: [], turns: 0, usage: { total_cost: 0 },
           created_at: now(), updated_at: now(), last_seq: 0,
+          ...(projectsOn ? { project: who.project, created_by: { ...who.member } } : {}),
         },
         events: [],
         listeners: new Set(),
@@ -397,6 +571,10 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
     }
     if (method === "GET" && path === "/v1/sessions") {
       let list = [...sessions.values()].map((s) => s.obj);
+      if (projectsOn) {
+        list = list.filter((s) => s.project === who.project);
+        if (url.searchParams.get("mine") === "true") list = list.filter((s) => s.created_by.id === who.member.id);
+      }
       const agent = url.searchParams.get("agent");
       const st = url.searchParams.get("state");
       if (agent) list = list.filter((s) => s.agent === agent);
@@ -405,8 +583,12 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
     }
     if ((m = path.match(/^\/v1\/sessions\/([^/]+)(\/.*)?$/))) {
       const s = sessions.get(decodeURIComponent(m[1]));
-      if (!s) return err(res, 404, "not_found", `Session "${m[1]}" not found.`);
+      if (!s || (projectsOn && s.obj.project !== who.project)) return err(res, 404, "not_found", `Session "${m[1]}" not found.`);
       const sub = m[2] ?? "";
+      if (projectsOn && method === "POST" && (sub === "/messages" || sub === "/push") && s.obj.created_by.id !== who.member.id) {
+        const n = s.obj.created_by.name;
+        return forbidden(res, `Only ${n}, who started this session, can send messages to it: a turn uses that member's Bob API key.`);
+      }
       if (method === "GET" && sub === "") return send(res, 200, s.obj);
       if (s.obj.state === "ended" && method === "POST" && sub !== "/archive") {
         return err(res, 409, "session_ended", "The session has ended.");

@@ -3,6 +3,8 @@ export interface ApiTarget {
   url: string;
   token?: string;
   name?: string;
+  /** Sent as `X-Bobos-Project`. */
+  project?: string;
 }
 
 /** An error from the API, or from the attempt to reach it. */
@@ -35,6 +37,7 @@ export class ApiClient {
   headers(extra: Record<string, string> = {}): Record<string, string> {
     const h: Record<string, string> = { ...extra };
     if (this.target.token) h.Authorization = `Bearer ${this.target.token}`;
+    if (this.target.project) h["X-Bobos-Project"] = this.target.project;
     return h;
   }
 

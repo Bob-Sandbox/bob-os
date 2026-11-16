@@ -180,6 +180,10 @@ async function readSecretValue(name: string, fromEnv?: string): Promise<string> 
   return (await readStdin()).replace(/\r?\n$/, "");
 }
 
+/** Member secrets (`--mine`) are under `/v1/me/secrets`, project secrets under `/v1/secrets`. */
+const secretsPath = (mine?: boolean) => (mine ? "/v1/me/secrets" : "/v1/secrets");
+const MINE = "your own member secret, which only your sessions use";
+
 function registerSecrets(program: Command): void {
   const secrets = program.command("secrets").description("Manage the vault; a value can be set but not read back");
 
@@ -187,24 +191,26 @@ function registerSecrets(program: Command): void {
     .command("set <name>")
     .description("Store a secret. The value comes from a hidden prompt, from stdin, or from --from-env")
     .option("--from-env <var>", "read the value from this environment variable")
+    .option("--mine", MINE)
     .action(
-      act(async (name: string, opts: { fromEnv?: string }, cmd: Command) => {
+      act(async (name: string, opts: { fromEnv?: string; mine?: boolean }, cmd: Command) => {
         if (!SECRET_NAME.test(name)) {
           throw new Error(`Invalid secret name "${name}". Use capital letters, digits and _, starting with a letter.`);
         }
         const value = await readSecretValue(name, opts.fromEnv);
         if (value === "") throw new Error("The value is empty. Nothing was stored.");
-        const res = await clientOf(cmd).put<any>(`/v1/secrets/${enc(name)}`, { value });
-        reportMutation(cmd, res, `Stored secret ${name}.`);
+        const res = await clientOf(cmd).put<any>(`${secretsPath(opts.mine)}/${enc(name)}`, { value });
+        reportMutation(cmd, res, `Stored ${opts.mine ? "your secret" : "secret"} ${name}.`);
       }),
     );
 
   secrets
     .command("list")
     .description("List secret names")
+    .option("--mine", "list your own member secrets")
     .action(
-      act(async (_opts, cmd: Command) => {
-        const res = await clientOf(cmd).get<{ secrets: any[] }>("/v1/secrets");
+      act(async (opts: { mine?: boolean }, cmd: Command) => {
+        const res = await clientOf(cmd).get<{ secrets: any[] }>(secretsPath(opts.mine));
         await outputList(cmd, res, {
           rows: res.secrets ?? [],
           columns: ["NAME", "UPDATED"],
@@ -217,10 +223,11 @@ function registerSecrets(program: Command): void {
   secrets
     .command("delete <name>")
     .description("Delete a secret")
+    .option("--mine", MINE)
     .action(
-      act(async (name: string, _opts, cmd: Command) => {
-        await clientOf(cmd).delete(`/v1/secrets/${enc(name)}`);
-        reportMutation(cmd, { name, deleted: true }, `Deleted secret ${name}.`);
+      act(async (name: string, opts: { mine?: boolean }, cmd: Command) => {
+        await clientOf(cmd).delete(`${secretsPath(opts.mine)}/${enc(name)}`);
+        reportMutation(cmd, { name, deleted: true }, `Deleted ${opts.mine ? "your secret" : "secret"} ${name}.`);
       }),
     );
 }

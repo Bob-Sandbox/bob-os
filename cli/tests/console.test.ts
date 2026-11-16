@@ -13,10 +13,10 @@ describe("bobos console", () => {
   it("--print prints the URL with the token of a stack migrated from an old config.<project>.json", async () => {
     const home = tempHome();
     writeFileSync(join(home, "config.dev.json"), JSON.stringify({ project: "dev", api_url: "http://127.0.0.1:7730", api_token: "bobos_tok", port: 7730 }));
-    const r = await runCli(["--project", "dev", "console", "--print"], { env: { BOBOS_HOME: home, BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined } });
+    const r = await runCli(["--stack", "dev", "console", "--print"], { env: { BOBOS_HOME: home, BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined } });
     expect(r.code).toBe(0);
     expect(r.stdout).toBe("http://127.0.0.1:7730/console/#token=bobos_tok\n");
-    const j = await runCli(["--project", "dev", "console", "--print", "--json"], { env: { BOBOS_HOME: home, BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined } });
+    const j = await runCli(["--stack", "dev", "console", "--print", "--json"], { env: { BOBOS_HOME: home, BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined } });
     expect(JSON.parse(j.stdout)).toEqual({ url: "http://127.0.0.1:7730/console/#token=bobos_tok" });
   });
 

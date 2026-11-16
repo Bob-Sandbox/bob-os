@@ -9,10 +9,10 @@ export interface ApiTarget extends BaseTarget {
   name: string;
 }
 
-/** The stack named by `--stack` or `--project`, then `BOBOS_STACK` or `BOBOS_PROJECT`, if any. */
+/** The stack named by `--stack`, then `BOBOS_STACK`, if any. */
 export function explicitStack(cmd: Command, env: NodeJS.ProcessEnv = process.env): string | undefined {
   const o = cmd.optsWithGlobals();
-  const name = (o.stack as string | undefined) || (o.project as string | undefined) || env.BOBOS_STACK || env.BOBOS_PROJECT;
+  const name = (o.stack as string | undefined) || env.BOBOS_STACK;
   return name ? validateName(name) : undefined;
 }
 
@@ -26,17 +26,19 @@ export function stackOf(cmd: Command, env: NodeJS.ProcessEnv = process.env): str
  *
  * 1. `BOBOS_API_URL` (with `BOBOS_API_TOKEN`) overrides everything.
  * 2. `--server <name>` or `BOBOS_SERVER`.
- * 3. `--stack <name>` (or `--project`): the server of that local stack.
+ * 3. `--stack <name>`: the server of that local stack.
  * 4. The current server.
  *
- * `BOBOS_API_TOKEN` alone replaces the token of the chosen server.
+ * `BOBOS_API_TOKEN` alone replaces the token of the chosen server. The project is `--project`,
+ * else `BOBOS_PROJECT`, else the project of the server entry.
  */
 export function resolveTarget(
-  opts: { server?: string; stack?: string },
+  opts: { server?: string; stack?: string; project?: string },
   env: NodeJS.ProcessEnv = process.env,
 ): ApiTarget {
+  const project = opts.project || env.BOBOS_PROJECT || undefined;
   if (env.BOBOS_API_URL) {
-    return { url: env.BOBOS_API_URL.replace(/\/+$/, ""), token: env.BOBOS_API_TOKEN || undefined, name: "BOBOS_API_URL" };
+    return { url: env.BOBOS_API_URL.replace(/\/+$/, ""), token: env.BOBOS_API_TOKEN || undefined, name: "BOBOS_API_URL", project };
   }
   const config = loadConfig(env);
   const name = opts.server || env.BOBOS_SERVER || (opts.stack ? localServerName(opts.stack) : undefined) || config.current;
@@ -56,24 +58,25 @@ export function resolveTarget(
   if (!token) {
     throw new Error(`You are logged out of server "${name}". Run \`bobos login ${server.url} --name ${name}\`.`);
   }
-  return { url: server.url.replace(/\/+$/, ""), token, name };
+  return { url: server.url.replace(/\/+$/, ""), token, name, project: project ?? server.project };
 }
 
 export function targetOf(cmd: Command): ApiTarget {
   const o = cmd.optsWithGlobals();
-  return resolveTarget({ server: o.server as string | undefined, stack: explicitStack(cmd) });
+  return resolveTarget({ server: o.server as string | undefined, stack: explicitStack(cmd), project: o.project as string | undefined });
 }
 
 export function clientOf(cmd: Command): ApiClient {
   return new ApiClient(targetOf(cmd));
 }
 
-/** The flags that select the same server again, for hints such as `bobos --stack dev sessions ...`. */
+/** The flags that select the same server and project again, for hints such as `bobos --stack dev sessions ...`. */
 export function targetFlag(cmd: Command): string {
   const o = cmd.optsWithGlobals();
-  if (o.server) return ` --server ${o.server}`;
+  const project = o.project ? ` --project ${o.project}` : "";
+  if (o.server) return ` --server ${o.server}${project}`;
   const stack = explicitStack(cmd);
-  return stack ? ` --stack ${stack}` : "";
+  return `${stack ? ` --stack ${stack}` : ""}${project}`;
 }
 
 /** A failure that has already been reported, with the exit code to use. */

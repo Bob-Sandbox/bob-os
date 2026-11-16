@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import { ApiError, enc } from "../lib/api.js";
 import { act, clientOf, Exit, targetOf } from "../lib/context.js";
 import { fmt, getOutputFormat, money, outputDetail, outputList, print, reportMutation, sessionStateText, writeTable } from "../lib/output.js";
+import { getMe } from "./servers.js";
 
 /** `GET /v1/status`, or `GET /v1/health` of a server from before 0.2. */
 async function status(cmd: Command) {
@@ -12,16 +13,19 @@ async function status(cmd: Command) {
   try {
     s = await client.get<Record<string, any>>("/v1/status");
   } catch (err) {
-    if (!(err instanceof ApiError) || err.status !== 404) throw err;
+    if (!(err instanceof ApiError) || err.status !== 404 || err.code === "project_not_found") throw err;
     s = await client.get<Record<string, any>>("/v1/health");
     old = true;
   }
   const sessions = s.sessions ?? {};
+  // The JSON output stays the raw /v1/status; the table also names the project, from /v1/me.
+  const me = old || getOutputFormat(cmd) !== "table" ? undefined : await getMe(client);
   outputDetail(cmd, s, {
-    labels: ["Server", "Version", "Sandbox image", "Backend", "Stack", "Engine", "Database", "Sessions", "Sandboxes"],
-    keys: ["server", "version", "sandbox_image", "sandbox_backend", "stack", "engine", "database", "sessions", "sandboxes"],
+    labels: ["Server", "Project", "Version", "Sandbox image", "Backend", "Stack", "Engine", "Database", "Sessions", "Sandboxes"],
+    keys: ["server", "project", "version", "sandbox_image", "sandbox_backend", "stack", "engine", "database", "sessions", "sandboxes"],
     display: {
       server: `${target.name} · ${target.url}`,
+      project: me?.project ?? "",
       version: s.version,
       sandbox_image: s.sandbox_image,
       sandbox_backend: s.sandbox_backend,
