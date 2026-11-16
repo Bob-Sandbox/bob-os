@@ -29,6 +29,7 @@ V1_ROUTES = [
     ("GET", f"/v1/sessions/{SID}/events"), ("GET", f"/v1/sessions/{SID}/events/stream"),
     ("GET", "/v1/me"), ("GET", "/v1/projects"), ("POST", "/v1/projects"), ("GET", "/v1/projects/default"),
     ("POST", "/v1/projects/x/archive"), ("GET", "/v1/keys"), ("POST", "/v1/keys"), ("DELETE", "/v1/keys/x"),
+    ("GET", "/v1/admins"), ("POST", "/v1/admins"), ("DELETE", "/v1/admins/x"),
     ("PUT", "/v1/me/secrets/X_SECRET"), ("GET", "/v1/me/secrets"), ("DELETE", "/v1/me/secrets/X_SECRET"),
 ]
 # The AgentOS routes that stay open with the token: without it they answer 401 too.

@@ -82,13 +82,14 @@ Run as `podman compose exec server bobos-admin <command>`, or with `compose run 
 |---|---|
 | `migrate` | Creates or updates the database schema. Safe to run again. |
 | `token create` | Prints a new API token. It does not change the running server: the operator puts it in `.env`. |
+| `admin create --name <name>` | Creates an admin key of the installation, for example the first admin, and prints its token. |
 | `vault create-key` | Prints a new vault key. |
 | `vault rotate-key --new-key-file <f>` | Encrypts every secret again with a new key. |
 | `doctor` | Checks the database, the engine socket, the sandbox image and its version, and the configuration. Exit code 0 only if all pass. A `WARN` line (a rootful engine) does not fail it. |
 | `backup --out <file>` and `restore --in <file>` | The database content that Bob OS owns, as one file. |
 | `version` | The server version and the schema version. |
 
-A secret value is printed only by `token create` and `vault create-key`, once, to stdout.
+A secret value is printed only by `token create`, `admin create` and `vault create-key`, once, to stdout.
 
 ## 5. The `bobos` CLI
 

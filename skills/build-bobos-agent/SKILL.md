@@ -2,7 +2,7 @@
 name: build-bobos-agent
 description: Creates and changes Bob OS agents and environments. Covers the agent folder and its agent.md manifest (header keys, instructions, tool groups, skills, rules, hooks, subagents, modes, MCP servers, secrets, approval and limits), instructions for agents that use a memory store, environment YAML files (packages, variables, secrets, network rules, custom base images), bobos apply with a dry run first, agent versions, and testing an agent with a session and fixing it. Use it when the user wants to build, write, edit, debug or test a Bob agent, a managed agent, an agent.md file, a Bob OS environment, sandbox packages or sandbox network rules. Operating sessions, secrets, servers and the local stack belongs to the use-bobos skill. Running an agent on a schedule (deployments, cron) belongs to the schedule-bobos-agent skill.
 license: MIT
-compatibility: Requires the bobos CLI (Node.js 22 or later) and a Bob OS server. Applying an environment needs the admin role in the project.
+compatibility: Requires the bobos CLI (Node.js 22 or later) and a Bob OS server.
 metadata:
   author: Bob-Sandbox
 allowed-tools: Bash(bobos:*) Read Write Edit
@@ -125,7 +125,7 @@ A scheduled deployment stays on its agent version until the deployment is applie
 
 ## Environments
 
-An environment is a YAML file: packages on top of the base image, variables, vault secrets, and network rules. A session names it with `--env`; without it, the session uses `default`. Applying, rebuilding and archiving environments needs the admin role.
+An environment is a YAML file: packages on top of the base image, variables, vault secrets, and network rules. A session names it with `--env`; without it, the session uses `default`. Every member of the project can apply, rebuild and archive environments.
 
 ```yaml
 name: node-tools

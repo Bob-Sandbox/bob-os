@@ -13,7 +13,7 @@ export async function confirmed(yes: boolean | undefined, question: string, refu
 }
 
 function registerProjectsGroup(program: Command): void {
-  const projects = program.command("projects").description("Manage the projects of the server (installation key)");
+  const projects = program.command("projects").description("Manage the projects of the server (admin)");
 
   projects
     .command("list")
@@ -93,8 +93,9 @@ function registerKeys(program: Command): void {
 
   keys
     .command("create <name>")
-    .description("Create a key for a member. The token is shown once")
-    .addOption(new Option("--role <role>", "the role of the member").choices(["admin", "member"]).default("member"))
+    .description("Create a key for a member of the project. The token is shown once")
+    // A project key is always a member; the server refuses `--role admin` and names `bobos admins create`.
+    .addOption(new Option("--role <role>").default("member").hideHelp())
     .action(
       act(async (name: string, opts: { role: string }, cmd: Command) => {
         const target = targetOf(cmd);
@@ -126,7 +127,64 @@ function registerKeys(program: Command): void {
     );
 }
 
+function registerAdmins(program: Command): void {
+  const admins = program.command("admins").description("Manage the admin keys of the server: an admin works in every project (admin)");
+
+  admins
+    .command("list")
+    .description("List the admin keys")
+    .action(
+      act(async (_opts, cmd: Command) => {
+        const res = await clientOf(cmd).get<{ admins: any[] }>("/v1/admins");
+        await outputList(cmd, res, {
+          rows: res.admins ?? [],
+          columns: ["ID", "NAME", "PREFIX", "CREATED", "LAST USED", "REVOKED"],
+          keys: ["id", "name", "prefix", "created_at", "last_used_at", "revoked_at"],
+          hints: {
+            id: { protected: true },
+            name: { protected: true },
+            prefix: { priority: 2 },
+            created_at: { format: fmt.relativeTime, priority: 1 },
+            last_used_at: { format: fmt.relativeTime },
+            revoked_at: { format: fmt.relativeTime },
+          },
+        });
+      }),
+    );
+
+  admins
+    .command("create <name>")
+    .description("Create an admin key. The token is shown once")
+    .action(
+      act(async (name: string, _opts, cmd: Command) => {
+        const target = targetOf(cmd);
+        const key = await new ApiClient(target).post<any>("/v1/admins", { name });
+        // The one place where the CLI prints an admin token: the server returns it only here.
+        if (wantsJson(cmd)) return reportMutation(cmd, key, "");
+        const base = target.name === "BOBOS_API_URL" ? nameFromUrl(target.url) : target.name;
+        writeSuccess(`Created admin key ${key.id} for ${name}. The token is shown only this once:`);
+        print(key.token);
+        info("");
+        info(`Give it to ${name}. They log in with:`);
+        info(`  bobos login ${target.url} --name ${base} --token-stdin`);
+      }),
+    );
+
+  admins
+    .command("revoke <id>")
+    .description("Revoke an admin key. It stops working at once; its sessions and member secrets stay")
+    .option("-y, --yes", "do not ask for confirmation")
+    .action(
+      act(async (id: string, opts: { yes?: boolean }, cmd: Command) => {
+        await confirmed(opts.yes, `Revoke the admin key ${id}? It stops working at once.`, `Revoking the admin key ${id} stops it at once.`);
+        await clientOf(cmd).delete(`/v1/admins/${enc(id)}`);
+        reportMutation(cmd, { id, revoked: true }, `Revoked admin key ${id}. Its sessions and member secrets stay.`);
+      }),
+    );
+}
+
 export function registerProjects(program: Command): void {
   registerProjectsGroup(program);
   registerKeys(program);
+  registerAdmins(program);
 }

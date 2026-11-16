@@ -58,6 +58,12 @@ def _new_key(admin: Key, name: str, role: str) -> Key:
     return Key(answer["token"], key_id=answer["id"])
 
 
+def _new_admin(install: Key, name: str, project: str) -> Key:
+    """An admin key of the installation, which works in `project` (X-Bobos-Project)."""
+    answer = _ok(install, "POST", "/v1/admins", {"name": name})
+    return Key(answer["token"], project, key_id=answer["id"])
+
+
 def _agent(key: Key, name: str, description: str, secrets: Optional[list] = None) -> None:
     body = {"manifest": {"name": name, "description": description, "approval": "ask",
                          **({"secrets": secrets} if secrets else {})},
@@ -96,10 +102,10 @@ def run() -> None:
         for name in (a, b):
             _ok(install, "POST", "/v1/projects", {"name": name, "description": "security suite"})
             made.append(name)
-        lead = _new_key(Key(TOKEN, a), "lead", "admin")
+        lead = _new_admin(install, f"lead-{RUN}", a)
         dana = _new_key(lead, "dana", "member")
         eve = _new_key(lead, "eve", "member")
-        quinn = _new_key(Key(TOKEN, b), "quinn", "admin")
+        quinn = _new_key(Key(TOKEN, b), "quinn", "member")
         installation_key(install, a, dana)
         agentos(install, dana)
         isolation(install, b, lead, dana, quinn)
@@ -107,6 +113,7 @@ def run() -> None:
         roles_and_secrets(a, lead, dana, eve)
         keys(lead, dana)
     finally:
+        revoked_admin(install, locals().get("lead"))
         archived(install, made, locals().get("dana"))
 
 
@@ -156,9 +163,9 @@ def isolation(install: Key, b: str, lead: Key, dana: Key, quinn: Key) -> None:
     _agent(quinn, shared, "project B")
     _agent(quinn, only_b, "project B")
     _ok(quinn, "POST", "/v1/environments/apply", {"name": env_b, "description": "security suite"})
-    _ok(quinn, "PUT", f"/v1/secrets/{secret_b}", {"value": "b-project-" + random.token_hex(12)})
+    _ok(Key(TOKEN, b), "PUT", f"/v1/secrets/{secret_b}", {"value": "b-project-" + random.token_hex(12)})
     _ok(quinn, "PUT", f"/v1/me/secrets/{mine_b}", {"value": "b-member-" + random.token_hex(12)})
-    _ok(quinn, "PUT", "/v1/secrets/BOB_API_KEY", {"value": "fake-key-for-the-security-suite"})
+    _ok(Key(TOKEN, b), "PUT", "/v1/secrets/BOB_API_KEY", {"value": "fake-key-for-the-security-suite"})
     sid = _session(quinn, only_b, "projects isolation SLOW")
     try:
         if not wait_container(sid, 1):
@@ -235,7 +242,7 @@ def _same_as_missing(lead: Key, dana: Key, quinn: Key, sid: str, agent: str, env
 def _lists(lead: Key, dana: Key, quinn: Key, sid: str, agent: str, env: str, secret: str, mine: str) -> None:
     lists = [(lead, "/v1/agents", agent), (lead, "/v1/environments", env), (lead, "/v1/secrets", secret),
              (dana, "/v1/me/secrets", mine), (lead, "/v1/sessions", sid), (lead, "/v1/sandboxes", sid),
-             (lead, "/v1/keys", quinn.id), (lead, "/v1/projects", f"sec-{RUN}-b")]
+             (lead, "/v1/keys", quinn.id), (dana, "/v1/projects", f"sec-{RUN}-b")]
     for key, path, thing in lists:
         status, answer = key.call("GET", path)
         R.check(status == 200 and thing not in str(answer), C_ISOLATION, f"GET {path} with a key of project A",
@@ -391,12 +398,14 @@ def roles_and_secrets(a: str, lead: Key, dana: Key, eve: Key) -> None:
 
 
 def _member_refusals(dana: Key, x: str) -> None:
-    refused = [("POST", "/v1/environments/apply", {"name": f"sec-m-{RUN}"}),
-               ("POST", "/v1/environments/default/rebuild", None), ("POST", "/v1/environments/default/archive", None),
-               ("PUT", f"/v1/secrets/{x}", {"value": "member-tries-" + random.token_hex(8)}),
+    status, answer = dana.call("POST", "/v1/environments/apply", {"name": f"sec-m-{RUN}"})
+    R.check(status == 200, C_ROLES, "POST /v1/environments/apply with a member key (members apply environments)",
+            "200", _answer(status, answer))
+    refused = [("PUT", f"/v1/secrets/{x}", {"value": "member-tries-" + random.token_hex(8)}),
                ("DELETE", f"/v1/secrets/{x}", None),
-               ("GET", "/v1/keys", None), ("POST", "/v1/keys", {"name": f"m-{RUN}", "role": "admin"}),
-               ("DELETE", "/v1/keys/key_000000000000", None)]
+               ("GET", "/v1/keys", None), ("POST", "/v1/keys", {"name": f"m-{RUN}", "role": "member"}),
+               ("DELETE", "/v1/keys/key_000000000000", None), ("GET", "/v1/admins", None),
+               ("POST", "/v1/admins", {"name": f"m-{RUN}"}), ("POST", "/v1/projects", {"name": f"sec-m-{RUN}"})]
     for method, path, body in refused:
         status, answer = dana.call(method, path, body)
         R.check(status == 403 and code_of(answer) == "forbidden", C_ROLES, f"{method} {path} with a member key",
@@ -497,6 +506,17 @@ def keys(lead: Key, dana: Key) -> None:
             "present" if dana.token in out or temp.token in out else ("absent" if code == 0 else err.strip()[:80]))
     R.check(code == 0 and digest in out, C_KEYS, "find the SHA-256 hash of the token in the database "
             "(positive control)", "present", "present" if digest in out else "absent")
+
+
+def revoked_admin(install: Key, lead: Optional[Key]) -> None:
+    """Revoke the run's admin key (cleanup): it stops at once."""
+    if not lead:
+        return
+    status, answer = install.call("DELETE", f"/v1/admins/{lead.id}")
+    R.check(status == 204, C_KEYS, "the installation key revokes an admin key", "204", _answer(status, answer))
+    status, answer = lead.call("GET", "/v1/me")
+    R.check(status == 401 and code_of(answer) == "unauthorized", C_KEYS, "use an admin key at once after the revoke",
+            "401 unauthorized", _answer(status, answer))
 
 
 def archived(install: Key, made: list, dana: Optional[Key]) -> None:

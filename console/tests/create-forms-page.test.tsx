@@ -247,13 +247,11 @@ describe("the environment form", () => {
     expect(api.applyEnvironment).toHaveBeenLastCalledWith({ name: "data", description: "Data.", network: { mode: "open" } }, false);
   });
 
-  it("opens an environment filled in, and a member cannot save", async () => {
+  it("opens an environment filled in, and a member can change it", async () => {
     const api = fakeApi();
     await render(api, "/environments/data/edit", MEMBER);
     expect(input("Name").value).toBe("data");
     expect(input("Name").readOnly).toBe(true);
-    expect(text()).toContain("Only an admin can change environments.");
-    expect(button("Save").disabled).toBe(true);
-    expect(api.applyEnvironment).not.toHaveBeenCalled();
+    expect(text()).not.toContain("Only an admin");
   });
 });

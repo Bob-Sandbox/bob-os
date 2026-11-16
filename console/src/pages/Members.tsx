@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useCaller } from "../components/Layout";
-import { Badge, Button, Confirm, Empty, ErrorBox, Field, Loading, Modal, Notice, PageHeader, Select } from "../components/ui";
-import type { ApiKey, Role } from "../lib/api";
+import { Badge, Button, Confirm, Empty, ErrorBox, Field, Loading, Modal, Notice, PageHeader } from "../components/ui";
+import type { ApiKey } from "../lib/api";
 import { ago, dateTime } from "../lib/format";
 import { useAction, useApi, useAsync } from "../lib/hooks";
 
@@ -62,8 +62,8 @@ export function Members() {
 
 function NewKeyDialog({ onClose }: { onClose: () => void }) {
   const api = useApi();
+  const caller = useCaller();
   const [name, setName] = useState("");
-  const [role, setRole] = useState<Role>("member");
   const [created, setCreated] = useState<ApiKey & { token: string }>();
   const create = useAction();
   const ok = KEY_NAME.test(name) && !RESERVED.includes(name.toLowerCase());
@@ -71,7 +71,7 @@ function NewKeyDialog({ onClose }: { onClose: () => void }) {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ok) return;
-    const k = await create.run(() => api.createKey(name, role));
+    const k = await create.run(() => api.createKey(name));
     if (k) setCreated(k);
   };
 
@@ -96,10 +96,8 @@ function NewKeyDialog({ onClose }: { onClose: () => void }) {
         <Field label="Name" hint={name && !ok ? "Letters, digits, dot, dash and underscore." : undefined}>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="dana" autoComplete="off" spellCheck={false} />
         </Field>
-        <Field label="Role">
-          <Select<Role> value={role} onChange={setRole} options={[{ value: "member", label: "member" }, { value: "admin", label: "admin" }]} />
-        </Field>
       </form>
+      <div className="muted small">The key is a member of {caller.project}. Admins are keys of the whole installation: create them with <span className="mono">bobos admins create</span>.</div>
       <ErrorBox error={create.error} title="The key was not created" />
     </Modal>
   );

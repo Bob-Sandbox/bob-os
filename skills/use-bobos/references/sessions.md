@@ -101,7 +101,7 @@ A refused push fails in git with a message that starts with `Bob OS:`. `bobos se
 | Fork (the fork is the caller's session) | yes | yes | yes |
 | Delete | yes | no | yes |
 
-The installation key acts as an admin, and it also cannot send messages to another member's session. The refusal names the starter: `Only eve, who started this session, can send messages to it`.
+An admin and the installation key also cannot send messages to another member's session. The refusal names the starter: `Only eve, who started this session, can send messages to it`.
 
 ## Limits
 

@@ -11,7 +11,7 @@ Global options go before or after the command, except `--json` (see [Output](#ou
 | `-V, --cli-version` | Print the CLI version. |
 | `--server <name>` | The server for this command. Default: the current server, or `BOBOS_SERVER`. |
 | `--stack <name>` | For `local` commands, the local stack (default `bobos`, or `BOBOS_STACK`). For other commands, the server of that stack (`local-<name>`). |
-| `--project <name>` | The [project](../guides/projects-and-members.md) for this command. Default: `BOBOS_PROJECT_NAME`, else the project of the server entry. Only the installation key can choose a project; a project key works only in its own. |
+| `--project <name>` | The [project](../guides/projects-and-members.md) for this command. Default: `BOBOS_PROJECT_NAME`, else the project of the server entry. Only an admin key or the installation key can choose a project; a project key works only in its own. |
 | `--no-color` | No colors. |
 | `--json [fields]` | Print the raw API result as JSON. With a comma list, only those fields. |
 | `-o, --output <format>` | `table`, `wide` (every column in full) or `json`. Default: `table` in a terminal, `json` when piped. |
@@ -21,8 +21,8 @@ Global options go before or after the command, except `--json` (see [Output](#ou
 
 | Command | Options | Does |
 |---|---|---|
-| `login <url>` | `--name <name>` (default: from the host name), `--token-stdin`, `--insecure` | Checks the URL and the token, saves the server, and makes it current. The token comes from a hidden prompt or from stdin. Plain `http` is refused for a host that is not this machine, unless `--insecure`. Shows the project, the role and the member name. For a project key, it stores the key's project on the server entry. |
-| `whoami` | | The server, the project, the role, the member name, and whether the token is the installation key or a project key. |
+| `login <url>` | `--name <name>` (default: from the host name), `--token-stdin`, `--insecure` | Checks the URL and the token, saves the server, and makes it current. The token comes from a hidden prompt or from stdin. Plain `http` is refused for a host that is not this machine, unless `--insecure`. Shows the project, the role and the member name. For a project key, it stores the key's project on the server entry. For an admin key or the installation key, it stores a project only when `--project` names one. |
+| `whoami` | | The server, the project, the role, the member name, and whether the token is the installation key, an admin key or a project key. |
 | `logout [name]` | | Removes the token of a server (default: the current one). The server entry stays. |
 | `servers list` | | Lists the servers. `*` marks the current one. Shows whether each is logged in, never the token. |
 | `servers use <name>` | | Makes a server the current one. |
@@ -34,13 +34,16 @@ See [Projects and members](../guides/projects-and-members.md).
 
 | Command | Options | Does |
 |---|---|---|
-| `projects list` | | Lists the projects with their number of active keys. The installation key sees every project; a project key sees its own. |
-| `projects create <name>` | `--description <text>` | Creates a project. Installation key only. A name has lowercase letters, digits and single dashes, 1 to 40 characters. |
-| `projects use <name>` | | Stores the project on the current server entry, so later commands work in it. Installation key only. An archived project is refused. |
-| `projects archive <name>` | `-y, --yes` | Archives a project. Its keys stop working at once; its data stays. Installation key only. `default` cannot be archived. |
+| `projects list` | | Lists the projects with their number of active member keys. An admin sees every project; a project key sees its own. |
+| `projects create <name>` | `--description <text>` | Creates a project. Admin only. A name has lowercase letters, digits and single dashes, 1 to 40 characters. |
+| `projects use <name>` | | Stores the project on the current server entry, so later commands work in it. Admin only. An archived project is refused. |
+| `projects archive <name>` | `-y, --yes` | Archives a project. Its keys stop working at once; its data stays. Admin only. `default` cannot be archived. |
 | `keys list` | | Lists the keys of the project, active keys first. Admin only. |
-| `keys create <name>` | `--role <admin\|member>` (default `member`) | Creates a key for a member and prints its token once, with the `bobos login` command for the member. Admin only. |
+| `keys create <name>` | | Creates a key for a member of the project and prints its token once, with the `bobos login` command for the member. A project key is always a member. Admin only. |
 | `keys revoke <id>` | `-y, --yes` | Revokes a key. It stops working at once; its sessions and member secrets stay. Admin only. |
+| `admins list` | | Lists the admin keys, active keys first. Admin only. |
+| `admins create <name>` | | Creates an admin key and prints its token once, with the `bobos login` command for the admin. An admin works in every project. Admin only. |
+| `admins revoke <id>` | `-y, --yes` | Revokes an admin key. It stops working at once, in every project; its sessions and member secrets stay. Admin only. |
 
 ## Platform
 

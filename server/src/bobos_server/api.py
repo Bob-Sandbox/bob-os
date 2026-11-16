@@ -34,17 +34,17 @@ AGENTOS_READ_ONLY = re.compile(
 AGENTOS_ANY_KEY = re.compile(r"^/(health|docs|docs/oauth2-redirect|redoc|openapi\.json)$")
 
 
-def allowed(path: str, method: str, installation: bool = True) -> bool:
+def allowed(path: str, method: str, admin: bool = True) -> bool:
     if path.startswith("/v1/"):
         return True
-    pattern = AGENTOS_READ_ONLY if installation else AGENTOS_ANY_KEY
+    pattern = AGENTOS_READ_ONLY if admin else AGENTOS_ANY_KEY
     return method in ("GET", "HEAD") and pattern.fullmatch(path) is not None
 
 
 class BearerAuth:
     """Every HTTP route needs a token, except health and the console's static files. The token is
-    the installation key or a project key (docs/PROJECTS.md section 2); the identity of the call
-    goes on the request (`request.state.identity`).
+    the installation key, an admin key or a project key (docs/PROJECTS.md section 2); the
+    identity of the call goes on the request (`request.state.identity`).
     Only /v1, the console and a few read-only AgentOS routes are served. WebSocket connections are refused: Bob OS has none."""
 
     def __init__(self, app: Any, token: str, keys: Projects | None = None) -> None:
@@ -65,7 +65,7 @@ class BearerAuth:
                 except ApiError as error:
                     await JSONResponse(error_body(error.code, error.message), status_code=error.status)(scope, receive, send)
                     return
-                if not allowed(path, method, who.installation):
+                if not allowed(path, method, who.role == "admin"):
                     response = JSONResponse(error_body("not_found", "Not found"), status_code=404)
                     await response(scope, receive, send)
                     return
@@ -79,13 +79,18 @@ class BearerAuth:
         if scheme.lower() != "bearer" or not token:
             raise ApiError(401, "unauthorized", "Missing or wrong bearer token")
         if hmac.compare_digest(token.encode(), self.token.encode()):
-            project = asked or DEFAULT
-            if project != DEFAULT and not (self.keys and await db.off_loop(self.keys.is_open, project)):
-                raise ApiError(404, "project_not_found", f"Project {project!r} not found")
-            return installation(project)
-        who = await db.off_loop(self.keys.identify, token) if self.keys else None
-        if who is None:
-            raise ApiError(401, "unauthorized", "Missing or wrong bearer token")
+            who = installation(DEFAULT)
+        else:
+            who = await db.off_loop(self.keys.identify, token) if self.keys else None
+            if who is None:
+                raise ApiError(401, "unauthorized", "Missing or wrong bearer token")
+        # The installation key and an admin key work in any project: the header names it.
+        if who.role == "admin":
+            if not asked or asked == DEFAULT:
+                return who
+            if not self.keys:
+                raise ApiError(404, "project_not_found", f"Project {asked!r} not found")
+            return await db.off_loop(self.keys.in_project, who, asked)
         if asked and asked != who.project:
             raise ApiError(403, "wrong_project", f"This key belongs to project {who.project!r}, not {asked!r}")
         return who
@@ -99,18 +104,11 @@ def caller(request: Request) -> Identity:
 
 
 def admin(request: Request, action: str) -> Identity:
-    """The caller, who must be an admin of the project to do `action`."""
+    """The caller, who must be an admin (an admin key or the installation key) to do `action`."""
     who = caller(request)
     if who.role != "admin":
-        raise ApiError(403, "forbidden", f"Only an admin of project {who.project} can {action}; "
-                                         f"{who.member_name} is a member")
-    return who
-
-
-def installation_key(request: Request, action: str) -> Identity:
-    who = caller(request)
-    if not who.installation:
-        raise ApiError(403, "forbidden", f"Only the installation key can {action}")
+        raise ApiError(403, "forbidden", f"Only an admin can {action}; "
+                                         f"{who.member_name} is a member of project {who.project}")
     return who
 
 
@@ -221,13 +219,13 @@ async def me(request: Request) -> dict:
 @router.get("/projects")
 async def list_projects(request: Request) -> dict:
     who = caller(request)
-    only = None if who.installation else who.project
+    only = None if who.role == "admin" else who.project
     return {"projects": await db.off_loop(_state(request).projects.list, only)}
 
 
 @router.post("/projects")
 async def create_project(request: Request, body: Any = Body(...)) -> dict:
-    installation_key(request, "create projects")
+    admin(request, "create projects")
     s = _state(request)
     # The project and its default environment in one transaction.
     return await db.off_loop(s.projects.create, _object(body), s.environments.ensure_default)
@@ -236,15 +234,35 @@ async def create_project(request: Request, body: Any = Body(...)) -> dict:
 @router.get("/projects/{name}")
 async def get_project(request: Request, name: str) -> dict:
     who = caller(request)
-    if not who.installation and name != who.project:
+    if who.role != "admin" and name != who.project:
         raise ApiError(404, "project_not_found", f"Project {name!r} not found")
     return await db.off_loop(_state(request).projects.get, name)
 
 
 @router.post("/projects/{name}/archive")
 async def archive_project(request: Request, name: str) -> dict:
-    installation_key(request, "archive projects")
+    admin(request, "archive projects")
     return await db.off_loop(_state(request).projects.archive, name)
+
+
+@router.get("/admins")
+async def list_admins(request: Request) -> dict:
+    admin(request, "list the admins")
+    return {"admins": await db.off_loop(_state(request).projects.admins)}
+
+
+@router.post("/admins")
+async def create_admin(request: Request, body: Any = Body(...)) -> dict:
+    admin(request, "create admins")
+    return await db.off_loop(_state(request).projects.create_admin, _object(body).get("name"))
+
+
+@router.delete("/admins/{key_id}", status_code=204)
+async def revoke_admin(request: Request, key_id: str) -> Response:
+    admin(request, "revoke admins")
+    if not await db.off_loop(_state(request).projects.revoke_admin, key_id):
+        raise ApiError(404, "not_found", f"Admin key {key_id!r} not found")
+    return Response(status_code=204)
 
 
 @router.get("/keys")
@@ -326,8 +344,7 @@ async def archive_agent(request: Request, agent_id: str) -> dict:
 
 @router.post("/environments/apply")
 async def apply_environment(request: Request, body: Any = Body(...), dry_run: bool = False) -> dict:
-    who = admin(request, "apply environments")
-    return await _state(request).environments.apply(who.project, _object(body), dry_run)
+    return await _state(request).environments.apply(caller(request).project, _object(body), dry_run)
 
 
 @router.get("/environments")
@@ -342,14 +359,12 @@ async def get_environment(request: Request, name: str) -> dict:
 
 @router.post("/environments/{name}/rebuild")
 async def rebuild_environment(request: Request, name: str) -> dict:
-    who = admin(request, "rebuild environments")
-    return await _state(request).environments.rebuild(who.project, name)
+    return await _state(request).environments.rebuild(caller(request).project, name)
 
 
 @router.post("/environments/{name}/archive")
 async def archive_environment(request: Request, name: str) -> dict:
-    who = admin(request, "archive environments")
-    return await db.off_loop(_state(request).environments.archive, who.project, name)
+    return await db.off_loop(_state(request).environments.archive, caller(request).project, name)
 
 
 # -- secrets ----------------------------------------------------------------------

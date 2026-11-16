@@ -80,7 +80,15 @@ export interface Me {
   project: string;
   role: string;
   member: { id: string; name: string };
+  /** True only for the installation key. */
   installation: boolean;
+  /** `installation` for the installation key and admin keys, `project` for a member key. Absent before 0.6. */
+  scope?: "installation" | "project";
+}
+
+/** The token works in any project: the installation key or an admin key. */
+export function anyProject(me: Me): boolean {
+  return me.scope ? me.scope === "installation" : me.installation;
 }
 
 /** `GET /v1/me`, or undefined for a server from before projects, which has no such route. */
@@ -105,8 +113,8 @@ async function login(cmd: Command, rawUrl: string, opts: { name?: string; tokenS
   } catch (err) {
     throw new Error(`${(err as Error).message} Nothing was saved.`);
   }
-  // A project key stores its project. The installation key stores one only when it was asked for.
-  const project = me && !me.installation ? me.project : asked;
+  // A member key stores its project. The installation key and an admin key store one only when it was asked for.
+  const project = me && !anyProject(me) ? me.project : asked;
   const config = loadConfig();
   upsertServer(config, { name, url, token, ...(project ? { project } : {}) });
   config.current = name;
@@ -132,7 +140,7 @@ async function whoami(cmd: Command) {
       project: me.project,
       role: me.role,
       member: me.member.name,
-      key: me.installation ? "the installation key" : `a key of the project (${me.member.id})`,
+      key: me.installation ? "the installation key" : anyProject(me) ? `an admin key (${me.member.id})` : `a key of the project (${me.member.id})`,
     },
   });
 }
@@ -146,11 +154,11 @@ export async function useProject(cmd: Command, project: string) {
   const client = new ApiClient({ ...target, project: undefined });
   const me = await getMe(client);
   if (!me) throw new Error(`The server at ${target.url} has no projects: it is older than this CLI.`);
-  if (!me.installation && me.project !== project) {
+  if (!anyProject(me) && me.project !== project) {
     throw new Error(`The token of server "${target.name}" is a key of the project ${me.project}. A project key works only in its own project.`);
   }
   // Checks that the project exists, with the server's message if it does not.
-  if (me.installation) {
+  if (anyProject(me)) {
     const p = await client.get<{ archived?: boolean }>(`/v1/projects/${encodeURIComponent(project)}`);
     if (p?.archived) throw new Error(`The project ${project} is archived. Nothing was stored.`);
   }

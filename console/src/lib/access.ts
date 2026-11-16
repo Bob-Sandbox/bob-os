@@ -42,11 +42,18 @@ export async function loadCaller(api: Api): Promise<Caller> {
     }
     throw e;
   }
-  if (!me.installation) api.project = undefined;
-  return { ...me, legacy: false };
+  const caller = { ...me, legacy: false };
+  if (!anyProject(caller)) api.project = undefined;
+  return caller;
 }
 
 export const isAdmin = (c: Caller) => c.role === "admin";
+
+/**
+ * The token works in every project: the installation key or an admin key. A server before
+ * 0.6 sends no `scope`; there only the installation key does.
+ */
+export const anyProject = (c: Caller) => (c.scope ? c.scope === "installation" : c.installation);
 
 /** Members, member secrets and "Started by" exist (not on an older server). */
 export const hasMembers = (c: Caller) => !c.legacy;
@@ -55,10 +62,10 @@ export const hasMembers = (c: Caller) => !c.legacy;
 export const canManageKeys = (c: Caller) => hasMembers(c) && isAdmin(c);
 
 /** The project list and New project. */
-export const canManageProjects = (c: Caller) => hasMembers(c) && c.installation;
+export const canManageProjects = (c: Caller) => hasMembers(c) && anyProject(c);
 
-/** The Platform page (the AgentOS routes are served only to the installation key). */
-export const canSeePlatform = (c: Caller) => c.installation;
+/** The Platform page (the AgentOS routes are served only to admins). */
+export const canSeePlatform = (c: Caller) => anyProject(c);
 
 /** The caller started the session. A session without `created_by` (an older server) counts as theirs. */
 export const startedBy = (c: Caller, s: Pick<Session, "created_by">) => !s.created_by || s.created_by.id === c.member.id;
@@ -80,11 +87,6 @@ export function steerBlock(c: Caller, s: Pick<Session, "created_by">): string | 
 
 /** Delete a session: the same rule as archive (the member who started it, or an admin). */
 export const deleteBlock = steerBlock;
-
-/** Apply, rebuild and archive environments. */
-export function environmentBlock(c: Caller): string | undefined {
-  return isAdmin(c) ? undefined : "Only an admin can change environments.";
-}
 
 /** Set and delete project secrets. */
 export function projectSecretBlock(c: Caller): string | undefined {

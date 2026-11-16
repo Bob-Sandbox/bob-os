@@ -247,6 +247,22 @@ def _forked_from(conn: Connection) -> None:
     conn.execute(text(f"ALTER TABLE {db.SCHEMA}.sessions ADD COLUMN IF NOT EXISTS forked_from jsonb"))
 
 
+def _admin_keys(conn: Connection) -> None:
+    """Admin keys of the whole installation (docs/PROJECTS.md section 5). A project key is now
+    always a member: an old project admin becomes a member, not an admin of every project."""
+    s = db.SCHEMA
+    statements = [
+        f"CREATE TABLE IF NOT EXISTS {s}.admin_keys (id varchar(16) PRIMARY KEY, name varchar(40) NOT NULL,"
+        " token_hash varchar(64) NOT NULL UNIQUE, prefix varchar(12) NOT NULL, created_at timestamptz NOT NULL,"
+        " last_used_at timestamptz, revoked_at timestamptz)",
+        # One active admin key of a name.
+        f"CREATE UNIQUE INDEX IF NOT EXISTS admin_keys_active_name ON {s}.admin_keys (name) WHERE revoked_at IS NULL",
+        f"UPDATE {s}.api_keys SET role = 'member' WHERE role = 'admin'",
+    ]
+    for statement in statements:
+        conn.execute(text(statement))
+
+
 STEPS: tuple[Step, ...] = (
     Step(1, "tables of Bob OS 0.1", _baseline),
     Step(2, "index on events (type, created_at)", _events_by_type),
@@ -257,6 +273,7 @@ STEPS: tuple[Step, ...] = (
     Step(7, "context of a deployment", _deployment_context),
     Step(8, "memory stores", _memory_stores),
     Step(9, "source of a forked session", _forked_from),
+    Step(10, "admin keys of the installation", _admin_keys),
 )
 LATEST = STEPS[-1].version
 

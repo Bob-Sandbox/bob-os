@@ -56,8 +56,10 @@ interface Identity {
   role: "admin" | "member";
   member: { id: string; name: string };
   installation: boolean;
+  scope: "installation" | "project";
 }
 
+/** A project key (always a member) or an admin key (`project` is empty). */
 interface KeyRecord {
   id: string;
   project: string;
@@ -83,8 +85,10 @@ export interface MockServer {
   keys: Map<string, KeyRecord>;
   /** Memory stores by name (docs/CONTRACTS.md section 6), shared by all projects here. */
   memoryStores: Map<string, MemoryStoreRecord>;
-  /** Add a project, if it is not there, and a key of it; returns the token. */
-  addKey(project: string, name: string, role: "admin" | "member"): string;
+  /** Add a project, if it is not there, and a member key of it; returns the token. */
+  addKey(project: string, name: string): string;
+  /** Add an admin key of the installation; returns the token. */
+  addAdmin(name: string): string;
   close(): Promise<void>;
 }
 
@@ -167,7 +171,7 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
   function newKey(project: string, name: string, role: "admin" | "member"): KeyRecord {
     const t = "bobos_" + randomBytes(32).toString("base64url");
     const k: KeyRecord = {
-      id: `key_${randomBytes(6).toString("hex")}`, project, name, role, token: t, prefix: t.slice(0, 12),
+      id: `${role === "admin" ? "adm" : "key"}_${randomBytes(6).toString("hex")}`, project, name, role, token: t, prefix: t.slice(0, 12),
       created_at: now(), last_used_at: null, revoked_at: null,
     };
     keys.set(k.id, k);
@@ -190,10 +194,11 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
     projects,
     keys,
     memoryStores,
-    addKey: (project, name, role) => {
+    addKey: (project, name) => {
       if (!projects.has(project)) projects.set(project, { name: project, description: "", archived: false, created_at: now() });
-      return newKey(project, name, role).token;
+      return newKey(project, name, "member").token;
     },
+    addAdmin: (name) => newKey("", name, "admin").token,
     close: async () => {},
   };
 
@@ -201,16 +206,18 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
   function identify(req: IncomingMessage, res: ServerResponse): Identity | undefined {
     const auth = req.headers.authorization ?? "";
     const header = req.headers["x-bobos-project"] as string | undefined;
-    if (auth === `Bearer ${token}`) {
+    const k = projectsOn ? [...keys.values()].find((x) => `Bearer ${x.token}` === auth) : undefined;
+    if (auth === `Bearer ${token}` || (k?.role === "admin" && !k.revoked_at)) {
       const project = (projectsOn && header) || "default";
       const p = projects.get(project);
       if (!p || p.archived) {
         err(res, 404, "project_not_found", `There is no project "${project}".`);
         return undefined;
       }
-      return { project, role: "admin", member: { id: "installation", name: "installation" }, installation: true };
+      if (k) k.last_used_at = now();
+      const member = k ? { id: k.id, name: k.name } : { id: "installation", name: "installation" };
+      return { project, role: "admin", member, installation: !k, scope: "installation" };
     }
-    const k = projectsOn ? [...keys.values()].find((x) => `Bearer ${x.token}` === auth) : undefined;
     if (!k || k.revoked_at || projects.get(k.project)?.archived) {
       err(res, 401, "unauthorized", "Missing or wrong API token.");
       return undefined;
@@ -220,7 +227,7 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       return undefined;
     }
     k.last_used_at = now();
-    return { project: k.project, role: k.role, member: { id: k.id, name: k.name }, installation: false };
+    return { project: k.project, role: k.role, member: { id: k.id, name: k.name }, installation: false, scope: "project" };
   }
 
   function forbidden(res: ServerResponse, message: string) {
@@ -316,11 +323,11 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
     if (projectsOn) {
       if (method === "GET" && path === "/v1/me") return send(res, 200, who);
       if (method === "GET" && path === "/v1/projects") {
-        const list = [...projects.values()].filter((p) => who.installation || p.name === who.project);
+        const list = [...projects.values()].filter((p) => who.role === "admin" || p.name === who.project);
         return send(res, 200, { projects: list.map(projectObj) });
       }
       if (method === "POST" && path === "/v1/projects") {
-        if (!who.installation) return forbidden(res, "Only the installation key can create projects.");
+        if (who.role !== "admin") return forbidden(res, "Only an admin can create projects.");
         const name = body?.name;
         if (typeof name !== "string" || !/^(?!.*--)[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(name)) {
           return err(res, 422, "invalid_name", "Invalid project name.");
@@ -333,10 +340,10 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       if ((m = path.match(/^\/v1\/projects\/([^/]+)(\/archive)?$/))) {
         const name = decodeURIComponent(m[1]);
         const p = projects.get(name);
-        if (!p || (!who.installation && name !== who.project)) return err(res, 404, "project_not_found", `There is no project "${name}".`);
+        if (!p || (who.role !== "admin" && name !== who.project)) return err(res, 404, "project_not_found", `There is no project "${name}".`);
         if (!m[2] && method === "GET") return send(res, 200, projectObj(p));
         if (m[2] && method === "POST") {
-          if (!who.installation) return forbidden(res, "Only the installation key can archive projects.");
+          if (who.role !== "admin") return forbidden(res, "Only an admin can archive projects.");
           if (name === "default") return err(res, 409, "default_project", "The project default cannot be archived.");
           if ([...sessions.values()].some((x) => x.obj.project === name && x.obj.state === "running")) {
             return err(res, 409, "project_busy", `A session of the project "${name}" is running.`);
@@ -346,7 +353,7 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
         }
       }
       if (path === "/v1/keys" || path.startsWith("/v1/keys/")) {
-        if (who.role !== "admin") return forbidden(res, "Only an admin of the project can manage its keys.");
+        if (who.role !== "admin") return forbidden(res, "Only an admin can manage keys.");
         if (method === "GET" && path === "/v1/keys") {
           const list = [...keys.values()].filter((k) => k.project === who.project)
             .sort((a, b) => Number(Boolean(a.revoked_at)) - Number(Boolean(b.revoked_at)));
@@ -357,16 +364,42 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
           if (typeof name !== "string" || !/^[A-Za-z0-9._-]{1,40}$/.test(name) || name === "installation" || name === "bobos") {
             return err(res, 422, "invalid_name", "Invalid key name.");
           }
-          if (body?.role !== "admin" && body?.role !== "member") return err(res, 422, "invalid_role", "The role is admin or member.");
+          if (body?.role === "admin") {
+            return err(res, 422, "invalid_request", "A project key is always a member. An admin is a key of the whole installation: create one with `bobos admins create <name>`");
+          }
+          if (body?.role !== "member") return err(res, 422, "invalid_request", "role must be 'member'");
           if ([...keys.values()].some((k) => k.project === who.project && k.name === name && !k.revoked_at)) {
             return err(res, 409, "key_exists", `The project has a key named "${name}".`);
           }
-          const k = newKey(who.project, name, body.role);
+          const k = newKey(who.project, name, "member");
           return send(res, 201, { ...keyObj(k), token: k.token });
         }
         if (method === "DELETE" && (m = path.match(/^\/v1\/keys\/([^/]+)$/))) {
           const k = keys.get(decodeURIComponent(m[1]));
           if (!k || k.project !== who.project) return err(res, 404, "not_found", `Key "${m[1]}" not found.`);
+          k.revoked_at ??= now();
+          return send(res, 204);
+        }
+      }
+      if (path === "/v1/admins" || path.startsWith("/v1/admins/")) {
+        if (who.role !== "admin") return forbidden(res, "Only an admin can manage admins.");
+        const admins = () => [...keys.values()].filter((k) => k.role === "admin");
+        if (method === "GET" && path === "/v1/admins") {
+          const list = admins().sort((a, b) => Number(Boolean(a.revoked_at)) - Number(Boolean(b.revoked_at)));
+          return send(res, 200, { admins: list.map(keyObj) });
+        }
+        if (method === "POST" && path === "/v1/admins") {
+          const name = body?.name;
+          if (typeof name !== "string" || !/^[A-Za-z0-9._-]{1,40}$/.test(name) || name === "installation" || name === "bobos") {
+            return err(res, 422, "invalid_name", "Invalid key name.");
+          }
+          if (admins().some((k) => k.name === name && !k.revoked_at)) return err(res, 409, "key_exists", `An admin key is named "${name}".`);
+          const k = newKey("", name, "admin");
+          return send(res, 200, { ...keyObj(k), token: k.token });
+        }
+        if (method === "DELETE" && (m = path.match(/^\/v1\/admins\/([^/]+)$/))) {
+          const k = keys.get(decodeURIComponent(m[1]));
+          if (!k || k.role !== "admin") return err(res, 404, "not_found", `Admin key "${m[1]}" not found.`);
           k.revoked_at ??= now();
           return send(res, 204);
         }

@@ -33,7 +33,7 @@ export const enc = encodeURIComponent;
 export class Api {
   /** Called when the server answers 401: the token is missing or wrong. */
   onUnauthorized?: () => void;
-  /** The project to act in, sent as `X-Bobos-Project`. Only for the installation key. */
+  /** The project to act in, sent as `X-Bobos-Project`. Only for the installation key and admin keys. */
   project?: string;
 
   constructor(
@@ -117,7 +117,7 @@ export class Api {
   createProject = (name: string, description?: string) => this.post<Project>("/v1/projects", description ? { name, description } : { name });
 
   keys = () => this.get<{ keys: ApiKey[] }>("/v1/keys").then((r) => r.keys);
-  createKey = (name: string, role: Role) => this.post<ApiKey & { token: string }>("/v1/keys", { name, role });
+  createKey = (name: string) => this.post<ApiKey & { token: string }>("/v1/keys", { name, role: "member" });
   revokeKey = (id: string) => this.del<void>(`/v1/keys/${enc(id)}`);
 
   agents = () => this.get<{ agents: AgentSummary[] }>("/v1/agents").then((r) => r.agents);
@@ -213,7 +213,10 @@ export interface Me {
   project: string;
   role: Role;
   member: { id: string; name: string };
+  /** True only for the installation key. */
   installation: boolean;
+  /** `installation` for the installation key and admin keys, `project` for a member key. Absent before 0.6. */
+  scope?: "installation" | "project";
 }
 
 export interface Project {

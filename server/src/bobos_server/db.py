@@ -32,7 +32,7 @@ metadata = MetaData(schema=SCHEMA)
 # columns with IS NULL (migration step 6 converted the `null` values that were stored before).
 Json = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
 
-# Schema version 6. The shapes of older versions are in migrations.py.
+# Schema version 9. The shapes of older versions are in migrations.py.
 projects = Table(
     "projects",
     metadata,
@@ -50,6 +50,19 @@ api_keys = Table(
     Column("project", String(40), nullable=False),
     Column("name", String(40), nullable=False),
     Column("role", String(16), nullable=False),
+    Column("token_hash", String(64), nullable=False, unique=True),
+    Column("prefix", String(12), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("last_used_at", DateTime(timezone=True)),
+    Column("revoked_at", DateTime(timezone=True)),
+)
+
+# The admins of the installation: each works in any project. Only the token's hash is stored.
+admin_keys = Table(
+    "admin_keys",
+    metadata,
+    Column("id", String(16), primary_key=True),
+    Column("name", String(40), nullable=False),
     Column("token_hash", String(64), nullable=False, unique=True),
     Column("prefix", String(12), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
