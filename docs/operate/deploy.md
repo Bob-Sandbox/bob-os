@@ -139,20 +139,20 @@ Back up the database from now on; see [bobos-admin](admin.md#back-up-and-restore
 
 ### Give a user access
 
-A user needs the server's URL and the API token (`BOBOS_API_TOKEN` from `.env`). Give the token through a secure channel. On their own machine, with Node 22 or later, the user installs the CLI from the release, logs in, and stores the Bob API key that Bob uses in every sandbox of this installation:
+A user needs the server's URL and a token. The token in `BOBOS_API_TOKEN` of `.env` is the installation key: it manages the projects and can act in all of them. Keep it for the operators. Give each other person a key of their team's project, made with `bobos keys create`; see [Projects and members](../guides/projects-and-members.md). Give a token through a secure channel. On their own machine, with Node 22 or later, the user installs the CLI from the release, logs in, and stores their own Bob API key, which their sessions use:
 
 ```bash
 gh release download v0.2.0 --repo Bob-Sandbox/bob-os --pattern 'bobos-0.2.0.tgz'
 npm install -g ./bobos-0.2.0.tgz
 bobos login https://bobos.example.com --name team
-bobos secrets set BOB_API_KEY
+bobos secrets set BOB_API_KEY --mine
 ```
 
 `bobos login` asks for the token with a hidden prompt, checks it, and makes the server current. `--token-stdin` reads it from stdin instead. `bobos console` opens the web console at `<url>/console/`.
 
 Until you finish Part 2, the API listens only on `127.0.0.1` of the server. To test before that, install the CLI on the server too and run `bobos login http://127.0.0.1:7700`.
 
-One Bob OS installation has one API token and one vault, shared by the whole team. Everyone with the token sees every agent, session and secret name. To revoke access, rotate the token: see [bobos-admin](admin.md#rotate-the-api-token).
+Everyone with a key of a project sees every agent, session and secret name of that project. To remove one person, revoke their key with `bobos keys revoke`. To change the installation key, see [bobos-admin](admin.md#rotate-the-installation-key).
 
 ## Part 2: hardening
 
@@ -305,6 +305,6 @@ podman images --format '{{.Repository}}:{{.Tag}}' | grep -E '^(localhost/)?bobos
 
 ## Next steps
 
-- [bobos-admin](admin.md): upgrade, back up and restore, rotate the vault key and the API token.
+- [bobos-admin](admin.md): upgrade, back up and restore, rotate the vault key and the installation key.
 - [Troubleshooting](../troubleshooting.md): the error messages and their fixes.
 - [Release and pipeline](release-and-pipeline.md): deploy a release with the `deploy.yml` workflow.

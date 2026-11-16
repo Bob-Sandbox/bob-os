@@ -10,7 +10,8 @@
 - [Define an agent](guides/define-an-agent.md): build an agent folder step by step.
 - [Configure an environment](guides/configure-an-environment.md): packages, variables, secrets and network rules for the sandbox.
 - [Run sessions](guides/run-sessions.md): start, follow, approve, get the result, push the branch.
-- [Secrets](guides/secrets.md): the vault, `BOB_API_KEY`, `GIT_TOKEN` and redaction.
+- [Secrets](guides/secrets.md): the vault, project and member secrets, `BOB_API_KEY`, `GIT_TOKEN` and redaction.
+- [Projects and members](guides/projects-and-members.md): a project for each team, a key for each member, and who can do what.
 - [The console](guides/console.md): the web UI, page by page.
 - [The examples](guides/examples.md): what each example agent and environment shows.
 - [Test everything from scratch](guides/test-from-scratch.md): a complete manual test of 0.2.0 on one machine.
@@ -24,7 +25,7 @@
 ## Operate
 
 - [Deploy on a server](operate/deploy.md): RHEL 9 with Podman, for a team.
-- [bobos-admin](operate/admin.md): doctor, upgrade, backup and restore, key and token rotation.
+- [bobos-admin](operate/admin.md): doctor, upgrade, backup and restore, the first key of a project, key and token rotation.
 - [Release and pipeline](operate/release-and-pipeline.md): the GitHub workflows and how to cut a release.
 - [Security](security.md): what is protected and the hardening checklist.
 - [Troubleshooting](troubleshooting.md): error messages and their fixes.

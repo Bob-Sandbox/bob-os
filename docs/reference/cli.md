@@ -11,6 +11,7 @@ Global options go before or after the command, except `--json` (see [Output](#ou
 | `-V, --cli-version` | Print the CLI version. |
 | `--server <name>` | The server for this command. Default: the current server, or `BOBOS_SERVER`. |
 | `--stack <name>` | For `local` commands, the local stack (default `bobos`, or `BOBOS_STACK`). For other commands, the server of that stack (`local-<name>`). |
+| `--project <name>` | The [project](../guides/projects-and-members.md) for this command. Default: `BOBOS_PROJECT_NAME`, else the project of the server entry. Only the installation key can choose a project; a project key works only in its own. |
 | `--no-color` | No colors. |
 | `--json [fields]` | Print the raw API result as JSON. With a comma list, only those fields. |
 | `-o, --output <format>` | `table`, `wide` (every column in full) or `json`. Default: `table` in a terminal, `json` when piped. |
@@ -20,18 +21,33 @@ Global options go before or after the command, except `--json` (see [Output](#ou
 
 | Command | Options | Does |
 |---|---|---|
-| `login <url>` | `--name <name>` (default: from the host name), `--token-stdin`, `--insecure` | Checks the URL and the token, saves the server, and makes it current. The token comes from a hidden prompt or from stdin. Plain `http` is refused for a host that is not this machine, unless `--insecure`. |
+| `login <url>` | `--name <name>` (default: from the host name), `--token-stdin`, `--insecure` | Checks the URL and the token, saves the server, and makes it current. The token comes from a hidden prompt or from stdin. Plain `http` is refused for a host that is not this machine, unless `--insecure`. Shows the project, the role and the member name. For a project key, it stores the key's project on the server entry. |
+| `whoami` | | The server, the project, the role, the member name, and whether the token is the installation key or a project key. |
 | `logout [name]` | | Removes the token of a server (default: the current one). The server entry stays. |
 | `servers list` | | Lists the servers. `*` marks the current one. Shows whether each is logged in, never the token. |
 | `servers use <name>` | | Makes a server the current one. |
 | `servers remove <name>` | | Forgets a server. A local stack keeps running; `bobos local up` adds it again. |
 
+## Projects and keys
+
+See [Projects and members](../guides/projects-and-members.md).
+
+| Command | Options | Does |
+|---|---|---|
+| `projects list` | | Lists the projects with their number of active keys. The installation key sees every project; a project key sees its own. |
+| `projects create <name>` | `--description <text>` | Creates a project. Installation key only. A name has lowercase letters, digits and single dashes, 1 to 40 characters. |
+| `projects use <name>` | | Stores the project on the current server entry, so later commands work in it. Installation key only. |
+| `projects archive <name>` | `-y, --yes` | Archives a project. Its keys stop working at once; its data stays. Installation key only. `default` cannot be archived. |
+| `keys list` | | Lists the keys of the project, active keys first. Admin only. |
+| `keys create <name>` | `--role <admin\|member>` (default `member`) | Creates a key for a member and prints its token once, with the `bobos login` command for the member. Admin only. |
+| `keys revoke <id>` | `-y, --yes` | Revokes a key. It stops working at once; its sessions and member secrets stay. Admin only. |
+
 ## Platform
 
 | Command | Options | Does |
 |---|---|---|
-| `status` | | Version, sandbox image and backend, stack, engine and database checks, session and sandbox counts. Exit code 1 when a check fails. |
-| `usage` | `--days <n>` (1 to 366, default 30), `--agent <agent>` | Sessions, turns and cost: in total, per agent and per day. |
+| `status` | | The project, version, sandbox image and backend, stack, engine and database checks, session and sandbox counts. Exit code 1 when a check fails. |
+| `usage` | `--days <n>` (1 to 366, default 30), `--agent <agent>` | Sessions, turns and cost of the project: in total, per agent and per day. |
 | `sandboxes list` | | The sandboxes of running sessions and the containers left over. |
 | `sandboxes stop <session-id>` | | Stops the sandbox of a session. The session becomes idle with the reason `interrupted`. |
 | `console` | `--print` | Opens the web console, signed in with the current server's token. `--print` prints the URL; it contains the token. |
@@ -66,25 +82,25 @@ Global options go before or after the command, except `--json` (see [Output](#ou
 
 | Command | Options | Does |
 |---|---|---|
-| `secrets set <NAME>` | `--from-env <var>` | Stores a secret. The value comes from a hidden prompt, from stdin, or from the environment variable. |
-| `secrets list` | | Lists the names and when each was set. |
-| `secrets delete <NAME>` | | Deletes a secret. |
+| `secrets set <NAME>` | `--from-env <var>`, `--mine` | Stores a secret. The value comes from a hidden prompt, from stdin, or from the environment variable. Without `--mine`, a project secret (admin only). With `--mine`, your own member secret, which only your sessions use. |
+| `secrets list` | `--mine` | Lists the names of the project secrets and when each was set. With `--mine`, your member secrets. |
+| `secrets delete <NAME>` | `--mine` | Deletes a project secret (admin only), or with `--mine` your member secret. |
 
 ## Sessions
 
 | Command | Options | Does |
 |---|---|---|
 | `sessions start <agent>` | `-m, --message <text>`, `--repo <url>`, `--ref <ref>`, `--push <branches\|session\|all\|off>`, `--read-only`, `--env <environment>`, `--title <title>`, `--agent-version <n>`, `--connect` | Starts a session. See [Run sessions](../guides/run-sessions.md#start-a-session). |
-| `sessions list` | `--agent <agent>`, `--state <running\|idle\|ended>`, `--limit <n>` | Lists sessions, newest first. |
+| `sessions list` | `--agent <agent>`, `--state <running\|idle\|ended>`, `--limit <n>`, `--mine` | Lists the sessions of the project, newest first, with the member who started each (`BY`). `--mine`: only your own. |
 | `sessions get <id>` | | Shows a session and its pending approvals. |
 | `sessions connect <id>` | | Attaches the terminal: follow, talk, approve. |
-| `sessions send <id> <text>` | | Sends a message to an idle session. |
+| `sessions send <id> <text>` | | Sends a message to an idle session. Only the member who started the session can. |
 | `sessions interrupt <id>` | | Stops the current turn. |
 | `sessions approve <id> <approval-id>` | | Allows an action that waits for approval. |
 | `sessions deny <id> <approval-id>` | | Refuses it. |
 | `sessions events <id>` | `--after <seq>` (default 0), `-f, --follow` | Prints the event log. With `--follow` and piped output, one JSON event per line. |
 | `sessions result <id>` | `--patch` | Shows the answer, the usage, the branch and the changed files; `--patch` adds the diff. |
-| `sessions push <id>` | | Commits pending changes and pushes the session branch through the git proxy. Needs `GIT_TOKEN` in the vault; refused for a read-only session. |
+| `sessions push <id>` | | Commits pending changes and pushes the session branch through the git proxy. Needs `GIT_TOKEN` in the vault; refused for a read-only session. Only the member who started the session can. |
 | `sessions archive <id>` | | Ends a session for good and deletes its volumes. Its events stay readable. |
 
 ## Local stack
@@ -149,6 +165,7 @@ Lists fit the terminal width (or `COLUMNS`). A column that does not fit is hidde
 | `BOBOS_API_URL`, `BOBOS_API_TOKEN` | Use this server and token. They win over every other setting. `BOBOS_API_TOKEN` alone replaces the token of the chosen server. |
 | `BOBOS_SERVER` | The same as `--server`. |
 | `BOBOS_STACK` | The same as `--stack`. |
+| `BOBOS_PROJECT_NAME` | The same as `--project`. |
 | `BOBOS_ENGINE` | `podman` or `docker`, for `bobos local`. Default: `podman compose` when it works, else `docker compose`. |
 | `BOBOS_SOURCE` | The repository to build images from, for `local up --build`. |
 | `NO_COLOR` | Any value turns colors off. |
@@ -161,11 +178,13 @@ Lists fit the terminal width (or `COLUMNS`). A column that does not fit is hidde
 3. `--stack <name>`: the server `local-<name>`.
 4. The current server (`bobos servers use`).
 
+With the installation key, the project of a command is `--project`, else `BOBOS_PROJECT_NAME`, else the `project` of the server entry, else `default`. A project key always works in its own project. Another project name gives `This key belongs to project 'payments', not 'default'`.
+
 ## Files
 
 | Path | Content |
 |---|---|
-| `~/.bobos/config.json` | Mode 0600. The servers (`name`, `url`, `token`) and the current one. No vault key. |
+| `~/.bobos/config.json` | Mode 0600. The servers (`name`, `url`, `token`, and an optional `project`) and the current one. No vault key. |
 | `~/.bobos/local/<stack>/` | The stack folder: `compose.yaml`, `compose.sandboxes.yaml`, `stack.json` and `.env`. |
 | `~/.bobos/local/<stack>/.env` | Mode 0600. The stack's API token, vault key and database password, and its settings. Do not delete it while the stack has data: the vault key opens the stored secrets. |
 
