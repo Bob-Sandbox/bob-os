@@ -239,7 +239,10 @@ async def test_restricted_environment_allows_only_listed_hosts(settings, backend
         s = await start(client, "SLOW", environment="locked")
         name = None
         for _ in range(30):
-            names = [n for n in sandboxes() if s["id"] in n]
+            # The turn container only: its name ends in the turn number. The infra, egress and git
+            # helpers of the turn have the session id in their names too, and the egress helper
+            # exits in under a second.
+            names = [n for n in sandboxes() if s["id"] in n and n.rsplit("-", 1)[-1].isdigit()]
             if names:
                 name = names[0]
                 break
