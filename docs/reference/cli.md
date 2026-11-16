@@ -152,6 +152,24 @@ Settings that you give to `local up` are kept in the stack's `.env`. A later `lo
 
 Images: `local up` pulls only an image that is not on this machine. After `--build`, later `local up` calls keep the local images. `local upgrade`, `--pull` and an explicit `--version` go back to the published images.
 
+## Skills for coding agents
+
+The CLI carries three [Agent Skills](https://agentskills.io) of its own version, so a coding agent (Claude Code, Cursor, Codex and others) can drive `bobos` for you. They are in `skills/` in the repository.
+
+| Skill | For |
+|---|---|
+| `use-bobos` | Servers and sign-in, projects and keys, the local stack, sessions and approvals, secrets, usage, troubleshooting. |
+| `build-bobos-agent` | Agent folders and `agent.md` manifests, environments, `apply`, versions, testing an agent with a session. |
+| `schedule-bobos-agent` | Scheduled deployments: the deployment file, cron and time zone, runs, pause and unpause. |
+
+| Command | Options | Does |
+|---|---|---|
+| `skills install` (alias `add`) | `-g, --global`, `-y, --yes`, `--agent <agents...>` | Installs the skills with `npx skills` (pinned version), into the current project, or into your user folder with `--global`. `--agent` names the coding agents, for example `claude-code cursor`; default: the ones found. Needs Node.js 22 or later. |
+| `skills list` | | Lists the skills that come with this CLI version, not what is installed. |
+| `skills update` (alias `upgrade`) | `-g, --global`, `--agent <agents...>` | Replaces the installed Bob OS skills with the ones of this CLI version. Run it after you upgrade the CLI. Refuses when no Bob OS skill is installed in that scope. |
+
+Without the CLI, `npx skills add Bob-Sandbox/bob-os` installs the skills of the default branch (it needs access to the repository).
+
 ## Output
 
 | Option | Output |

@@ -8,6 +8,7 @@ import { registerProjects } from "./commands/projects.js";
 import { registerResources } from "./commands/resources.js";
 import { registerServers } from "./commands/servers.js";
 import { registerSessions } from "./commands/sessions.js";
+import { registerSkills } from "./commands/skills.js";
 import { migrateOldConfig } from "./lib/config.js";
 import { targetOf } from "./lib/context.js";
 import { contextLine, disableColor, getOutputFormat, info } from "./lib/output.js";
@@ -66,5 +67,6 @@ export function createProgram(): Command {
   registerSessions(program);
   registerDeployments(program);
   registerConsole(program);
+  registerSkills(program);
   return program;
 }

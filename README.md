@@ -21,7 +21,7 @@ bobos sessions start hello --repo https://github.com/octocat/Hello-World \
     --message "What does this repository contain?" --connect
 ```
 
-`bobos console` opens the web console. To build the images from this checkout instead of pulling them, run `bobos local up --build`. The [Quickstart](docs/quickstart.md) explains each step.
+`bobos console` opens the web console. `bobos skills install` teaches your coding agent (Claude Code, Cursor, Codex) to use Bob OS. To build the images from this checkout instead of pulling them, run `bobos local up --build`. The [Quickstart](docs/quickstart.md) explains each step.
 
 ## Documentation
 
