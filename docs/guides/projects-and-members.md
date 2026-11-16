@@ -150,7 +150,7 @@ bobos sessions start hello -m "Say hello"
 | Send a message to a session, or push its branch | only their own sessions | only their own sessions |
 | Interrupt a session, answer its approvals, archive it, stop its sandbox | only their own sessions | every session |
 | List, create and revoke the member keys of a project | no | yes |
-| Create, list and archive projects | no | yes |
+| Create and archive projects; see every project | no | yes |
 | List, create and revoke admin keys | no | yes |
 
 The installation key can do everything that an admin can do.

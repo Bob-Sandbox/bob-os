@@ -77,7 +77,7 @@ An admin is a key of the whole installation. It works in every project, with `--
 | Send a message to a session, push its branch | own sessions | own sessions |
 | Interrupt, answer approvals, archive, stop the sandbox | own sessions | every session |
 | List, create and revoke keys | no | yes |
-| Create, list and archive projects | no | yes |
+| Create and archive projects; see every project | no | yes |
 
 The installation key can do everything an admin can do. A refused action says `Only an admin can <action>; <name> is a member of project <project>` (HTTP 403, code `forbidden`).
 

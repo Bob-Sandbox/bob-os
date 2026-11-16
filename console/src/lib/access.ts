@@ -50,8 +50,8 @@ export async function loadCaller(api: Api): Promise<Caller> {
 export const isAdmin = (c: Caller) => c.role === "admin";
 
 /**
- * The token works in every project: the installation key or an admin key. A server before
- * 0.6 sends no `scope`; there only the installation key does.
+ * The token works in every project: the installation key or an admin key. An older server
+ * sends no `scope`; there only the installation key does.
  */
 export const anyProject = (c: Caller) => (c.scope ? c.scope === "installation" : c.installation);
 

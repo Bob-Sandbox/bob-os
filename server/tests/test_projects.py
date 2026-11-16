@@ -81,6 +81,11 @@ async def test_identity_of_the_installation_key_of_admin_keys_and_of_project_key
         assert hashlib.sha256(ada_key["token"].encode()).hexdigest() in [r["token_hash"] for r in stored_admins]
         listed = (await ada.get("/v1/keys")).text + (await ada.get("/v1/admins")).text
         assert dana_key["token"] not in listed and ada_key["token"] not in listed and '"token"' not in listed
+        # A project key is a member, whatever its stored role says.
+        with client.app.state.bobos.engine.begin() as conn:
+            conn.execute(text("UPDATE bobos.api_keys SET role = 'admin'"))
+        assert (await dana.get("/v1/me")).json()["role"] == "member"
+        error(await as_key(client, dana_key["token"], "default").get("/v1/me"), 403, "wrong_project")
 
 
 async def test_last_used_at_is_written_at_most_once_a_minute(database_url):

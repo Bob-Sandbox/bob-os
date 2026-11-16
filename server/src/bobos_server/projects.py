@@ -110,7 +110,7 @@ class Projects:
         hashed = token_hash(token)
         with self.engine.connect() as conn:
             row = conn.execute(
-                select(k.c.id, k.c.name, k.c.role, k.c.project, k.c.revoked_at, p.c.archived)
+                select(k.c.id, k.c.name, k.c.project, k.c.revoked_at, p.c.archived)
                 .join(p, p.c.name == k.c.project).where(k.c.token_hash == hashed)
             ).mappings().first()
             admin = None if row else conn.execute(
@@ -123,7 +123,8 @@ class Projects:
         if row is None or row["revoked_at"] is not None or row["archived"]:
             return None
         self._touch(k, row["id"])
-        return Identity(row["project"], row["role"], row["id"], row["name"], False)
+        # A project key is always a member: the role `admin` is installation-wide power.
+        return Identity(row["project"], "member", row["id"], row["name"], False)
 
     def in_project(self, who: Identity, project: str) -> Identity:
         """An admin's identity in the project of the call. 404 for an unknown or archived project."""

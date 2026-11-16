@@ -61,7 +61,7 @@ The server compares the installation key in constant time. It stores an admin ke
 | Send a message to a session, or push its branch | only the member who started it | only the member who started it |
 | Interrupt or restart a session, answer its approvals, archive or delete it, stop its sandbox (a restart with a message: only the member who started it) | only sessions they started | every session |
 | List, create and revoke the keys of the project | no | yes |
-| Create, list and archive projects; work in any project | no | yes |
+| Create and archive projects; see and work in every project | no | yes |
 | List, create and revoke admin keys | no | yes |
 | Apply a deployment (and become its owner) | yes | yes |
 | Pause, unpause, run now and archive a deployment | only deployments they own | every deployment |

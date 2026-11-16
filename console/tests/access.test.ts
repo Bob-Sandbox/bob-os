@@ -19,9 +19,9 @@ function server(answer: (project: string | undefined) => [number, unknown], call
 
 const err = (code: string, message = code) => ({ error: { code, message } });
 const dana: Caller = { project: "payments", role: "member", member: { id: "key_dana", name: "dana" }, installation: false, legacy: false };
-/** An admin key (0.6): role admin in every project. */
+/** An admin key: role admin in every project. */
 const lee: Caller = { ...dana, role: "admin", member: { id: "adm_lee", name: "lee" }, scope: "installation" };
-/** A project admin of a server before 0.6: no scope, bound to its project. */
+/** A project admin of an older server: no scope, bound to its project. */
 const oldAdmin: Caller = { ...dana, role: "admin", member: { id: "key_old", name: "old" } };
 const install: Caller = { ...dana, role: "admin", member: { id: "installation", name: "installation" }, installation: true };
 const byLee = { created_by: { id: "adm_lee", name: "lee" } };

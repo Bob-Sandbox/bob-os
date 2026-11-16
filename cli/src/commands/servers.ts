@@ -82,7 +82,7 @@ export interface Me {
   member: { id: string; name: string };
   /** True only for the installation key. */
   installation: boolean;
-  /** `installation` for the installation key and admin keys, `project` for a member key. Absent before 0.6. */
+  /** `installation` for the installation key and admin keys, `project` for a member key. An older server does not send it. */
   scope?: "installation" | "project";
 }
 
