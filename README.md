@@ -2,7 +2,7 @@
 
 Bob OS (Bob Managed Agents) runs custom IBM Bob agents as autonomous agents, on infrastructure you host. You define an agent in one Markdown file with a YAML header, in the formats Bob already uses. Bob OS runs each session of that agent in its own sandbox container, keeps the full event log, asks you before sensitive actions, and gives you the answer and the changes as a patch or a branch. You use it from the `bobos` CLI or from the web console.
 
-**Status:** version 0.5.2, private: the repository, the images and the releases need access to the `Bob-Sandbox` organization. Tested on macOS with Podman.
+**Status:** private: the repository, the images and the releases need access to the `Bob-Sandbox` organization. Tested on macOS with Podman.
 
 ![The Bob OS console: the Home page with an approval request, the key numbers and the live activity](docs/images/console-home.png)
 
@@ -11,8 +11,8 @@ Bob OS (Bob Managed Agents) runs custom IBM Bob agents as autonomous agents, on 
 You need Node 22 or later, Podman (or Docker) with compose, a GitHub token with `read:packages`, and a Bob API key.
 
 ```bash
-gh release download v0.5.2 --repo Bob-Sandbox/bob-os --pattern 'bobos-0.5.2.tgz'
-npm install -g ./bobos-0.5.2.tgz
+gh release download --repo Bob-Sandbox/bob-os --pattern 'bobos-*.tgz'
+npm install -g ./bobos-*.tgz
 podman login ghcr.io -u <your-github-user>
 bobos local up
 bobos secrets set BOB_API_KEY
@@ -32,6 +32,7 @@ bobos sessions start hello --repo https://github.com/octocat/Hello-World \
 | Define an agent | [Define an agent](docs/guides/define-an-agent.md) |
 | Configure an environment | [Configure an environment](docs/guides/configure-an-environment.md) |
 | Run sessions | [Run sessions](docs/guides/run-sessions.md) |
+| Run an agent on a schedule | [Scheduled deployments](docs/guides/scheduled-deployments.md) |
 | Use the console | [The console](docs/guides/console.md) |
 | Give each team a project and each member a key | [Projects and members](docs/guides/projects-and-members.md) |
 | Deploy on a server | [Deploy on a server](docs/operate/deploy.md) |

@@ -21,14 +21,14 @@ Bob OS uses port 7700 on `127.0.0.1` (`bobos local up --port <port>` picks anoth
 
 ## Install the CLI
 
-Download the CLI package of the release and install it:
+Download the CLI package of the latest release and install it:
 
 ```bash
-gh release download v0.2.0 --repo Bob-Sandbox/bob-os --pattern 'bobos-0.2.0.tgz'
-npm install -g ./bobos-0.2.0.tgz
+gh release download --repo Bob-Sandbox/bob-os --pattern 'bobos-*.tgz'
+npm install -g ./bobos-*.tgz
 ```
 
-`bobos --cli-version` now prints `0.2.0`.
+`bobos --cli-version` now prints the version you installed.
 
 > **Note:** To install from a checkout of this repository instead, run `cd cli && npm ci && npm run build && npm link`.
 

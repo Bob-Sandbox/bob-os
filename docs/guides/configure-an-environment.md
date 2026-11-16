@@ -65,7 +65,7 @@ bobos environments list
 ```text
   NAME         STATUS   IMAGE                                     DESCRIPTION
  ─────────────────────────────────────────────────────────────────────────────────────────
-  default      ready    ghcr.io/bob-sandbox/bobos-sandbox:0.2.0   The base sandbox image, unchanged
+  default      ready    ghcr.io/bob-sandbox/bobos-sandbox:<version>   The base sandbox image, unchanged
   node-tools   ready    bobos-env-node-tools:<hash>               Node tools, restricted network.
 ```
 
@@ -127,7 +127,7 @@ Set `image` to start from another image:
 
 ```yaml
 name: team-base
-image: registry.example.com/team/bobos-sandbox-plus:0.2.0
+image: registry.example.com/team/bobos-sandbox-plus:<version>
 ```
 
 Build that image `FROM ghcr.io/bob-sandbox/bobos-sandbox:<version>` of the same release as the server. The server refuses an image whose version label differs from its own version, with the error `sandbox_version_mismatch`. An image without a version label is allowed.

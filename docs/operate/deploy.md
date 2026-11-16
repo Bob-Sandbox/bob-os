@@ -2,7 +2,7 @@
 
 This guide deploys Bob OS on one Linux server for a team: RHEL 9 with rootless Podman. At the end, the server runs Postgres and the Bob OS server, a user on another machine connects with `bobos login`, and `bobos-admin doctor` passes. The `bobos` CLI is not needed on the server.
 
-We do this in two parts. First the smallest setup that works, reachable only from the server itself. Then the hardening: TLS, start at boot and the firewall. The commands use version `0.2.0`; for a newer release, replace it everywhere. The [Overview](../overview.md) explains the terms session, sandbox and vault.
+We do this in two parts. First the smallest setup that works, reachable only from the server itself. Then the hardening: TLS, start at boot and the firewall. The [Overview](../overview.md) explains the terms session, sandbox and vault.
 
 ## What you need
 
@@ -11,7 +11,7 @@ We do this in two parts. First the smallest setup that works, reachable only fro
 | RHEL 9 (or another Linux with systemd) | `cat /etc/redhat-release` |
 | A normal user that will run Bob OS, with `sudo` | `id` |
 | Podman 4.9 or later and a compose provider | `podman --version`, `podman compose version` |
-| The GitHub CLI, signed in, with access to the `Bob-Sandbox/bob-os` releases | `gh release list --repo Bob-Sandbox/bob-os` lists `v0.2.0` |
+| The GitHub CLI, signed in, with access to the `Bob-Sandbox/bob-os` releases | `gh release list --repo Bob-Sandbox/bob-os` lists the releases |
 | A GitHub token with the `read:packages` scope, for the private images | A classic token from GitHub's **Settings > Developer settings > Personal access tokens**, of an account in the `Bob-Sandbox` organization. |
 | About 10 GB of free disk for images, the database and session volumes | `df -h ~` |
 
@@ -56,14 +56,14 @@ podman login ghcr.io -u <your-github-user>
 
 ### Get the bundle
 
-Download the deployment bundle of the release and unpack it:
+Download the deployment bundle of the latest release and unpack it:
 
 ```bash
-gh release download v0.2.0 --repo Bob-Sandbox/bob-os --pattern 'bobos-deploy-*.tar.gz'
-tar xzf bobos-deploy-0.2.0.tar.gz && cd bobos-deploy-0.2.0
+gh release download --repo Bob-Sandbox/bob-os --pattern 'bobos-deploy-*.tar.gz'
+tar xzf bobos-deploy-*.tar.gz && cd bobos-deploy-*/
 ```
 
-The folder holds `compose.yaml` (Postgres, a one-time `migrate` step and the server), `compose.sandboxes.yaml` (pulls the sandbox image ahead of the first session), `.env.example` and `README.md`.
+The folder is named after the version, for example `bobos-deploy-<version>`. It holds `compose.yaml` (Postgres, a one-time `migrate` step and the server), `compose.sandboxes.yaml` (pulls the sandbox image ahead of the first session), `.env.example` and `README.md`.
 
 ### Create `.env`
 
@@ -76,8 +76,8 @@ cp .env.example .env && chmod 600 .env
 Create the three secrets. Each command prints one value:
 
 ```bash
-podman run --rm ghcr.io/bob-sandbox/bobos-server:0.2.0 bobos-admin token create
-podman run --rm ghcr.io/bob-sandbox/bobos-server:0.2.0 bobos-admin vault create-key
+podman run --rm ghcr.io/bob-sandbox/bobos-server:latest bobos-admin token create
+podman run --rm ghcr.io/bob-sandbox/bobos-server:latest bobos-admin vault create-key
 openssl rand -base64 24
 ```
 
@@ -95,7 +95,7 @@ Set the socket path of your user:
 sed -i "s#^BOBOS_ENGINE_SOCKET=.*#BOBOS_ENGINE_SOCKET=/run/user/$(id -u)/podman/podman.sock#" .env
 ```
 
-Leave the other lines as they are: `BOBOS_VERSION=0.2.0` selects both images, and `BOBOS_BIND=127.0.0.1` with `BOBOS_PORT=7700` keeps the API on the server itself. Every setting is explained by a comment in `.env.example`.
+Leave the other lines as they are: `BOBOS_VERSION` selects both images, the version of the bundle, and `BOBOS_BIND=127.0.0.1` with `BOBOS_PORT=7700` keeps the API on the server itself. Every setting is explained by a comment in `.env.example`.
 
 > **Warning:** Keep a copy of `BOBOS_VAULT_KEY` in a safe place, apart from the server. Without it, the stored secrets cannot be read, also not from a backup.
 
@@ -116,7 +116,7 @@ curl -s http://127.0.0.1:7700/v1/health
 ```
 
 ```json
-{"status":"ok","version":"0.2.0","sandbox_image":"ghcr.io/bob-sandbox/bobos-sandbox:0.2.0","engine":"ok","database":"ok",...}
+{"status":"ok","version":"<version>","sandbox_image":"ghcr.io/bob-sandbox/bobos-sandbox:<version>","engine":"ok","database":"ok",...}
 ```
 
 Run the full check:
@@ -126,14 +126,14 @@ podman compose exec -T server bobos-admin doctor
 ```
 
 ```text
-ok    configuration: stack bobos, backend native, sandbox image ghcr.io/bob-sandbox/bobos-sandbox:0.2.0
+ok    configuration: stack bobos, backend native, sandbox image ghcr.io/bob-sandbox/bobos-sandbox:<version>
 ok    database: reachable, schema version 2
 ok    vault: 0 secrets open with BOBOS_VAULT_KEY
 ok    engine: podman-remote answers
-ok    sandbox image: ghcr.io/bob-sandbox/bobos-sandbox:0.2.0 present, version 0.2.0
+ok    sandbox image: ghcr.io/bob-sandbox/bobos-sandbox:<version> present, version <version>
 ```
 
-Every line starts with `ok`, and the exit code is 0. The numbers depend on your installation.
+Every line starts with `ok`, and the exit code is 0. `<version>` is the version of the bundle, and the numbers depend on your installation.
 
 Back up the database from now on; see [bobos-admin](admin.md#back-up-and-restore).
 
@@ -142,8 +142,8 @@ Back up the database from now on; see [bobos-admin](admin.md#back-up-and-restore
 A user needs the server's URL and a token. The token in `BOBOS_API_TOKEN` of `.env` is the installation key: it manages the projects and can act in all of them. Keep it for the operators. Give each other person a key of their team's project, made with `bobos keys create`; see [Projects and members](../guides/projects-and-members.md). Give a token through a secure channel. On their own machine, with Node 22 or later, the user installs the CLI from the release, logs in, and stores their own Bob API key, which their sessions use:
 
 ```bash
-gh release download v0.2.0 --repo Bob-Sandbox/bob-os --pattern 'bobos-0.2.0.tgz'
-npm install -g ./bobos-0.2.0.tgz
+gh release download --repo Bob-Sandbox/bob-os --pattern 'bobos-*.tgz'
+npm install -g ./bobos-*.tgz
 bobos login https://bobos.example.com --name team
 bobos secrets set BOB_API_KEY --mine
 ```
@@ -242,7 +242,7 @@ After=network-online.target podman.socket
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-WorkingDirectory=%h/bobos-deploy-0.2.0
+WorkingDirectory=%h/bobos-deploy-<version>
 ExecStart=/usr/bin/podman compose -f compose.yaml -f compose.sandboxes.yaml up -d
 ExecStop=/usr/bin/podman compose -f compose.yaml -f compose.sandboxes.yaml stop
 
@@ -250,7 +250,7 @@ ExecStop=/usr/bin/podman compose -f compose.yaml -f compose.sandboxes.yaml stop
 WantedBy=default.target
 ```
 
-`WorkingDirectory` must be the folder where you unpacked the bundle, here `~/bobos-deploy-0.2.0`. Starting the unit while the stack runs changes nothing. Enable the unit and test it without a reboot:
+`WorkingDirectory` must be the folder where you unpacked the bundle: replace `<version>` with the version in its name, for example by `ls -d ~/bobos-deploy-*`. Starting the unit while the stack runs changes nothing. Enable the unit and test it without a reboot:
 
 ```bash
 systemctl --user daemon-reload && systemctl --user enable bobos.service
@@ -279,7 +279,7 @@ Do not set `BOBOS_BIND=0.0.0.0` on an untrusted network: the API token would cro
 The bundle works the same with Docker. Set `BOBOS_ENGINE_SOCKET=/var/run/docker.sock` in `.env`, and use `docker` in place of `podman`:
 
 ```bash
-docker run --rm ghcr.io/bob-sandbox/bobos-server:0.2.0 bobos-admin token create
+docker run --rm ghcr.io/bob-sandbox/bobos-server:latest bobos-admin token create
 docker compose -f compose.yaml -f compose.sandboxes.yaml up -d
 ```
 

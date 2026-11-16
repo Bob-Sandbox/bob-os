@@ -10,7 +10,7 @@ Run the commands in the bundle folder, the one with `compose.yaml` and `.env`.
 |---|---|
 | Running | `podman compose exec -T server bobos-admin <command>` |
 | Stopped or failing | `podman compose run --rm -T migrate bobos-admin <command>` |
-| No stack yet (keys only) | `podman run --rm ghcr.io/bob-sandbox/bobos-server:0.2.0 bobos-admin <command>` |
+| No stack yet (keys only) | `podman run --rm ghcr.io/bob-sandbox/bobos-server:latest bobos-admin <command>` |
 
 On a local stack made by `bobos local up`, run the same commands in the folder that `bobos local path` prints (add `--stack <name>` for a stack other than `bobos`). Compose reads the stack name from the `.env` in that folder.
 
@@ -23,11 +23,11 @@ A failed command prints `bobos-admin: <message>` and exits with code 1.
 Checks the configuration, the database and its schema version, that the vault key opens every secret, that the server reaches the engine socket, and that the sandbox image is present with the server's version:
 
 ```text
-ok    configuration: stack bobos, backend native, sandbox image ghcr.io/bob-sandbox/bobos-sandbox:0.2.0
+ok    configuration: stack bobos, backend native, sandbox image ghcr.io/bob-sandbox/bobos-sandbox:<version>
 ok    database: reachable, schema version 4, 2 projects, 3 active keys
 ok    vault: 2 secrets open with BOBOS_VAULT_KEY
 ok    engine: podman-remote answers
-ok    sandbox image: ghcr.io/bob-sandbox/bobos-sandbox:0.2.0 present, version 0.2.0
+ok    sandbox image: ghcr.io/bob-sandbox/bobos-sandbox:<version> present, version <version>
 ```
 
 A failed check starts with `FAIL`. The exit code is 0 only when every check passes.
@@ -35,7 +35,7 @@ A failed check starts with `FAIL`. The exit code is 0 only when every check pass
 ### `version`
 
 ```text
-server 0.2.0
+server <version>
 schema needed 3
 schema in database: 3
 ```
@@ -128,7 +128,7 @@ podman compose start server
 1. Create a new key in a private file:
 
    ```bash
-   podman run --rm ghcr.io/bob-sandbox/bobos-server:0.2.0 bobos-admin vault create-key > new.key
+   podman compose exec -T server bobos-admin vault create-key > new.key
    chmod 600 new.key
    ```
 

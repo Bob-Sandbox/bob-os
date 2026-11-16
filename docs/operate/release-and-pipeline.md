@@ -56,12 +56,12 @@ The workflows use no other secret than `GITHUB_TOKEN`. No workflow prints a secr
 
 ## Cut a release
 
-1. On `main`, set `VERSION` to the new version, for example `0.2.0`, and merge that change.
+1. On `main`, set `VERSION` to the new version, written `<version>` below (for example `1.2.0`), and merge that change. The READMEs and the user docs name no version, so they need no change.
 2. Tag the merge commit and push the tag:
 
    ```bash
-   git tag -a v0.2.0 -m "Bob OS 0.2.0"
-   git push origin v0.2.0
+   git tag -a v<version> -m "Bob OS <version>"
+   git push origin v<version>
    ```
 
 3. `release.yml` builds and pushes the images, runs the end-to-end test on them, and creates the release. If the tag and `VERSION` differ, it stops before it builds anything.

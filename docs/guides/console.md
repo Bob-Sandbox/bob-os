@@ -71,6 +71,10 @@ Open a session to work with it:
 
 ![The Environments page](../images/console-environments.png)
 
+## Deployments
+
+**Deployments** lists the deployments with their state, schedule, next run and owner. Open one to see its next runs, what each session gets, the first message and the runs, with a link to each session. **Run now**, **Pause**, **Unpause** and **Archive** work for the owner and admins. Create and change deployments with `bobos apply`; see [Scheduled deployments](scheduled-deployments.md).
+
 ## Apply
 
 **Apply** does what `bobos apply <path>` does. Drop a folder or files on the page, or use **Choose a folder** or **Choose files**. It accepts an agent folder, an `agent.md`, an environment `.yaml` or a project folder. The console reads the files in your browser, shows the plan, and applies it when you confirm. **Wait for the environments** follows the image builds.

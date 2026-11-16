@@ -10,11 +10,12 @@
 - [Define an agent](guides/define-an-agent.md): build an agent folder step by step.
 - [Configure an environment](guides/configure-an-environment.md): packages, variables, secrets and network rules for the sandbox.
 - [Run sessions](guides/run-sessions.md): start, follow, approve, get the result, push the branch.
+- [Scheduled deployments](guides/scheduled-deployments.md): run an agent on a schedule, test it, watch its runs, pause it.
 - [Secrets](guides/secrets.md): the vault, project and member secrets, `BOB_API_KEY`, `GIT_TOKEN` and redaction.
 - [Projects and members](guides/projects-and-members.md): a project for each team, a key for each member, and who can do what.
 - [The console](guides/console.md): the web UI, page by page.
 - [The examples](guides/examples.md): what each example agent and environment shows.
-- [Test everything from scratch](guides/test-from-scratch.md): a complete manual test of 0.2.0 on one machine.
+- [Test everything from scratch](guides/test-from-scratch.md): a complete manual test on one machine.
 
 ## Reference
 
