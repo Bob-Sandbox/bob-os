@@ -211,7 +211,7 @@ export function registerSessions(program: Command): void {
     .command("connect <id>")
     .description("Attach the terminal to a session: follow it, talk to it, approve actions")
     .option("--no-subagents", "leave out the work of Bob's subagents")
-    .option("--subagent <call-id>", "show only one subagent: its spawn_subagent call id, or the start of it")
+    .option("--subagent <call-id>", "show only one subagent: its spawn_subagent call id, or a part of it")
     .action(act(async (id: string, opts: SubagentFilter, cmd: Command) => connect(clientOf(cmd), cmd, id, opts)));
 
   sessions
@@ -309,7 +309,7 @@ export function registerSessions(program: Command): void {
     .option("--after <seq>", "only events after this seq", "0")
     .option("-f, --follow", "keep following new events")
     .option("--no-subagents", "leave out the work of Bob's subagents")
-    .option("--subagent <call-id>", "show only one subagent: its spawn_subagent call id, or the start of it")
+    .option("--subagent <call-id>", "show only one subagent: its spawn_subagent call id, or a part of it")
     .action(
       act(async (id: string, opts: { after: string; follow?: boolean } & SubagentFilter, cmd: Command) => {
         const client = clientOf(cmd);

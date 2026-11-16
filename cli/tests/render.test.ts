@@ -137,9 +137,9 @@ describe("subagents", () => {
     expect(formatEvent(log[1])).toBe("  | tester > execute_command npm test");
     expect(formatEvent(log[4])).toBe("  | tester> I run the tests.");
     expect(formatEvent(log[5])).toBe("  | tester x execute_command failed: boom");
-    expect(formatEvent(log[6])).toBe("  ` tester done: stop, $0.02, 2 model turns, 1 tool call, 3.0s (call tooluse_spawn012…)");
+    expect(formatEvent(log[6])).toBe("  ` tester done: stop, $0.02, 2 model turns, 1 tool call, 3.0s (call …23456789)");
     expect(formatEvent(log[7])).toBe("? approval apr_1: execute_command ls (subagent tester)");
-    expect(formatEvent(log[0])).toBe("> spawn_subagent run tests (general, call tooluse_spawn012…)");
+    expect(formatEvent(log[0])).toBe("> spawn_subagent run tests (general, call …23456789)");
   });
 
   it("moves each subagent's work under its call, in the order Bob recorded it", () => {
@@ -165,7 +165,7 @@ describe("subagents", () => {
 
   it("hides the subagents, or shows only one", () => {
     expect(log.filter((e) => keepEvent(e, { subagents: false })).map((e) => e.seq)).toEqual([1, 3, 4, 8]);
-    expect(log.filter((e) => keepEvent(e, { subagent: "tooluse_spawn" })).map((e) => e.seq)).toEqual([1, 2, 3, 5, 6, 7]);
+    expect(log.filter((e) => keepEvent(e, { subagent: "spawn012" })).map((e) => e.seq)).toEqual([1, 2, 3, 5, 6, 7]);
     expect(log.filter((e) => keepEvent(e, { subagent: "other" })).map((e) => e.seq)).toEqual([]);
   });
 

@@ -77,7 +77,7 @@ An approved command runs with Bob's rights, secrets and network. Approval contro
 **Subagents.** When Bob starts a subagent (the `spawn_subagent` tool call), the subagent's messages, tool calls, results and errors are in the same log, with `data.subagent: {name, call_id, at}`. `call_id` is the `tool_call_id` of the `spawn_subagent` call. As lines they are indented under that call as `  | <name>`, and a line `` ` <name> done`` ends each one.
 
 - Some of a subagent's work is stored only when the turn ends: its messages, its failed tool calls, and the work of subagents that ran at the same time. While several subagents run, the log can be quiet until the turn ends; `state: running` means the turn still works.
-- `--no-subagents` leaves their work out. `--subagent <call-id>` shows one subagent; the call id (or its start) is on the `spawn_subagent` line.
+- `--no-subagents` leaves their work out. `--subagent <call-id>` shows one subagent; it takes the call id or a part of it, such as the end that the `spawn_subagent` line shows.
 - A subagent's `agent.message` is never Bob's answer. Read the answer from `bobos sessions result`.
 - If a turn stops before Bob reports a subagent, `turn.completed` has a warning that its work is incomplete.
 

@@ -82,10 +82,13 @@ export function isSubagentWork(ev: SessionEvent): boolean {
   return subagentOf(ev) !== undefined && ev.type !== "approval.requested";
 }
 
-/** A tool call id as the CLI shows it: its first 16 characters. `--subagent` takes any prefix. */
+/**
+ * A tool call id as the CLI shows it: its last 8 characters. Ids of one response can share a
+ * long start (`call_<number>…`), so the end tells them apart. `--subagent` takes any part of it.
+ */
 export function shortCallId(id: unknown): string {
   const s = String(id ?? "?");
-  return s.length > 16 ? s.slice(0, 16) + "…" : s;
+  return s.length > 16 ? "…" + s.slice(-8) : s;
 }
 
 function duration(ms: unknown): string {
@@ -173,17 +176,17 @@ export function groupSubagents(events: SessionEvent[]): SessionEvent[] {
 export interface SubagentFilter {
   /** false: leave out the subagents' work. */
   subagents?: boolean;
-  /** Only this subagent (a prefix of its spawn_subagent call id), with its call and result. */
+  /** Only this subagent (its spawn_subagent call id, or a part of it), with its call and result. */
   subagent?: string;
 }
 
 export function keepEvent(ev: SessionEvent, filter: SubagentFilter): boolean {
   if (filter.subagent !== undefined) {
-    const prefix = filter.subagent;
+    const part = filter.subagent;
     const call = String(subagentOf(ev)?.call_id ?? "");
-    if (isSubagentWork(ev) || ev.type === "approval.requested") return call !== "" && call.startsWith(prefix);
+    if (isSubagentWork(ev) || ev.type === "approval.requested") return call !== "" && call.includes(part);
     if ((ev.type === "agent.tool_call" || ev.type === "agent.tool_result") && ev.data?.tool === "spawn_subagent") {
-      return String(ev.data?.tool_call_id ?? "").startsWith(prefix);
+      return String(ev.data?.tool_call_id ?? "").includes(part);
     }
     return false;
   }
