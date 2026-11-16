@@ -55,6 +55,8 @@ class TurnRequest:
     # The session's repository for the turn's git proxy: {"url", "ref"?, "push", "token", "username",
     # "insecure"}. The token is here and never in `env`. None without a repository.
     git: dict[str, Any] | None = field(default=None, repr=False)
+    # The session's project: sandbox containers and volumes carry it as the label io.bobos.project.
+    project: str = "default"
 
 
 class TurnRunner(Protocol):
@@ -213,6 +215,7 @@ class NativeRunner(SandboxRunner):
             network=request.network,
             engine=self.binary,
             manager=self._manager(),
+            project=request.project,
             **extra,
         )
 

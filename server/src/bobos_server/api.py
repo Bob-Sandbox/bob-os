@@ -14,7 +14,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from bobos_server import __version__, db, stack
 from bobos_server.console import is_console_path
 from bobos_server.errors import ApiError, error_body
-from bobos_server.vault import check_name
+from bobos_server.projects import DEFAULT, Identity, Projects, installation
+from bobos_server.vault import PROJECT_SECRET, check_name
 
 
 def _state(request: Request) -> Any:
@@ -28,25 +29,25 @@ OPEN_PATHS = ("/v1/health",)
 AGENTOS_READ_ONLY = re.compile(
     r"^/(health|info|config|agents|agents/[^/]+|components|components/[^/]+|components/[^/]+/configs(/[^/]+)?"
     r"|docs|docs/oauth2-redirect|redoc|openapi\.json)$")
+# The read routes above show the data of every project: a project key gets only these.
+AGENTOS_ANY_KEY = re.compile(r"^/(health|docs|docs/oauth2-redirect|redoc|openapi\.json)$")
 
 
-def token_ok(header: str, expected: str) -> bool:
-    scheme, _, token = header.partition(" ")
-    return scheme.lower() == "bearer" and hmac.compare_digest(token.strip().encode(), expected.encode())
-
-
-def allowed(path: str, method: str) -> bool:
+def allowed(path: str, method: str, installation: bool = True) -> bool:
     if path.startswith("/v1/"):
         return True
-    return method in ("GET", "HEAD") and AGENTOS_READ_ONLY.fullmatch(path) is not None
+    pattern = AGENTOS_READ_ONLY if installation else AGENTOS_ANY_KEY
+    return method in ("GET", "HEAD") and pattern.fullmatch(path) is not None
 
 
 class BearerAuth:
-    """Every HTTP route needs the bearer token, except health and the console's static files.
+    """Every HTTP route needs a token, except health and the console's static files. The token is
+    the installation key or a project key (docs/PROJECTS.md section 2); the identity of the call
+    goes on the request (`request.state.identity`).
     Only /v1, the console and a few read-only AgentOS routes are served. WebSocket connections are refused: Bob OS has none."""
 
-    def __init__(self, app: Any, token: str) -> None:
-        self.app, self.token = app, token
+    def __init__(self, app: Any, token: str, keys: Projects | None = None) -> None:
+        self.app, self.token, self.keys = app, token, keys
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] == "websocket":
@@ -58,15 +59,72 @@ class BearerAuth:
             console_file = is_console_path(path) and method in ("GET", "HEAD")
             if path not in OPEN_PATHS and not console_file:
                 headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
-                if not token_ok(headers.get("authorization", ""), self.token):
-                    response = JSONResponse(error_body("unauthorized", "Missing or wrong bearer token"), status_code=401)
-                    await response(scope, receive, send)
+                try:
+                    who = await self.identify(headers)
+                except ApiError as error:
+                    await JSONResponse(error_body(error.code, error.message), status_code=error.status)(scope, receive, send)
                     return
-                if not allowed(path, method):
+                if not allowed(path, method, who.installation):
                     response = JSONResponse(error_body("not_found", "Not found"), status_code=404)
                     await response(scope, receive, send)
                     return
+                scope.setdefault("state", {})["identity"] = who
         await self.app(scope, receive, send)
+
+    async def identify(self, headers: dict[str, str]) -> Identity:
+        scheme, _, token = headers.get("authorization", "").partition(" ")
+        token = token.strip()
+        asked = headers.get("x-bobos-project", "").strip()
+        if scheme.lower() != "bearer" or not token:
+            raise ApiError(401, "unauthorized", "Missing or wrong bearer token")
+        if hmac.compare_digest(token.encode(), self.token.encode()):
+            project = asked or DEFAULT
+            if project != DEFAULT and not (self.keys and await db.off_loop(self.keys.is_open, project)):
+                raise ApiError(404, "project_not_found", f"Project {project!r} not found")
+            return installation(project)
+        who = await db.off_loop(self.keys.identify, token) if self.keys else None
+        if who is None:
+            raise ApiError(401, "unauthorized", "Missing or wrong bearer token")
+        if asked and asked != who.project:
+            raise ApiError(403, "wrong_project", f"This key belongs to project {who.project!r}, not {asked!r}")
+        return who
+
+
+# -- who may do what (docs/PROJECTS.md section 3) -------------------------------------
+
+
+def caller(request: Request) -> Identity:
+    return request.state.identity
+
+
+def admin(request: Request, action: str) -> Identity:
+    """The caller, who must be an admin of the project to do `action`."""
+    who = caller(request)
+    if who.role != "admin":
+        raise ApiError(403, "forbidden", f"Only an admin of project {who.project} can {action}; "
+                                         f"{who.member_name} is a member")
+    return who
+
+
+def installation_key(request: Request, action: str) -> Identity:
+    who = caller(request)
+    if not who.installation:
+        raise ApiError(403, "forbidden", f"Only the installation key can {action}")
+    return who
+
+
+async def session_of(request: Request, session_id: str, action: str, admins: bool = True) -> Identity:
+    """The caller, who may do `action` on the session: the member who started it, or also an admin
+    when `admins`. A session of another project is not found, as if it did not exist."""
+    who = caller(request)
+    row = await _state(request).sessions.row(who.project, session_id)
+    if who.member_id == row["created_by"] or (admins and who.role == "admin"):
+        return who
+    name = row["created_by_name"]
+    if not admins:
+        raise ApiError(403, "forbidden", f"Only {name}, who started this session, can send messages to it: "
+                                         "a turn uses that member's Bob API key.")
+    raise ApiError(403, "forbidden", f"Only {name}, who started this session, or an admin can {action}")
 
 
 # The largest request body. The largest legitimate one is an agent apply: the compiled agent is
@@ -151,27 +209,88 @@ async def health(request: Request) -> dict:
             "database": database, "runner": s.runner.name, "backend": s.settings.sandbox_backend, "project": s.settings.project}
 
 
+# -- who, projects and keys ---------------------------------------------------------
+
+
+@router.get("/me")
+async def me(request: Request) -> dict:
+    return caller(request).public()
+
+
+@router.get("/projects")
+async def list_projects(request: Request) -> dict:
+    who = caller(request)
+    only = None if who.installation else who.project
+    return {"projects": await db.off_loop(_state(request).projects.list, only)}
+
+
+@router.post("/projects")
+async def create_project(request: Request, body: Any = Body(...)) -> dict:
+    installation_key(request, "create projects")
+    s = _state(request)
+    project = await db.off_loop(s.projects.create, _object(body))
+    await db.off_loop(s.environments.ensure_default, project["name"])
+    return project
+
+
+@router.get("/projects/{name}")
+async def get_project(request: Request, name: str) -> dict:
+    who = caller(request)
+    if not who.installation and name != who.project:
+        raise ApiError(404, "project_not_found", f"Project {name!r} not found")
+    return await db.off_loop(_state(request).projects.get, name)
+
+
+@router.post("/projects/{name}/archive")
+async def archive_project(request: Request, name: str) -> dict:
+    installation_key(request, "archive projects")
+    return await db.off_loop(_state(request).projects.archive, name)
+
+
+@router.get("/keys")
+async def list_keys(request: Request) -> dict:
+    who = admin(request, "list the keys of the project")
+    return {"keys": await db.off_loop(_state(request).projects.keys, who.project)}
+
+
+@router.post("/keys")
+async def create_key(request: Request, body: Any = Body(...)) -> dict:
+    who = admin(request, "create keys")
+    body = _object(body)
+    return await db.off_loop(_state(request).projects.create_key, who.project, body.get("name"),
+                             body.get("role", "member"))
+
+
+@router.delete("/keys/{key_id}", status_code=204)
+async def revoke_key(request: Request, key_id: str) -> Response:
+    who = admin(request, "revoke keys")
+    if not await db.off_loop(_state(request).projects.revoke_key, who.project, key_id):
+        raise ApiError(404, "not_found", f"Key {key_id!r} not found")
+    return Response(status_code=204)
+
+
 # -- platform -------------------------------------------------------------------
 
 
 @router.get("/status")
 async def status(request: Request) -> dict:
-    return await stack.status(_state(request))
+    return await stack.status(_state(request), caller(request).project)
 
 
 @router.get("/usage")
 async def usage(request: Request, days: int = Query(30, ge=1, le=366), agent: str | None = None) -> dict:
-    return await stack.usage(_state(request), days, agent or None)
+    return await stack.usage(_state(request), caller(request).project, days, agent or None)
 
 
 @router.get("/sandboxes")
 async def sandboxes(request: Request) -> dict:
-    return await stack.sandboxes(_state(request))
+    return await stack.sandboxes(_state(request), caller(request).project)
 
 
 @router.post("/sandboxes/{session_id}/stop")
 async def stop_sandbox(request: Request, session_id: str) -> dict:
-    return await stack.stop(_state(request), session_id)
+    who = await session_of(request, session_id, "stop its sandbox")
+    return await stack.stop(_state(request), who.project, session_id)
 
 
 # -- agents ---------------------------------------------------------------------
@@ -179,27 +298,27 @@ async def stop_sandbox(request: Request, session_id: str) -> dict:
 
 @router.post("/agents/apply")
 async def apply_agent(request: Request, body: Any = Body(...), dry_run: bool = False) -> dict:
-    return await db.off_loop(_state(request).agents.apply, _object(body), dry_run)
+    return await db.off_loop(_state(request).agents.apply, caller(request).project, _object(body), dry_run)
 
 
 @router.get("/agents")
 async def list_agents(request: Request) -> dict:
-    return {"agents": await db.off_loop(_state(request).agents.list)}
+    return {"agents": await db.off_loop(_state(request).agents.list, caller(request).project)}
 
 
 @router.get("/agents/{agent_id}")
 async def get_agent(request: Request, agent_id: str, version: int | None = Query(None, ge=1)) -> dict:
-    return await db.off_loop(_state(request).agents.get, agent_id, version)
+    return await db.off_loop(_state(request).agents.get, caller(request).project, agent_id, version)
 
 
 @router.get("/agents/{agent_id}/versions")
 async def agent_versions(request: Request, agent_id: str) -> dict:
-    return {"versions": await db.off_loop(_state(request).agents.versions, agent_id)}
+    return {"versions": await db.off_loop(_state(request).agents.versions, caller(request).project, agent_id)}
 
 
 @router.post("/agents/{agent_id}/archive")
 async def archive_agent(request: Request, agent_id: str) -> dict:
-    return await db.off_loop(_state(request).agents.archive, agent_id)
+    return await db.off_loop(_state(request).agents.archive, caller(request).project, agent_id)
 
 
 # -- environments -----------------------------------------------------------------
@@ -207,48 +326,79 @@ async def archive_agent(request: Request, agent_id: str) -> dict:
 
 @router.post("/environments/apply")
 async def apply_environment(request: Request, body: Any = Body(...), dry_run: bool = False) -> dict:
-    return await _state(request).environments.apply(_object(body), dry_run)
+    who = admin(request, "apply environments")
+    return await _state(request).environments.apply(who.project, _object(body), dry_run)
 
 
 @router.get("/environments")
 async def list_environments(request: Request) -> dict:
-    return {"environments": await db.off_loop(_state(request).environments.list)}
+    return {"environments": await db.off_loop(_state(request).environments.list, caller(request).project)}
 
 
 @router.get("/environments/{name}")
 async def get_environment(request: Request, name: str) -> dict:
-    return await db.off_loop(_state(request).environments.get, name)
+    return await db.off_loop(_state(request).environments.get, caller(request).project, name)
 
 
 @router.post("/environments/{name}/rebuild")
 async def rebuild_environment(request: Request, name: str) -> dict:
-    return await _state(request).environments.rebuild(name)
+    who = admin(request, "rebuild environments")
+    return await _state(request).environments.rebuild(who.project, name)
 
 
 @router.post("/environments/{name}/archive")
 async def archive_environment(request: Request, name: str) -> dict:
-    return await db.off_loop(_state(request).environments.archive, name)
+    who = admin(request, "archive environments")
+    return await db.off_loop(_state(request).environments.archive, who.project, name)
 
 
 # -- secrets ----------------------------------------------------------------------
+# Project secrets (owner "") and the caller's own member secrets (owner: the member id).
+
+
+async def _set_secret(request: Request, owner: str, name: str, body: Any) -> dict:
+    project = caller(request).project
+    return await db.off_loop(_state(request).vault.set, project, owner, name, _object(body).get("value"))
+
+
+async def _delete_secret(request: Request, owner: str, name: str) -> Response:
+    check_name(name)
+    if not await db.off_loop(_state(request).vault.delete, caller(request).project, owner, name):
+        raise ApiError(404, "not_found", f"Secret {name!r} not found")
+    return Response(status_code=204)
 
 
 @router.put("/secrets/{name}")
 async def set_secret(request: Request, name: str, body: Any = Body(...)) -> dict:
-    return await db.off_loop(_state(request).vault.set, name, _object(body).get("value"))
+    admin(request, "set project secrets (set your own with --mine)")
+    return await _set_secret(request, PROJECT_SECRET, name, body)
 
 
 @router.get("/secrets")
 async def list_secrets(request: Request) -> dict:
-    return {"secrets": await db.off_loop(_state(request).vault.list)}
+    return {"secrets": await db.off_loop(_state(request).vault.list, caller(request).project, PROJECT_SECRET)}
 
 
 @router.delete("/secrets/{name}", status_code=204)
 async def delete_secret(request: Request, name: str) -> Response:
-    check_name(name)
-    if not await db.off_loop(_state(request).vault.delete, name):
-        raise ApiError(404, "not_found", f"Secret {name!r} not found")
-    return Response(status_code=204)
+    admin(request, "delete project secrets")
+    return await _delete_secret(request, PROJECT_SECRET, name)
+
+
+@router.put("/me/secrets/{name}")
+async def set_my_secret(request: Request, name: str, body: Any = Body(...)) -> dict:
+    return await _set_secret(request, caller(request).member_id, name, body)
+
+
+@router.get("/me/secrets")
+async def list_my_secrets(request: Request) -> dict:
+    who = caller(request)
+    return {"secrets": await db.off_loop(_state(request).vault.list, who.project, who.member_id)}
+
+
+@router.delete("/me/secrets/{name}", status_code=204)
+async def delete_my_secret(request: Request, name: str) -> Response:
+    return await _delete_secret(request, caller(request).member_id, name)
 
 
 # -- sessions ---------------------------------------------------------------------
@@ -256,54 +406,61 @@ async def delete_secret(request: Request, name: str) -> Response:
 
 @router.post("/sessions")
 async def create_session(request: Request, body: Any = Body(...)) -> dict:
-    return await _state(request).sessions.create(_object(body))
+    return await _state(request).sessions.create(caller(request), _object(body))
 
 
 @router.get("/sessions")
 async def list_sessions(request: Request, agent: str | None = None, state: str | None = None,
-                        limit: int = Query(50, ge=1, le=500)) -> dict:
-    return {"sessions": await _state(request).sessions.list(agent, state, limit)}
+                        limit: int = Query(50, ge=1, le=500), mine: bool = False) -> dict:
+    who = caller(request)
+    member = who.member_id if mine else None
+    return {"sessions": await _state(request).sessions.list(who.project, agent, state, limit, member)}
 
 
 @router.get("/sessions/{session_id}")
 async def get_session(request: Request, session_id: str) -> dict:
-    return await _state(request).sessions.get(session_id)
+    return await _state(request).sessions.get(caller(request).project, session_id)
 
 
 @router.post("/sessions/{session_id}/messages")
 async def send_message(request: Request, session_id: str, body: Any = Body(...)) -> dict:
+    await session_of(request, session_id, "send messages to it", admins=False)
     return await _state(request).sessions.send(session_id, _object(body).get("message"))
 
 
 @router.post("/sessions/{session_id}/interrupt")
 async def interrupt(request: Request, session_id: str) -> dict:
+    await session_of(request, session_id, "interrupt it")
     return await _state(request).sessions.interrupt(session_id)
 
 
 @router.post("/sessions/{session_id}/approvals/{approval_id}")
 async def approve(request: Request, session_id: str, approval_id: str, body: Any = Body(...)) -> dict:
+    await session_of(request, session_id, "answer its approvals")
     return await _state(request).sessions.decide(session_id, approval_id, _object(body).get("decision"))
 
 
 @router.post("/sessions/{session_id}/push")
 async def push(request: Request, session_id: str) -> dict:
+    await session_of(request, session_id, "push its branch", admins=False)
     return await _state(request).sessions.push(session_id)
 
 
 @router.post("/sessions/{session_id}/archive")
 async def archive_session(request: Request, session_id: str) -> dict:
+    await session_of(request, session_id, "archive it")
     return await _state(request).sessions.archive(session_id)
 
 
 @router.get("/sessions/{session_id}/result")
 async def result(request: Request, session_id: str, patch: bool = True) -> dict:
-    return await _state(request).sessions.result(session_id, patch)
+    return await _state(request).sessions.result(caller(request).project, session_id, patch)
 
 
 @router.get("/sessions/{session_id}/events")
 async def events(request: Request, session_id: str, after: int = Query(0, ge=0),
                  limit: int = Query(100, ge=1, le=1000)) -> dict:
-    return await _state(request).sessions.events(session_id, after, limit)
+    return await _state(request).sessions.events(caller(request).project, session_id, after, limit)
 
 
 @router.get("/sessions/{session_id}/events/stream")
@@ -312,7 +469,7 @@ async def stream(request: Request, session_id: str, after: int | None = Query(No
     if after is None:
         last = request.headers.get("last-event-id")
         after = int(last) if last and last.isdigit() else 0
-    await manager.get(session_id)  # 404 before the stream starts
+    await manager.get(caller(request).project, session_id)  # 404 before the stream starts, also for another project
 
     async def body():
         async for event in manager.follow(session_id, after):

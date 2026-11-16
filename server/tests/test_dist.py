@@ -156,9 +156,10 @@ def test_migrate_adopts_a_database_of_a_server_before_0_2(database_url):
     engine = create_engine(database_url)
     with engine.begin() as conn:  # what the 0.1 server made at start
         conn.execute(text("CREATE SCHEMA bobos"))
-    db.metadata.create_all(engine)
+    migrations.V1.create_all(engine)
     with engine.begin() as conn:
-        conn.execute(db.secrets.insert().values(name="KEEP", ciphertext=b"x", updated_at=db.now()))
+        conn.execute(migrations.V1.tables["bobos.secrets"].insert().values(name="KEEP", ciphertext=b"x",
+                                                                         updated_at=db.now()))
     assert migrations.status(engine) == 0
     with pytest.raises(migrations.SchemaError, match="before 0.2"):
         migrations.require_latest(engine)
@@ -295,14 +296,14 @@ def _store(url: str, key: str, values: dict[str, str]) -> None:
     engine = create_engine(url)
     v = vault.Vault(engine, key)
     for name, value in values.items():
-        v.set(name, value)
+        v.set("default", "", name, value)
     engine.dispose()
 
 
 def _open(url: str, key: str) -> dict[str, str]:
     engine = create_engine(url)
     try:
-        return vault.Vault(engine, key).values()
+        return vault.Vault(engine, key).values("default", None)
     finally:
         engine.dispose()
 
