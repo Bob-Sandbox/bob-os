@@ -193,6 +193,7 @@ for sid_ in "$run" "$manual"; do
         case "$(bobos sessions get "$sid_" --json | field 'd["state"]')" in running) sleep 2 ;; *) break ;; esac
     done
 done
+[ "$(bobos deployments runs "$dep" --failed --json | field 'len(d["runs"])')" = 0 ] || fail "runs --failed lists runs that started a session"
 bobos deployments archive "$dep" >/dev/null
 pass "a paused deployment does not fire past its next time; archive"
 fi
