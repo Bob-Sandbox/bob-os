@@ -21,7 +21,7 @@ export function createProgram(): Command {
     .version(cliVersion(), "-V, --cli-version", "print the CLI version")
     .option("--server <name>", "the server to use for this command (default: the current one, or BOBOS_SERVER)")
     .option("--stack <name>", "the local stack (default: bobos, or BOBOS_STACK); for other commands, its server")
-    .option("--project <name>", "the project for this command (default: the server's project, or BOBOS_PROJECT_NAME)")
+    .option("--project <name>", "the project for this command (default: BOBOS_PROJECT_NAME, else the project of the server entry)")
     .option("--no-color", "disable color output")
     .option("--json [fields]", "print the raw API result as JSON; with a comma list (e.g. --json id,state), only those fields")
     .addOption(
