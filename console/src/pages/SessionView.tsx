@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { Badge, Button, Confirm, Empty, ErrorBox, Facts, Json, Loading, RawJson, StatePill, Tabs, downloadText } from "../components/ui";
-import { Logo } from "../components/Layout";
+import { Logo, useCaller } from "../components/Layout";
 import { DiffView, Markdown } from "../components/views";
 import type { PendingApproval, Session, SessionEvent, SessionResult } from "../lib/api";
+import { messageBlock, pushBlock, startedBy, steerBlock } from "../lib/access";
 import { dateTime, duration, money, time } from "../lib/format";
 import { useAction, useApi } from "../lib/hooks";
 import { safeHref } from "../lib/markdown";
@@ -227,11 +228,12 @@ function TranscriptPane({ session, transcript, onSession }: { session: Session; 
 }
 
 function TranscriptItem({ item, session, pending, onSession }: { item: Item; session: Session; pending: Map<string, PendingApproval>; onSession: (s: Session) => void }) {
+  const caller = useCaller();
   switch (item.kind) {
     case "user":
       return (
         <div className="msg msg-user">
-          <div className="msg-author">You <span className="msg-time">{time(item.at)}</span></div>
+          <div className="msg-author">{startedBy(caller, session) ? "You" : session.created_by!.name} <span className="msg-time">{time(item.at)}</span></div>
           <div className="msg-bubble">{item.text}</div>
         </div>
       );
@@ -348,6 +350,7 @@ function PlanRow({ entries }: { entries: PlanEntry[] }) {
 
 function ApprovalCard({ item, session, pending, onSession }: { item: Extract<Item, { kind: "approval" }>; session: Session; pending?: PendingApproval; onSession: (s: Session) => void }) {
   const api = useApi();
+  const block = steerBlock(useCaller(), session);
   const action = useAction();
   const open = Boolean(pending) && session.state !== "ended";
   const decide = (d: "allow" | "deny") => action.run(async () => onSession(await api.decide(session.id, item.approvalId, d)));
@@ -362,9 +365,9 @@ function ApprovalCard({ item, session, pending, onSession }: { item: Extract<Ite
       <Json value={item.input} />
       {open && (
         <div className="approval-actions">
-          <Button variant="primary" onClick={() => decide("allow")} disabled={action.busy}>Allow</Button>
-          <Button variant="danger" onClick={() => decide("deny")} disabled={action.busy}>Deny</Button>
-          <span className="muted mono">{item.approvalId}</span>
+          <Button variant="primary" onClick={() => decide("allow")} disabled={action.busy || !!block} title={block}>Allow</Button>
+          <Button variant="danger" onClick={() => decide("deny")} disabled={action.busy || !!block} title={block}>Deny</Button>
+          {block ? <span className="muted small">{block}</span> : <span className="muted mono">{item.approvalId}</span>}
         </div>
       )}
       <ErrorBox error={action.error} title="The answer was not sent" />
@@ -374,9 +377,12 @@ function ApprovalCard({ item, session, pending, onSession }: { item: Extract<Ite
 
 function Composer({ session, onSession }: { session: Session; onSession: (s: Session) => void }) {
   const api = useApi();
+  const caller = useCaller();
   const [text, setText] = useState("");
   const send = useAction();
   const stop = useAction();
+  const notMine = messageBlock(caller, session);
+  const stopBlock = steerBlock(caller, session);
   const ended = session.state === "ended";
   const waiting = session.state === "idle" && session.reason === "awaiting_approval";
   const busy = session.state === "running" || waiting;
@@ -393,6 +399,22 @@ function Composer({ session, onSession }: { session: Session; onSession: (s: Ses
   };
 
   if (ended) return <div className="composer composer-ended muted">The session is archived. Its event log stays readable.</div>;
+  const interrupt = busy && (
+    <Button variant="danger" onClick={() => stop.run(async () => onSession(await api.interrupt(session.id)))} disabled={stop.busy || !!stopBlock} title={stopBlock}>
+      {stop.busy ? "Stopping…" : "Interrupt"}
+    </Button>
+  );
+  if (notMine) {
+    return (
+      <div className="composer">
+        <ErrorBox error={stop.error} title="The turn was not interrupted" />
+        <div className="composer-row composer-notice">
+          <span className="muted">{notMine}</span>
+          {interrupt}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="composer">
       <ErrorBox error={send.error ?? stop.error} title={send.error ? "The message was not sent" : "The turn was not interrupted"} />
@@ -411,11 +433,7 @@ function Composer({ session, onSession }: { session: Session; onSession: (s: Ses
           aria-label="Message"
         />
         <div className="composer-buttons">
-          {busy && (
-            <Button variant="danger" onClick={() => stop.run(async () => onSession(await api.interrupt(session.id)))} disabled={stop.busy}>
-              {stop.busy ? "Stopping…" : "Interrupt"}
-            </Button>
-          )}
+          {interrupt}
           <Button variant="primary" onClick={submit} disabled={!canSend}>{send.busy ? "Sending…" : "Send"}</Button>
         </div>
       </div>
@@ -524,6 +542,9 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
   session: Session; result?: SessionResult; plan: PlanEntry[] | null; onSession: (s: Session) => void; onShowChanges: () => void;
 }) {
   const api = useApi();
+  const caller = useCaller();
+  const noPush = pushBlock(caller, session);
+  const noArchive = steerBlock(caller, session);
   const [confirm, setConfirm] = useState<"push" | "archive">();
   const ws = result?.workspace ?? {};
   const files = ws.changed_files ?? [];
@@ -542,6 +563,7 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
         <Facts rows={[
           ["Agent", <><Link to={`/agents/${encodeURIComponent(session.agent)}`}>{session.agent}</Link> <Link className="muted" to={`/agents/${encodeURIComponent(session.agent)}?version=${session.agent_version}`}>v{session.agent_version}</Link></>],
           ["Environment", <Link to={`/environments/${encodeURIComponent(session.environment)}`}>{session.environment}</Link>],
+          ["Started by", session.created_by?.name],
           ["Repository", session.repository ? <span className="mono break">{session.repository.url}{session.repository.ref ? ` @ ${session.repository.ref}` : ""}</span> : <span className="muted">none (Bob works in an empty folder)</span>],
           ["Push", session.repository ? <span className="mono">{session.repository.push ?? "branches"}{readOnly ? " (read-only)" : ""}</span> : undefined],
           ["Branch", ws.branch ? <span className="mono">{ws.branch}</span> : undefined],
@@ -580,11 +602,12 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
       <div className="card">
         <div className="card-title">Actions</div>
         <div className="side-actions">
-          <Button onClick={() => setConfirm("push")} disabled={!free || !session.repository || readOnly} title={!session.repository ? "The session has no repository" : readOnly ? "The session is read-only (push rule off)" : !free ? "Wait until the session is idle" : ""}>Push branch</Button>
-          <Button variant="danger" onClick={() => setConfirm("archive")} disabled={session.state === "ended"}>Archive</Button>
+          <Button onClick={() => setConfirm("push")} disabled={!free || !session.repository || readOnly || !!noPush} title={!session.repository ? "The session has no repository" : readOnly ? "The session is read-only (push rule off)" : noPush ?? (!free ? "Wait until the session is idle" : "")}>Push branch</Button>
+          <Button variant="danger" onClick={() => setConfirm("archive")} disabled={session.state === "ended" || !!noArchive} title={noArchive}>Archive</Button>
         </div>
         {!session.repository && <div className="muted small">Push needs a session with a repository.</div>}
         {readOnly && <div className="muted small">This session is read-only (push rule <code>off</code>): it cannot push.</div>}
+        {session.repository && !readOnly && noPush && <div className="muted small">{noPush}</div>}
       </div>
       {confirm === "push" && (
         <Confirm title="Push the branch" confirmLabel="Push" onClose={() => setConfirm(undefined)} onConfirm={async () => onSession(await api.push(session.id))}>

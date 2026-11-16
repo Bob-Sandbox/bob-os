@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { useHealth } from "../components/Layout";
+import { useCaller, useHealth } from "../components/Layout";
 import { useUnsavedGuard } from "../components/UnsavedGuard";
 import { Badge, Button, Chips, Confirm, Empty, EnvStatus, ErrorBox, Facts, Loading, Notice, PageHeader, RawJson, Token } from "../components/ui";
 import type { EnvApplyResult } from "../lib/api";
+import { environmentBlock } from "../lib/access";
 import { ago, dateTime } from "../lib/format";
 import { NEW_ENVIRONMENT, environmentYaml, parseEnvironmentYaml } from "../lib/environment";
 import { useAction, useApi, useAsync } from "../lib/hooks";
@@ -12,6 +13,7 @@ export function Environments() {
   const api = useApi();
   const navigate = useNavigate();
   const envs = useAsync(() => api.environments(), [], { pollMs: 3000 });
+  const block = environmentBlock(useCaller());
   const [showArchived, setShowArchived] = useState(false);
   const all = envs.data ?? [];
   const rows = all.filter((e) => showArchived || !e.archived);
@@ -21,8 +23,9 @@ export function Environments() {
       <PageHeader
         title="Environments"
         subtitle="Sandboxes for sessions: the base image plus packages, variables, secrets and network rules. One agent can run in many environments."
-        actions={<><Button onClick={() => navigate("/apply")}>Apply from files</Button><Button variant="primary" onClick={() => navigate("/environments/new")}>New environment</Button></>}
+        actions={<><Button onClick={() => navigate("/apply")}>Apply from files</Button><Button variant="primary" onClick={() => navigate("/environments/new")} disabled={!!block} title={block}>New environment</Button></>}
       />
+      {block && <div className="muted small">{block}</div>}
       {archived > 0 && (
         <div className="toolbar">
           <label className="check"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived environments ({archived})</label>
@@ -58,6 +61,7 @@ export function EnvironmentDetail() {
   const { name = "" } = useParams();
   const api = useApi();
   const navigate = useNavigate();
+  const block = environmentBlock(useCaller());
   const [archiving, setArchiving] = useState(false);
   const [building, setBuilding] = useState(false);
   const env = useAsync(() => api.environment(name), [name], { pollMs: 3000, poll: building });
@@ -75,12 +79,12 @@ export function EnvironmentDetail() {
         subtitle={e.description || <span className="muted">No description</span>}
         actions={
           <>
-            <Button variant="primary" onClick={() => navigate(`/environments/${encodeURIComponent(e.name)}/edit`)} disabled={e.name === "default"} title={e.name === "default" ? "The default environment cannot be changed" : ""}>Edit</Button>
-            <Button variant="danger" onClick={() => setArchiving(true)} disabled={e.archived || e.name === "default"}>Archive</Button>
+            <Button variant="primary" onClick={() => navigate(`/environments/${encodeURIComponent(e.name)}/edit`)} disabled={e.name === "default" || !!block} title={e.name === "default" ? "The default environment cannot be changed" : block}>Edit</Button>
+            <Button variant="danger" onClick={() => setArchiving(true)} disabled={e.archived || e.name === "default" || !!block} title={block}>Archive</Button>
           </>
         }
       />
-      <div className="meta-row"><EnvStatus status={e.status} />{e.archived && <Badge>archived</Badge>}<span className="muted">Updated {dateTime(e.updated_at)}</span></div>
+      <div className="meta-row"><EnvStatus status={e.status} />{e.archived && <Badge>archived</Badge>}<span className="muted">Updated {dateTime(e.updated_at)}</span>{block && e.name !== "default" && <span className="muted small">{block}</span>}</div>
       {e.status === "building" && <Notice tone="info">The image is building. This page refreshes every 3 seconds. Sessions can use the environment when it is ready.</Notice>}
       {e.warnings?.map((w) => <Notice key={w} tone="warning">{w}</Notice>)}
       <div className="grid-2">
