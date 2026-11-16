@@ -32,7 +32,7 @@ metadata = MetaData(schema=SCHEMA)
 # columns with IS NULL (migration step 6 converted the `null` values that were stored before).
 Json = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
 
-# Schema version 9. The shapes of older versions are in migrations.py.
+# Schema version 10. The shapes of older versions are in migrations.py.
 projects = Table(
     "projects",
     metadata,

@@ -22,7 +22,7 @@ Rules:
 - Every agent, environment, secret, session and event belongs to exactly one project.
 - A project named `default` always exists. Everything that an installation holds before this change belongs to `default`.
 - A person with the installation key and no other setup works in `default`, exactly as before this change. One file and one command still start a first session.
-- Changed on 2026-11-16: an admin is an admin of the whole installation. Before, a project key could have the role `admin` inside its project. Schema version 9 turns each such key into a `member`.
+- Changed on 2026-11-16: an admin is an admin of the whole installation. Before, a project key could have the role `admin` inside its project. Schema version 10 turns each such key into a `member`.
 - A call never reveals that a thing exists in another project. A thing of another project is `404 not_found`.
 - Members of one project trust each other. A session runs with the secrets of the member who started it, and the agents of a project are shared.
 
@@ -142,7 +142,7 @@ Redaction for a session uses every project secret of its project and every membe
 | `environments` | New column `project`. The key is (`project`, `name`). |
 | `sessions` | New columns `project`, `created_by` (member id) and `created_by_name`. Existing sessions get `default`, `installation`, `installation`. |
 
-Schema version 9 adds the admin keys and loses nothing:
+Schema version 10 adds the admin keys and loses nothing:
 
 | Table | Change |
 |---|---|
