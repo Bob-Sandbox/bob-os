@@ -2,7 +2,8 @@
 # Lint and tests for cli, console, server, runtime and sandbox (docs/DISTRIBUTION.md section 6).
 name: ci
 
-# Docs-only changes do not run CI: no test reads these files.
+# Docs-only changes do not run CI: no test reads these files. In a pull request, each job runs
+# only when a file it depends on changed (the `changes` job).
 on:
   pull_request:
     paths-ignore:
@@ -10,13 +11,10 @@ on:
       - research/**
       - "*.md"
       - "**/README.md"
-  push:
-    branches: [main]
-    paths-ignore:
-      - docs/**
-      - research/**
-      - "*.md"
-      - "**/README.md"
+  # main is not tested again after each merge (its pull request was); this run, and a run by
+  # hand, test all of main once a week.
+  schedule:
+    - cron: "0 6 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -31,7 +29,50 @@ env:
   UV_FROZEN: "1"
 
 jobs:
+  # Which jobs a pull request needs: each runs only when a file it depends on changed. server
+  # imports sandbox and runtime, and sandbox imports runtime. A change to this workflow or to
+  # VERSION, a scheduled run and a run by hand run every job.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      cli: ${{ steps.diff.outputs.cli }}
+      console: ${{ steps.diff.outputs.console }}
+      runtime: ${{ steps.diff.outputs.runtime }}
+      sandbox: ${{ steps.diff.outputs.sandbox }}
+      server: ${{ steps.diff.outputs.server }}
+      integration: ${{ steps.diff.outputs.integration }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        name: Changed files
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            files="$(git diff --name-only "$BASE" "$GITHUB_SHA")"
+          else
+            files=".github/workflows/ci.yml"
+          fi
+          printf '%s\n' "$files"
+          all='^(\.github/workflows/ci\.yml|VERSION)$'
+          touched() { if printf '%s\n' "$files" | grep -Eq "$all|$1"; then echo true; else echo false; fi; }
+          {
+            echo "cli=$(touched '^(cli|deploy|examples)/')"
+            echo "console=$(touched '^(console|examples)/')"
+            echo "runtime=$(touched '^(runtime|examples)/')"
+            echo "sandbox=$(touched '^(sandbox|runtime)/')"
+            echo "server=$(touched '^(server|sandbox|runtime|deploy)/')"
+            echo "integration=$(touched '^(server|sandbox|runtime|images|\.github/scripts)/')"
+          } | tee -a "$GITHUB_OUTPUT"
+
   cli:
+    needs: changes
+    if: needs.changes.outputs.cli == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -55,6 +96,8 @@ jobs:
         run: npm pack --dry-run
 
   console:
+    needs: changes
+    if: needs.changes.outputs.console == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -75,6 +118,8 @@ jobs:
         run: npm run build
 
   server:
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -117,6 +162,8 @@ jobs:
           fi
 
   runtime:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -138,6 +185,8 @@ jobs:
         run: uv run --no-sync pytest -m "not integration and not paid"
 
   sandbox:
+    needs: changes
+    if: needs.changes.outputs.sandbox == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -158,6 +207,8 @@ jobs:
   # Fake Bob in real sandbox containers on the runner's Docker: the native sandbox with its
   # nftables egress helper, the runtime in Agno's sandbox, and the server's native backend.
   integration:
+    needs: changes
+    if: needs.changes.outputs.integration == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -215,7 +266,7 @@ jobs:
   required:
     name: required
     if: always()
-    needs: [cli, console, server, runtime, sandbox, integration]
+    needs: [changes, cli, console, server, runtime, sandbox, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -224,7 +275,8 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"' | tee -a "$GITHUB_STEP_SUMMARY"
-          bad="$(echo "$RESULTS" | jq -r '[to_entries[] | select(.value.result != "success")] | length')"
+          # A job that the changes did not need is skipped, which counts as success.
+          bad="$(echo "$RESULTS" | jq -r '[to_entries[] | select(.value.result != "success" and .value.result != "skipped")] | length')"
           if [ "$bad" != 0 ]; then
             echo "::error::$bad job(s) did not succeed"
             exit 1
