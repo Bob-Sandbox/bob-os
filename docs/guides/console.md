@@ -43,7 +43,7 @@ Keyboard shortcuts on Home:
 
 ## Sessions
 
-**Sessions** lists every session of the project with its state, agent, turns and cost. **Started by** names the member who started each session, and **Mine** shows only your own. **New session** asks for the agent, the environment, the repository and the first message. With a repository, it also asks what Bob can push, and it shows if the vault has a `GIT_TOKEN`. **Memory stores** attaches up to 8 memory stores, each **Read and write** or **Read only**.
+**Sessions** lists every session of the project with its state, agent, turns and cost. **Started by** names the member who started each session, and **Mine** shows only your own. Forks are listed under the session they were forked from: a session with forks shows how many it has, and its arrow shows or hides them. A fork whose original is not in the list is shown on its own. A group of sessions moves to the top when any session in it changes. **New session** asks for the agent, the environment, the repository and the first message. With a repository, it also asks what Bob can push, and it shows if the vault has a `GIT_TOKEN`. **Memory stores** attaches up to 8 memory stores, each **Read and write** or **Read only**.
 
 Open a session to work with it:
 
