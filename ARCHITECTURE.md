@@ -98,7 +98,7 @@ The fifth is that the agent works alone and the user stays in control. A session
 
 Bob runs commands on its own, on code from a repository, with a model credential in its environment. The design assumes that any command in the sandbox can be hostile. The cause can be a prompt injection in the repository, a bad dependency, or a mistake by Bob. The design also assumes that such a command has everything that Bob has: the same user, the same files, the same environment and the same network.
 
-The design does not defend against a client that holds the API token. One token gives full access to one installation. It also does not defend against the operator, who controls the host, the configuration and the vault key.
+The design does not defend against a client that holds the installation key, which gives full access to one installation. Inside a project, it does not defend one member against another: the members of a project share its agents and its project secrets, and see each other's sessions. It also does not defend against the operator, who controls the host, the configuration and the vault key.
 
 ### 3.3 Consequences
 
@@ -424,7 +424,7 @@ async for item in agent.arun(text, session_id=sid, run_id=rid, stream=True,
 
 ### 7.2 Storage
 
-Postgres is the only database, and it has two schemas. Agno creates and manages the tables of the schema `agno`, which holds the agents and their versions, the sessions, the runs and the approvals. Bob OS owns the schema `bobos`, which holds the secrets, the environments, the sessions, the events and a schema version.
+Postgres is the only database, and it has two schemas. Agno creates and manages the tables of the schema `agno`, which holds the agents and their versions, the sessions, the runs and the approvals. Bob OS owns the schema `bobos`, which holds the projects, the keys of their members, the secrets, the environments, the sessions, the events and a schema version.
 
 The server never creates or changes tables. The operator command `bobos-admin migrate` does that. At start, the server checks the schema version and stops with a message when the version is not the one that it needs.
 
@@ -480,7 +480,7 @@ A client reads the log in pages, or follows it as server-sent events. The stream
 
 ### 7.5 The API
 
-Every call except `GET /v1/health` carries the API token as a bearer token. An error has the form `{"error": {"code": "...", "message": "..."}}`.
+Every call except `GET /v1/health` carries a bearer token: the installation key or a project key (section 7.7). An error has the form `{"error": {"code": "...", "message": "..."}}`.
 
 | Area | Calls |
 |---|---|
@@ -489,6 +489,7 @@ Every call except `GET /v1/health` carries the API token as a bearer token. An e
 | Secrets | `PUT /v1/secrets/{name}`, `GET /v1/secrets` (names only), `DELETE /v1/secrets/{name}` |
 | Sessions | `POST /v1/sessions`, list, get, `messages`, `interrupt`, `approvals/{id}`, `events`, `events/stream`, `result`, `push`, `archive` |
 | Platform | `GET /v1/status`, `GET /v1/usage`, `GET /v1/sandboxes`, `POST /v1/sandboxes/{id}/stop` |
+| Projects and keys | `GET /v1/me`, `GET /v1/projects`, `POST /v1/projects`, archive, `GET /v1/keys`, `POST /v1/keys`, `DELETE /v1/keys/{id}`, and the caller's own secrets under `/v1/me/secrets` |
 
 ### 7.6 Environments
 
@@ -513,6 +514,17 @@ network:
 An environment without `packages` uses its base image unchanged. With `packages`, the server builds an image on the base image. The build installs the packages as root, removes the setuid and setgid bits of every file, and sets the user of the image to uid 1000. A build has a time limit of 30 minutes and limits for memory and CPU.
 
 The server and the sandbox image of one release have the same version. The server refuses a sandbox image with another version, at start for the default image and before each turn for every image.
+
+### 7.7 Projects and members
+
+An installation holds projects, and every agent, environment, secret, session and event belongs to exactly one of them. A member of a project is an API key with a name and one of two roles, `admin` or `member`; there are no user accounts. The server finds a project key by the SHA-256 hash of its token and takes the project of the call from the key, so every query is limited to that project, and a thing of another project answers `404` as if it did not exist. The installation key, the token of the server's settings, chooses its project with a header, defaults to the project `default`, and acts as an admin there. Agno's component ids are unique in the whole installation, so the id of an agent is its name in `default` and `<project>.<name>` elsewhere; an agent name has no dot, so two ids never collide, and the API never shows them. A turn runs with the secrets of the member who started the session: for each name, that member's own secret, else the project secret. For this reason only the starter can send the session a message, because a message spends the starter's Bob credits.
+
+| Action | `member` | `admin` |
+|---|---|---|
+| Read everything of the project, apply agents, start sessions, keep their own secrets | yes | yes |
+| Change environments and project secrets, create and revoke keys | no | yes |
+| Send a message to a session, push its branch | own sessions | own sessions |
+| Interrupt a session, answer its approvals, archive it | own sessions | every session |
 
 ## 8. Turn execution
 
@@ -874,13 +886,13 @@ flowchart LR
 
 *Figure 9. Which secrets reach which container.*
 
-The server reads the vault at the start of each turn, so a new value applies at the next turn. A turn container gets the Bob API key, the secrets that its agent names and the secrets that its environment names, and no others. The git token goes to the git proxy only. It enters the turn container only when the agent or the environment names it itself.
+The server reads the vault at the start of each turn, so a new value applies at the next turn. A turn container gets the Bob API key, the secrets that its agent names and the secrets that its environment names, and no others. Each name is the member secret of the member who started the session if there is one, else the secret of the project. The git token goes to the git proxy only. It enters the turn container only when the agent or the environment names it itself.
 
 The Bob API key and the named secrets must be in the turn container, because Bob calls the model and the MCP servers itself. Every command that Bob runs can read them. The network rules of the environment are therefore the main control on where a secret can go, and that is the purpose of `restricted` mode.
 
 ### 12.3 Redaction
 
-Before the server stores or streams anything from a turn, it replaces every stored secret value with `[secret:NAME]`. Redaction covers message text, including a value that is split across two chunks, and also tool names, inputs and outputs, plan entries, approval requests, the patch, error messages and git events. If redaction fails, the turn fails: the server does not store text that it did not redact.
+Before the server stores or streams anything from a turn, it replaces every secret value of the session's project, and every member secret of the session's starter, with `[secret:NAME]`. Redaction covers message text, including a value that is split across two chunks, and also tool names, inputs and outputs, plan entries, approval requests, the patch, error messages and git events. If redaction fails, the turn fails: the server does not store text that it did not redact.
 
 Redaction matches the exact value only. A changed form of the value, for example in base64, is not replaced. Redaction protects the log and does not stop Bob from using or sending a value. A value must have at least 8 characters, so that redaction does not replace ordinary words.
 
@@ -895,7 +907,7 @@ flowchart TB
         SRV["Server"]
         DB[("Postgres")]
     end
-    subgraph z2["Trusted with the API token"]
+    subgraph z2["Trusted inside their project: holders of a key"]
         CL["CLI and console users"]
     end
     subgraph z3["Helper containers: trusted code, narrow rights"]
@@ -931,6 +943,7 @@ The turn container is the only zone that runs code the operator did not choose. 
 | Git | The token only in the proxy; the push rule; pinned addresses; no redirects | Theft of the git token, and a push to a protected branch. |
 | Protocol | The server checks every message of the runner and counts the limits itself | A compromised runner that reports false usage or oversized data. |
 | Log | Redaction before storage; no engine log | A secret value in the event log. |
+| Projects | Every query limited to the project of the key; a thing of another project answers `404`; project keys stored as SHA-256 hashes; roles checked on every write; the AgentOS read routes served only to the installation key | A key of one project that reads, changes or starts something of another project, and a member who changes environments, project secrets or keys. |
 | API | A bearer token compared in constant time; no cross-origin access; a body limit of 4 MB; the write routes of AgentOS closed | Calls without the token, and calls that go around `/v1`. |
 | Console | The token only in the URL fragment and the browser tab; a strict content security policy; two sanitizers for Bob's Markdown | A token in server logs, and script injection through Bob's output. |
 
@@ -947,7 +960,9 @@ The following are not protected. A user must understand them before an agent get
 | DNS | DNS resolves any name in both modes, so data can leave through DNS queries. |
 | Shared addresses in `restricted` mode | Every site on an allowed IP address is reachable. |
 | The repository | Bob can push what the push rule allows. With the rule `all`, Bob can do whatever the token permits in that repository. |
-| The API token | Everyone with the token can see every session and set every secret. There are no users or roles. |
+| The installation key | Everyone with the installation key can act as an admin in every project. |
+| Members of one project | Every member sees every session of the project. A member cannot set project secrets, but an agent that names one gets its value in the sandbox, and every member can apply agents. |
+| One host for all projects | The sandboxes of every project share one host, one engine and one sandbox limit. |
 | The engine socket | The server holds the socket of the container engine. With a rootful engine, a process that takes over the server has root on the host. With rootless Podman, it has the rights of the user who runs Podman. |
 
 The operator's guide (`docs/security.md`) gives a hardening checklist for these risks. Its main points are rootless Podman, a reverse proxy with TLS, a fine-grained git token, `restricted` mode for agents with valuable secrets, and limits on every agent.
@@ -958,7 +973,7 @@ The CLI and the console use only the `/v1` API. Neither has private access, and 
 
 ### 14.1 The `bobos` CLI
 
-The CLI is a TypeScript program for Node 22 or later, built into one file. It keeps a list of servers in `~/.bobos/config.json` with mode 0600, each with a name, a URL and a token. It never holds a vault key. The shortest path from nothing to a result is six commands:
+The CLI is a TypeScript program for Node 22 or later, built into one file. It keeps a list of servers in `~/.bobos/config.json` with mode 0600, each with a name, a URL, a token and, optionally, the project to work in. It never holds a vault key. The shortest path from nothing to a result is six commands:
 
 ```bash
 bobos local up                             # start Bob OS on this machine
@@ -1091,9 +1106,9 @@ The volumes of a session are local to one machine, and nothing stops two servers
 
 The server starts containers through the socket of the container engine, and access to that socket is access to the engine. The planned next step moves the sandboxes behind a separate runner service that polls the server for turns and owns the socket. The server then needs no socket, and sandboxes can run on other hosts.
 
-### 17.3 One user
+### 17.3 Keys, not user accounts
 
-An installation has one API token and no users, roles or projects. The specification holds a proposal for projects and teams, with roles and limits for each project. It is not agreed and not built.
+A member of a project is an API key, and there is no sign-in. A person who works in two projects holds two keys, and a revoked key cannot be given back to the same member identity. The specification lists what stays open: sign-in with user accounts or an identity provider, limits for each project, agents and environments that all projects share, approval by a role other than the starter, sandboxes of a project on another host, and an audit log.
 
 ### 17.4 Filtering by address
 
