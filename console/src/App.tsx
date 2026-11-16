@@ -14,6 +14,7 @@ import { Home } from "./pages/Home";
 import { DeploymentDetail, Deployments } from "./pages/Deployments";
 import { EnvironmentDetail, EnvironmentEditor, Environments } from "./pages/Environments";
 import { Login } from "./pages/Login";
+import { MemoryStorePage, MemoryStores } from "./pages/Memory";
 import { Members } from "./pages/Members";
 import { Platform } from "./pages/Platform";
 import { Secrets } from "./pages/Secrets";
@@ -143,6 +144,8 @@ export function App({ initialToken }: { initialToken?: string }) {
       <Route path="/environments/new" element={<EnvironmentEditor />} />
       <Route path="/environments/:name" element={<EnvironmentDetail />} />
       <Route path="/environments/:name/edit" element={<EnvironmentEditor />} />
+      <Route path="/memory" element={<MemoryStores />} />
+      <Route path="/memory/:name" element={<MemoryStorePage />} />
       <Route path="/apply" element={<ApplyFiles />} />
       <Route path="/secrets" element={<Secrets />} />
       <Route path="/members" element={<Members />} />

@@ -35,6 +35,7 @@ from bobos_server.agents import AgentStore, component_id
 from bobos_server.environments import DEFAULT, EnvironmentStore, sandbox_network
 from bobos_server.errors import ApiError, not_found
 from bobos_server.eventmap import Out, Outcome, Translator, approval_from_paused
+from bobos_server.memory import MemoryStores, check_attachments
 from bobos_server.projects import Identity
 from bobos_server.runner import TurnRequest, TurnRunner, is_run_output
 from bobos_server.vault import Redactor, StreamRedactor, Vault
@@ -111,6 +112,8 @@ def public(row: dict[str, Any]) -> dict[str, Any]:
         "state": row["state"], "reason": row["reason"],
         "pending_approvals": row["pending_approvals"] or [],
         "turns": row["turns"], "usage": row["usage"] or {},
+        "memory_stores": [{"store": a["store"], "access": a["access"], "instructions": a.get("instructions")}
+                          for a in row.get("memory_stores") or []],
         "created_at": db.iso(row["created_at"]), "updated_at": db.iso(row["updated_at"]),
         "last_seq": row["last_seq"],
     }
@@ -142,10 +145,13 @@ class SessionStore:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
 
-    def insert(self, values: dict[str, Any]) -> None:
+    def insert(self, values: dict[str, Any], then: Any = None) -> None:
+        """Insert a session; `then(conn)` runs in the same transaction (its memory stores)."""
         with self.engine.begin() as conn:
             _require_open(conn, values["project"])
             conn.execute(db.sessions.insert().values(**values))
+            if then is not None:
+                then(conn)
 
     def get(self, session_id: str) -> dict[str, Any] | None:
         with self.engine.connect() as conn:
@@ -232,6 +238,7 @@ class SessionStore:
                 return  # a concurrent delete was first; its usage is counted once
             conn.execute(text(_KEEP_USAGE), {"id": session_id})
             conn.execute(delete(db.events).where(db.events.c.session_id == session_id))
+            conn.execute(delete(db.session_memory).where(db.session_memory.c.session_id == session_id))
             conn.execute(delete(db.sessions).where(db.sessions.c.id == session_id))
 
 
@@ -312,8 +319,9 @@ def used_up(left: dict[str, Any]) -> str | None:
 
 class SessionManager:
     def __init__(self, engine: Engine, agents: AgentStore, environments: EnvironmentStore,
-                 vault: Vault, runner: TurnRunner, agno_db: Any = None) -> None:
+                 vault: Vault, runner: TurnRunner, agno_db: Any = None, memory: MemoryStores | None = None) -> None:
         self.store = SessionStore(engine)
+        self.memory = memory or MemoryStores(engine)
         self.agents, self.environments, self.vault, self.runner = agents, environments, vault, runner
         # Agno's own tables hold each session's runs and conversation too; a delete removes them.
         self.agno_db = agno_db
@@ -392,11 +400,16 @@ class SessionManager:
             metadata["bobos"]["repository"] = repo
             git = {**repo, "token": git_values.get(GIT_TOKEN), "username": git_values.get(GIT_USERNAME),
                    "insecure": urlsplit(repo["url"]).netloc in tuple(getattr(self, "insecure_git", ()))}
+        # Each attached store's files, as they are now; a push turn runs no Bob and gets none.
+        memory, given = [], {}
+        if row.get("memory_stores") and not text.startswith(PUSH):
+            memory, given = await db.off_loop(self.memory.snapshot, row["memory_stores"])
         return TurnRequest(
             session_id=row["id"], run_id=run_id, agent_id=component_id(project, row["agent"]),
             agent_version=row["agent_version"], definition=definition, image=environment["image"], env=env,
             input=text, metadata=metadata, reattach=reattach,
             network=sandbox_network(environment["spec"], env), git=git, project=project,
+            memory=memory, memory_given=given,
         )
 
     def _extra_env(self) -> dict[str, str]:
@@ -420,21 +433,28 @@ class SessionManager:
         title = body.get("title")
         if title is not None and not isinstance(title, str):
             raise ApiError(422, "invalid_request", "title must be a string")
+        memory_stores = check_attachments(body.get("memory_stores"))
+        if memory_stores and getattr(self, "backend", "native") == "agno":
+            raise ApiError(422, "memory_unsupported", "Memory stores need the native sandbox backend "
+                                                      "(BOBOS_SANDBOX_BACKEND=native)")
         agent_version, _ = await db.off_loop(self.agents.resolve, who.project, agent, version)
+        memory_stores = await db.off_loop(self.memory.resolve, who.project, memory_stores)
         now = db.now()
         row = {
             "id": "sesn_" + uuid4().hex[:24], "project": who.project,
             "created_by": who.member_id, "created_by_name": who.member_name,
             "agent": agent, "agent_version": agent_version, "environment": environment,
             "repository": repository, "state": "idle", "reason": None, "pending_approvals": [],
-            "turns": 0, "usage": {}, "last_seq": 0, "run_events_seen": 0,
+            "turns": 0, "usage": {}, "last_seq": 0, "run_events_seen": 0, "memory_stores": memory_stores,
             "created_at": now, "updated_at": now,
         }
         row["title"] = (await self._redactor(row))(title or message.strip().splitlines()[0][:80])
         run_id = str(uuid4())
         request = await self._request(row, message, run_id)  # validates environment and secrets first
         self._check_capacity(row["id"])
-        await db.off_loop(self.store.insert, row)
+        # The stores are checked again, locked, in the transaction that inserts the session.
+        attach = (lambda conn: self.memory.attach(conn, who.project, row["id"], memory_stores)) if memory_stores else None
+        await db.off_loop(self.store.insert, row, attach)
         return await self._start_turn(row, request, kind="message", user_text=message)
 
     async def _start_turn(self, session: dict, request: TurnRequest, kind: str, user_text: str | None) -> dict:
@@ -478,6 +498,11 @@ class SessionManager:
             else:
                 self._requests[session_id] = previous
             raise
+        if request.memory_given:
+            try:  # the server's record; the turn compares with the request's own copy
+                await db.off_loop(self.memory.record_given, session_id, request.memory_given)
+            except Exception as error:
+                log.warning("recording the memory given to %s failed: %s", session_id, error)
         self._launch(request, skip=0)
         return public(row)
 
@@ -907,11 +932,26 @@ class SessionManager:
         else:
             reason = "error"
         self._interrupted.discard(request.run_id)
+        # Memory is saved before the final append, which ends the turn; a failure here loses only
+        # the memory changes, never the turn's other results.
+        memory_items: list[tuple[str, dict]] = []
+        memory_warnings: list[str] = []
+        if request.memory and result.get("memory") is not None:
+            try:
+                memory_items = await db.off_loop(self.memory.apply_turn, session_id, request.memory,
+                                                 request.memory_given, result["memory"], redact.text)
+            except Exception as failure:
+                log.exception("saving the memory changes of turn %s of %s failed", request.run_id, session_id)
+                memory_warnings.append(f"The memory changes of this turn were not saved: {type(failure).__name__}")
+        warnings = result.get("warnings")
+        if memory_warnings:
+            warnings = (warnings if isinstance(warnings, list) else []) + memory_warnings
 
         def change(row: dict) -> tuple[list, dict]:
             is_push = row["run_kind"] == "push"
-            items = [(o.type, redact(o.data)) for o in outs]
+            items = [(o.type, redact(o.data)) for o in outs] + memory_items
             if reason == "error":
+                items += [("session.error", {"message": w}) for w in memory_warnings]
                 items.append(("session.error", {"message": redact(error or "The turn failed")}))
             else:
                 items.append(("turn.completed", {
@@ -920,7 +960,7 @@ class SessionManager:
                     "workspace": {"branch": (workspace or {}).get("branch"),
                                   "changed_files": (workspace or {}).get("changed_files") or []},
                     # Why the sandbox stopped the turn, or what it did to resume Bob's conversation.
-                    **({"warnings": result["warnings"]} if result.get("warnings") else {}),
+                    **({"warnings": warnings} if warnings else {}),
                 }))
             updates: dict[str, Any] = {
                 "run_id": None, "run_input": None, "run_kind": None, "run_events_seen": 0,

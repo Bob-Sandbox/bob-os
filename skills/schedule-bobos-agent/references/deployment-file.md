@@ -1,6 +1,6 @@
 # The deployment file
 
-Contents: where the file goes, fields, cron expressions, time zones and daylight saving time, context, the agent version, how apply finds deployments, errors.
+Contents: where the file goes, fields, memory stores, cron expressions, time zones and daylight saving time, context, the agent version, how apply finds deployments, errors.
 
 ## Where the file goes
 
@@ -16,7 +16,7 @@ team/
     └── weekday-hello.md
 ```
 
-`bobos apply team` applies environments first, then agents, then deployments. When the same apply changes an agent, each deployment of that agent without `agent_version` moves to the new version in the same apply:
+`bobos apply team` applies memory stores and environments first, then agents, then deployments. When the same apply changes an agent, each deployment of that agent without `agent_version` moves to the new version in the same apply:
 
 ```text
 ~ agent hello (update: instructions)
@@ -40,6 +40,7 @@ The YAML header holds the fields. Any other key is refused (`unknown deployment 
 | `schedule.cron` | yes | Five fields. At most 120 characters. |
 | `schedule.timezone` | no | An IANA time zone such as `America/Chicago` or `Europe/Berlin`. Default `UTC`. |
 | `context` | no | A mapping, at most 16 KB as JSON. |
+| `memory_stores` | no | A list of memory stores that each session attaches: `{store, access, instructions}`. See [Memory stores](#memory-stores). |
 | The body | yes | The first message of each session. Not empty. |
 
 There is no `message` key: the CLI refuses a header with one. Both flow style and block style YAML work:
@@ -53,6 +54,26 @@ repository:
   ref: main
   push: session
 ```
+
+## Memory stores
+
+`memory_stores` attaches memory stores to each session that the deployment starts, as `--memory` does for `bobos sessions start` (use-bobos skill, `references/memory.md`).
+
+```yaml
+memory_stores:
+  - store: team-notes
+    instructions: Read /repos/ first. Add one file per repository with its build and test commands.
+  - store: style-guide
+    access: read_only
+```
+
+| Key | Required | Rules |
+|---|---|---|
+| `store` | yes | The name of a memory store of the project. Each store at most once. |
+| `access` | no | `read_write` (default) or `read_only`. |
+| `instructions` | no | Text for Bob about this store in these sessions, at most 4,096 characters. Bob gets it in a rule, after the store's description. |
+
+At most 8 stores. Any other key is refused. At apply time, each store must exist and not be archived. The dry run shows a missing or archived store only as a warning (`memory store <name> does not exist yet`, `memory store <name> is archived`), and the real apply fails, unless the same apply creates the store from `memory/<name>.yaml`. A changed list shows as `update: memory_stores` in the plan. A server with the `agno` sandbox backend refuses the key (`memory_unsupported`).
 
 ## Cron expressions
 
@@ -99,7 +120,7 @@ To avoid both, schedule outside 01:00 to 03:00, or use `UTC`.
 | A `.md` file in a folder named `deployments` | A deployment |
 | A `.md` file whose header has `schedule` | A deployment |
 | Any other `.md` file | An agent manifest |
-| A project folder | `environments/*.yaml`, `agents/<name>/agent.md`, `<name>/agent.md`, then `deployments/*.md` |
+| A project folder | `memory/*.yaml`, `environments/*.yaml`, `agents/<name>/agent.md`, `<name>/agent.md`, then `deployments/*.md` |
 
 `bobos deployments apply <path>` takes a deployment file, or a folder with deployment files in it or in its `deployments` folder, and applies only those.
 
@@ -122,6 +143,9 @@ To avoid both, schedule outside 01:00 to 03:00, or use `UTC`.
 | `Agent '<name>' does not exist; apply it first` | Apply the agent first, or in the same apply. |
 | `Agent '<name>' is archived; apply it again first` | Apply the agent. |
 | `Environment '<name>' does not exist; apply it first` | Apply the environment first. |
+| `Memory store '<name>' not found` | Apply `memory/<name>.yaml` first, or in the same apply. |
+| `Memory store '<name>' is archived; it cannot be attached` | Remove the store from `memory_stores`, or use another store. An archived store cannot come back. |
+| `"memory_stores" in <file> ...` (`must be a list`, `has <n> stores; the limit is 8`, `has an unknown key`, `names the store "<name>" twice`) | Fix the `memory_stores` list. |
 | `Deployment '<name>' is archived; an archived deployment cannot change` | Use a new name. |
 | `The <field> contains a hidden secret ([secret:NAME])` | Retype the text without the mark. |
 | `Only the owner of deployment '<name>' or an admin can <action> it` | Ask the owner or an admin. |

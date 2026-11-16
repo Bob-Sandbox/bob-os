@@ -1,7 +1,8 @@
 /** The new-deployment form: its checks, its presets, its time zones and its apply body. */
 
-import type { Deployment, NewDeployment } from "./api";
+import type { Deployment, MemoryAttachment, NewDeployment } from "./api";
 import { DEFAULT_PUSH, PUSH_RULES, type PushRule } from "./git";
+import { attachmentsBody } from "./memory";
 
 /** The server's rule for a deployment name (`manifest.NAME`). */
 const NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -70,11 +71,13 @@ export interface DeploymentForm {
   push: PushRule;
   /** JSON text of an object, or "" for none. */
   context: string;
+  /** The memory stores each run attaches, with their instructions from a deployment file. */
+  memoryStores: MemoryAttachment[];
 }
 
 export const emptyForm = (timezone: string = browserZone()): DeploymentForm => ({
   name: "", cron: "", agent: "", environment: "default", message: "", description: "", timezone,
-  agentVersion: "", repo: "", ref: "", push: DEFAULT_PUSH, context: "",
+  agentVersion: "", repo: "", ref: "", push: DEFAULT_PUSH, context: "", memoryStores: [],
 });
 
 /** The context as an object, or undefined when the text is blank or not a JSON object. */
@@ -112,6 +115,7 @@ export function formOf(d: Deployment): DeploymentForm {
     description: d.description, timezone: d.schedule.timezone, agentVersion: String(d.agent_version),
     repo: d.repository?.url ?? "", ref: d.repository?.ref ?? "", push,
     context: d.context ? JSON.stringify(d.context, null, 2) : "",
+    memoryStores: (d.memory_stores ?? []).map((m) => ({ store: m.store, access: m.access, instructions: m.instructions ?? null })),
   };
 }
 
@@ -131,6 +135,8 @@ export function deploymentBody(f: DeploymentForm): NewDeployment {
   }
   const context = parseContext(f.context);
   if (context && Object.keys(context).length) body.context = context;
+  const memory = attachmentsBody(f.memoryStores);
+  if (memory) body.memory_stores = memory;
   return body;
 }
 
@@ -153,5 +159,5 @@ export function previewBody(f: DeploymentForm): { body: NewDeployment; named: bo
 
 /** Whether the form differs from an empty one (the time zone and push rule do not count). */
 export function isDirty(f: DeploymentForm): boolean {
-  return !!(f.name.trim() || f.cron.trim() || f.message.trim() || f.description.trim() || f.repo.trim() || f.ref.trim() || f.context.trim());
+  return !!(f.name.trim() || f.cron.trim() || f.message.trim() || f.description.trim() || f.repo.trim() || f.ref.trim() || f.context.trim() || f.memoryStores.length);
 }

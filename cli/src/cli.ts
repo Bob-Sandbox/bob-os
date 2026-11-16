@@ -3,6 +3,7 @@ import { registerApply } from "./commands/apply.js";
 import { registerConsole } from "./commands/console.js";
 import { registerDeployments } from "./commands/deployments.js";
 import { registerLocal } from "./commands/local.js";
+import { registerMemory } from "./commands/memory.js";
 import { registerPlatform } from "./commands/platform.js";
 import { registerProjects } from "./commands/projects.js";
 import { registerResources } from "./commands/resources.js";
@@ -15,7 +16,7 @@ import { contextLine, disableColor, getOutputFormat, info } from "./lib/output.j
 import { cliVersion } from "./lib/source.js";
 
 /** Commands that print a list table, with the context line under it. */
-const LISTS = new Set(["list", "versions", "runs"]);
+const LISTS = new Set(["list", "versions", "runs", "ls"]);
 
 export function createProgram(): Command {
   const program = new Command("bobos")
@@ -66,6 +67,7 @@ export function createProgram(): Command {
   registerResources(program);
   registerSessions(program);
   registerDeployments(program);
+  registerMemory(program);
   registerConsole(program);
   registerSkills(program);
   return program;

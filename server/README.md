@@ -93,6 +93,7 @@ Agno's tables are in the Postgres schema `agno`, and the Bob OS tables are in th
 | `environments.py` | Environments and image builds through the engine |
 | `vault.py` | The Fernet vault and the redactor |
 | `sessions.py` | The state machine, the event log, the background turns, the live stream, and restart recovery |
+| `memory.py` | Memory stores: stores, memories, versions, and the changes of a session's turns (CONTRACTS section 6) |
 | `eventmap.py` | The mapping from Agno run events to Bob OS events |
 | `runner.py` | `TurnRunner`: `NativeRunner` (native), `SandboxRunner` (agno) and `FakeRunner` (tests) |
 | `config.py` | Settings from the environment |
@@ -126,6 +127,7 @@ Agno's tables are in the Postgres schema `agno`, and the Bob OS tables are in th
 | Paid (real Bob, one turn) | `uv run --env-file ../../bob-agent-sdk/.env pytest -m paid` | Also `BOB_API_KEY`. Costs credits |
 | API smoke against a stack | `e2e/api-smoke.sh` | A stack from `dev-up.sh --fake-bob` |
 | Acceptance (CONTRACTS section 4) | `e2e/run.sh` | The built `bobos` CLI. `BOBOS_SANDBOX_BACKEND=agno` tests the other backend |
+| Memory stores end to end (fake Bob) | `e2e/memory.sh` | The built `bobos` CLI; a native stack with fake Bob (it starts one, or uses `BOBOS_API_URL`) |
 
 Start the test Postgres with:
 

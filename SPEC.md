@@ -22,6 +22,7 @@ This document states the principles of Bob OS. Every later section of the spec, 
 | **Environment** | The sandbox where an agent runs. |
 | **Session** | One running Bob instance that does one task in an environment. |
 | **Event** | Something that occurs in a session: a message, a tool call, or a status change. |
+| **Memory store** | A collection of text files that sessions attach, so that an agent keeps what it learns from one session to the next. |
 
 ## Principles
 
@@ -372,6 +373,42 @@ Each firing writes a **deployment run**. It records whether the firing was sched
 - **Approvals.** A scheduled session of an agent with `approval: ask` waits idle for a person, as any session does. The console and the CLI show it as waiting.
 - **Time.** The schedule is a five-field cron expression with minute resolution, in an IANA time zone, by the wall clock of that zone. On the day the clocks move forward, a time that does not exist fires at the next valid time: 02:30 fires at 03:00. On the day the clocks move back, a time that occurs twice fires twice. A schedule that never fires, such as 30 February, is refused.
 
+## Memory
+
+First draft, not yet agreed. The plan, with its decisions, is in `research/memory-stores-plan.packed.html`.
+
+### The idea
+
+A session starts with no knowledge of earlier sessions. **Memory stores** let an agent keep what it learns: the conventions of a repository, the preferences of a team, and mistakes not to make again. Bob OS follows the memory stores of Claude Managed Agents.
+
+A memory store is a collection of text files in a project. A user attaches stores when a session starts. Bob OS puts each store into the sandbox as a folder, and Bob reads and writes it with its usual file tools. A rule tells Bob where each store is and what it is for. When a turn ends, Bob OS saves Bob's changes to the store. The next session that attaches the store sees them.
+
+### What a user can do
+
+- **Create a store.** A store is a small file, `memory/<name>.yaml`, with a name and a description. `bobos apply` creates it, as it creates agents.
+- **Fill it.** The user imports a folder of files into a store. The user reads, changes and deletes single memories with the CLI or the API.
+- **Attach it.** The user names stores when a session starts, or in a deployment file. Each store is attached with read and write access, the default, or read only. A session has at most 8 stores, and they cannot change while the session lives.
+- **Audit it.** Every change to a memory makes a version that names the session or the member that made it. The user can restore an old version, and can redact one to remove a secret.
+- **Archive it.** An archived store is read only and cannot be attached to new sessions.
+
+### Rules
+
+- **The server decides what a store keeps.** The sandbox has only a copy. Bob OS refuses changes to a read-only store, links, binary files and files over 100 KB, and removes secret values before it saves a change.
+- **The store wins a conflict.** If a memory changed in the store after a session got its copy, Bob OS keeps the store's version and records the conflict in the session's events.
+- **Memory is not work.** Memory files never go into the session's branch, its patch or a pull request.
+- **Changes save at turn boundaries.** Bob OS saves changes when a turn ends. If a turn fails before it saves, its changes stay in the folder, and the next turn saves them when it ends, unless the store changed first. Another session sees a change after the turn that made it ends.
+- **Limits.** A memory is at most 100 KB. A store holds at most 2,000 memories and 20 MB.
+
+### Differences from Claude Managed Agents
+
+- The folder is inside Bob's workspace, at `.bobos/memory/<store>/`, not at `/mnt/memory/`. Bob's file tools refuse paths outside the workspace. A test with real Bob 2.1.0 (`research/memory-probe.sh`, 2026-11-16) showed that Bob lists, searches, reads, writes and edits this folder with no approval, although git excludes it.
+- Changes save at turn boundaries, not every 15 seconds.
+- A store is smaller: 2,000 memories and 20 MB, not 10,000 memories.
+
+### Open points
+
+- **Later.** Consolidation of a store.
+
 ## The `bobos` CLI
 
 First draft, not yet agreed.
@@ -396,13 +433,14 @@ bobos sessions result <session>            # the answer and the changes
 | Group | Commands | Purpose |
 |---|---|---|
 | **Platform** | `up`, `down`, `status` | Start, stop, and check Bob OS on this machine. |
-| **Definitions** | `apply` | Create or update agents, environments and deployments from files. It shows what will change before it changes it. |
+| **Definitions** | `apply` | Create or update agents, environments, deployments and memory stores from files. It shows what will change before it changes it. |
 | **Agents** | `agents list`, `get`, `versions`, `archive` | See and manage agents. |
 | **Environments** | `environments list`, `get`, `archive` | See and manage environments. |
 | **Secrets** | `secrets set`, `list`, `delete` | Manage the vault. A value can be set but not read back. `--mine` works on the caller's own member secrets. |
 | **Projects** | `projects list`, `create`, `use`, `archive`, `keys list`, `create`, `revoke`, `whoami` | Manage projects and the keys of their members. `--project` selects the project for one command. |
 | **Sessions** | `sessions start`, `list`, `get`, `connect`, `send`, `interrupt`, `approve`, `deny`, `events`, `result`, `push`, `archive` | Run and follow sessions. |
 | **Deployments** | `deployments apply`, `list`, `get`, `run`, `pause`, `unpause`, `archive`, `runs` | Run agents on a schedule. `get` shows the next fire times. |
+| **Memory** | `memory list`, `ls`, `cat`, `put`, `rm`, `import`, `export`, `versions`, `restore`, `redact`, `archive` | Manage memory stores and their memories. `sessions start --memory <store>[:read_only]` attaches one. |
 
 ### `sessions connect`
 
@@ -448,6 +486,7 @@ The console is the web UI of Bob OS. It follows two models: the Omnara dashboard
 | **Sessions** | Sees all sessions and their states. Opens one to chat with it, read its event log, stop it, and answer approval requests. |
 | **Environments** | Sees and manages environments. |
 | **Deployments** | Sees each deployment's state, schedule and next run. Creates and edits one in a side panel that previews its next runs and what will change. Pauses and unpauses it from the table, runs and archives it, and follows its runs to their sessions. |
+| **Memory** | Sees the memory stores and creates one. Opens a store to browse its files as a tree, read, add, change and delete memories, and see each memory's versions, restore one or redact one. Attaches stores when a session starts and in a deployment. |
 | **Secrets** | Adds and removes secrets in the vault. A value cannot be read back. |
 | **Usage** | Sees the cost and the activity of agents and sessions. |
 

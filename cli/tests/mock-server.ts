@@ -31,6 +31,13 @@ interface SessionRecord {
   answer?: string;
 }
 
+export interface MemoryStoreRecord {
+  obj: Json;
+  /** By path: {path, content, size, sha256, version, updated_at}. */
+  memories: Map<string, Json>;
+  versions: Json[];
+}
+
 export interface MockOptions {
   token?: string;
   /** Close each event stream after this many events, to test reconnects. */
@@ -74,6 +81,8 @@ export interface MockServer {
   sessions: Map<string, SessionRecord>;
   projects: Map<string, Json>;
   keys: Map<string, KeyRecord>;
+  /** Memory stores by name (docs/CONTRACTS.md section 6), shared by all projects here. */
+  memoryStores: Map<string, MemoryStoreRecord>;
   /** Add a project, if it is not there, and a key of it; returns the token. */
   addKey(project: string, name: string, role: "admin" | "member"): string;
   close(): Promise<void>;
@@ -151,6 +160,8 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
   let sessionCounter = 0;
   const deployments = new Map<string, Json>();
   const deploymentRuns = new Map<string, Json[]>();
+  const memoryStores = new Map<string, MemoryStoreRecord>();
+  let versionCounter = 0;
   const projectsOn = !opts.old && !opts.noProjects;
 
   function newKey(project: string, name: string, role: "admin" | "member"): KeyRecord {
@@ -178,6 +189,7 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
     sessions,
     projects,
     keys,
+    memoryStores,
     addKey: (project, name, role) => {
       if (!projects.has(project)) projects.set(project, { name: project, description: "", archived: false, created_at: now() });
       return newKey(project, name, role).token;
@@ -548,6 +560,115 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       return send(res, 200, { secrets: [...projSecrets.entries()].map(([name, s]) => ({ name, updated_at: s.updated_at })) });
     }
 
+    // Memory stores (docs/CONTRACTS.md section 6)
+    if (method === "POST" && path === "/v1/memory_stores/apply") {
+      const name = body?.name;
+      if (typeof name !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) return err(res, 422, "invalid_name", "Invalid store name.");
+      const prev = memoryStores.get(name);
+      if (prev?.obj.archived_at) return err(res, 409, "store_archived", `Memory store '${name}' is archived`);
+      const description = body?.description ?? "";
+      const action = !prev ? "create" : prev.obj.description !== description ? "update" : "unchanged";
+      const obj: Json = prev?.obj ?? {
+        id: `memstore_${randomBytes(4).toString("hex")}`, name, description, memories: 0, bytes: 0,
+        created_by: who.member.name, created_at: now(), updated_at: now(), archived_at: null,
+      };
+      if (!dry && action !== "unchanged") {
+        if (prev) Object.assign(prev.obj, { description, updated_at: now() });
+        else memoryStores.set(name, { obj, memories: new Map(), versions: [] });
+      }
+      return send(res, 200, { store: { ...obj, description }, action });
+    }
+    if (method === "GET" && path === "/v1/memory_stores") {
+      const all = url.searchParams.get("include_archived") === "true";
+      return send(res, 200, { memory_stores: [...memoryStores.values()].map((r) => r.obj).filter((o) => all || !o.archived_at) });
+    }
+    if ((m = path.match(/^\/v1\/memory_stores\/([^/]+)(?:\/(.*))?$/))) {
+      const name = decodeURIComponent(m[1]);
+      const st = memoryStores.get(name);
+      if (!st) return err(res, 404, "store_not_found", `Memory store '${name}' not found`);
+      const sub = m[2] ?? "";
+      const pathOf = (raw: string) => "/" + raw.split("/").map(decodeURIComponent).join("/");
+      const writeVersion = (p: string, operation: string, content: string | null) => {
+        versionCounter += 1;
+        const sha = content === null ? null : createHash("sha256").update(content).digest("hex");
+        const v: Json = {
+          id: `memver_${String(versionCounter).padStart(4, "0")}`, memory_id: `mem_${p}`, path: p, operation, sha256: sha,
+          size: content === null ? 0 : Buffer.byteLength(content), session_id: null, member: who.member.name,
+          created_at: now(), redacted_at: null, content,
+        };
+        st.versions.push(v);
+        if (content === null) st.memories.delete(p);
+        else st.memories.set(p, { path: p, content, size: v.size, sha256: sha, version: v.id, updated_at: now() });
+        st.obj.memories = st.memories.size;
+        st.obj.bytes = [...st.memories.values()].reduce((n, x) => n + x.size, 0);
+        return v;
+      };
+      const strip = ({ content: _c, ...rest }: Json) => rest;
+      if (method === "GET" && sub === "") return send(res, 200, st.obj);
+      if (method === "DELETE" && sub === "") {
+        if (who.role !== "admin") return forbidden(res, "Only an admin can delete a memory store.");
+        memoryStores.delete(name);
+        return send(res, 204);
+      }
+      if (method === "POST" && sub === "archive") {
+        st.obj.archived_at = now();
+        return send(res, 200, st.obj);
+      }
+      if (method === "GET" && sub === "memories") {
+        const prefix = url.searchParams.get("path_prefix") ?? "/";
+        const depth = url.searchParams.get("depth") ?? "0";
+        const under = [...st.memories.values()].filter((x) => x.path.startsWith(prefix)).sort((a, b) => a.path.localeCompare(b.path));
+        if (depth !== "1") return send(res, 200, { memories: under.map(strip) });
+        const out: Json[] = [];
+        const folders = new Set<string>();
+        for (const x of under) {
+          const rest = x.path.slice(prefix.length);
+          if (!rest.includes("/")) out.push(strip(x));
+          else folders.add(`${prefix}${rest.split("/")[0]}/`);
+        }
+        return send(res, 200, { memories: [...[...folders].map((f) => ({ path: f, type: "prefix" })), ...out] });
+      }
+      let mm: RegExpMatchArray | null;
+      if ((mm = sub.match(/^memories\/(.+)$/))) {
+        const p = pathOf(mm[1]);
+        const cur = st.memories.get(p);
+        if (method === "GET") return cur ? send(res, 200, cur) : err(res, 404, "not_found", `No memory ${p}`);
+        if (method === "PUT") {
+          if (st.obj.archived_at) return err(res, 409, "store_archived", "The store is archived.");
+          if (body?.precondition_sha256 && body.precondition_sha256 !== cur?.sha256) {
+            return err(res, 409, "precondition_failed", `The sha256 of ${p} is not ${body.precondition_sha256}.`);
+          }
+          if (Buffer.byteLength(body?.content ?? "") > 102400) return err(res, 413, "memory_too_large", "A memory is at most 100 KB.");
+          writeVersion(p, cur ? "update" : "create", body!.content);
+          return send(res, cur ? 200 : 201, st.memories.get(p));
+        }
+        if (method === "DELETE") {
+          if (!cur) return err(res, 404, "not_found", `No memory ${p}`);
+          writeVersion(p, "delete", null);
+          return send(res, 204);
+        }
+      }
+      if (method === "GET" && sub === "versions") {
+        const p = url.searchParams.get("path");
+        return send(res, 200, { versions: st.versions.filter((v) => !p || v.path === p).reverse().map(strip) });
+      }
+      if ((mm = sub.match(/^versions\/([^/]+)(?:\/(restore|redact))?$/))) {
+        const v = st.versions.find((x) => x.id === decodeURIComponent(mm![1]));
+        if (!v) return err(res, 404, "not_found", `No version ${mm[1]}`);
+        if (method === "GET" && !mm[2]) return send(res, 200, v);
+        if (method === "POST" && mm[2] === "restore") {
+          if (v.redacted_at) return err(res, 409, "version_redacted", "The version is redacted.");
+          writeVersion(v.path, st.memories.has(v.path) ? "update" : "create", v.content);
+          return send(res, 200, st.memories.get(v.path));
+        }
+        if (method === "POST" && mm[2] === "redact") {
+          if (st.memories.get(v.path)?.version === v.id) return err(res, 409, "version_is_head", "The version is current.");
+          Object.assign(v, { redacted_at: now(), content: null });
+          return send(res, 200, strip(v));
+        }
+      }
+    }
+
     // Deployments (shared by all projects here, as agents are)
     if (method === "POST" && path === "/v1/deployments/apply") {
       const name = body?.name;
@@ -568,7 +689,7 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       const next: Json = {
         name, description: body.description ?? "", agent: body.agent, agent_version: pin ?? a?.versions.at(-1)!.version ?? null,
         environment: body.environment ?? "default", repository: body.repository ?? null, message: body.message,
-        context: body.context ?? null,
+        context: body.context ?? null, memory_stores: body.memory_stores ?? [],
         schedule: { cron, timezone: body.schedule.timezone ?? "UTC" }, state: prev?.state ?? "active",
         paused_reason: prev?.paused_reason ?? null, owner: { ...who.member }, next_run_at: "2030-01-01T02:00:00Z",
         created_at: prev?.created_at ?? now(), updated_at: now(),
@@ -578,6 +699,11 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       const action = !prev ? "create" : changes.length ? "update" : "unchanged";
       const warnings = !a ? [`agent ${body?.agent} does not exist yet; apply it first or in the same apply`]
         : a.archived ? [`agent ${body?.agent} is archived`] : [];
+      for (const ms of (body?.memory_stores ?? []) as Json[]) {
+        if (memoryStores.has(ms.store)) continue;
+        if (!dry) return err(res, 404, "store_not_found", `Memory store '${ms.store}' not found`);
+        warnings.push(`memory store ${ms.store} does not exist yet`);
+      }
       if (!dry && action !== "unchanged") deployments.set(name, next);
       return send(res, 200, { name, action, changes, agent_version: next.agent_version, warnings, ...(dry ? { dry_run: true } : {}) });
     }
@@ -634,12 +760,17 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       if (body?.environment && envs.get(body.environment)!.status !== "ready") {
         return err(res, 409, "environment_not_ready", `Environment '${body.environment}' is ${envs.get(body.environment)!.status}`);
       }
+      const attached = (body?.memory_stores ?? []) as Json[];
+      for (const a of attached) {
+        if (!memoryStores.has(a.store)) return err(res, 404, "store_not_found", `Memory store '${a.store}' not found`);
+      }
       sessionCounter += 1;
       const id = `sesn_${String(sessionCounter).padStart(4, "0")}abcdefgh`;
       const s: SessionRecord = {
         obj: {
           id, title: body?.title ?? null, agent: a.id, agent_version: body?.agent_version ?? a.versions.at(-1)!.version,
           environment: body?.environment ?? "default", repository: body?.repository ?? null,
+          memory_stores: attached.map((a) => ({ store: a.store, access: a.access ?? "read_write", instructions: a.instructions ?? null })),
           state: "idle", reason: null, pending_approvals: [], turns: 0, usage: { total_cost: 0 },
           created_at: now(), updated_at: now(), last_seq: 0,
           ...(projectsOn ? { project: who.project, created_by: { ...who.member } } : {}),

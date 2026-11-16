@@ -131,6 +131,17 @@ export function formatEvent(ev: SessionEvent): string | undefined {
     case "repository.pull_request":
       return chalk.green(`✓ pull request #${d.number ?? "?"} ${d.title ?? ""}`) +
         chalk.dim(` ${d.head ?? "?"} -> ${d.base ?? "?"}`) + (d.url ? `\n  ${chalk.cyan(d.url)}` : "");
+    case "memory.updated": {
+      const parts = (["created", "updated", "deleted"] as const).flatMap((k) => {
+        const paths = (Array.isArray(d[k]) ? d[k] : []) as unknown[];
+        return paths.length ? [`${k} ${paths.map(String).join(", ")}`] : [];
+      });
+      return chalk.dim(`· memory ${d.store ?? "?"}: ${parts.join("; ") || "updated"}`);
+    }
+    case "memory.refused":
+      return chalk.yellow(`! memory ${d.store ?? "?"}: refused ${d.path ? `${d.path} ` : ""}(${d.reason ?? "?"})`);
+    case "memory.conflict":
+      return chalk.yellow(`! memory ${d.store ?? "?"}: conflict on ${d.path ?? "?"}; the store changed first and keeps its version`);
     case "agent.message_delta":
     case "stream.joined": // stream only: whether the stream opened in the middle of a message
       return undefined;

@@ -14,6 +14,10 @@ keeps). Agno stores the session and the runs and pauses a run for approval; noth
    which is still waiting.
 4. The result's section 2 output is the run's metadata `bobos`; the Bob session id and
    directory and the workspace record go to the Agno session data.
+5. With `memory` (the session's memory stores and their files), the turn request names the
+   stores and one `memory_file` message per file follows it. The runner's `memory_change`
+   messages and the result's notes become `bobos.memory`: `{"changes": [{"store_id", "path",
+   "content"}], "conflicts", "refused", "skipped"}` (content null for a deleted file).
 
     agent = NativeBobAgent.from_definition(
         definition, id="pr-reviewer", db=db,
@@ -65,6 +69,9 @@ HEARTBEAT_TIMEOUT_SECONDS = 120.0
 # turn: it stops waiting, asks the runner to stop and removes the container.
 DEADLINE_GRACE_SECONDS = 120.0
 
+# New or changed files of one store in one turn (CONTRACTS section 6: a store holds at most 2,000).
+MEMORY_FILES_LIMIT = 2000
+
 _MANAGERS: Dict[Tuple[Any, ...], SandboxManager] = {}
 
 
@@ -88,6 +95,39 @@ _GIT_FIELDS = {
     "repository.push_refused": ("refs", "reason", "repository", "turn"),
     "repository.pull_request": ("number", "url", "title", "head", "base", "repository", "turn"),
 }
+
+
+class MemoryChanges:
+    """The `memory_change` messages of one turn, checked against the stores the host sent.
+
+    A change must name an attached store, a path at most once, at most 2,000 new or changed
+    files per store, and a deleted path only if the host sent that file."""
+
+    def __init__(self, attachments: List[Dict[str, Any]]) -> None:
+        self.sent = {a["store_id"]: set(a["files"]) for a in attachments}
+        self.changes: List[Dict[str, Any]] = []
+        self.paths: Dict[str, set] = {store_id: set() for store_id in self.sent}
+        self.written: Dict[str, int] = {store_id: 0 for store_id in self.sent}
+
+    def add(self, message: Dict[str, Any]) -> None:
+        store_id, path, content = message["store_id"], message["path"], message["content"]
+        if store_id not in self.sent:
+            raise protocol.ProtocolError(f"memory_change for a store this turn does not have: {store_id!r}")
+        if path in self.paths[store_id]:
+            raise protocol.ProtocolError(f"memory_change for {path} came twice")
+        if content is None and path not in self.sent[store_id]:
+            raise protocol.ProtocolError(f"memory_change deletes {path}, which the store did not have")
+        if content is not None:
+            self.written[store_id] += 1
+            if self.written[store_id] > MEMORY_FILES_LIMIT:
+                raise protocol.ProtocolError(f"More than {MEMORY_FILES_LIMIT} changed files in one store")
+        self.paths[store_id].add(path)
+        self.changes.append({"store_id": store_id, "path": path, "content": content})
+
+    def output(self, notes: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        notes = notes or {}
+        return {"changes": self.changes, "conflicts": notes.get("conflicts") or [],
+                "refused": notes.get("refused") or [], "skipped": notes.get("skipped") or []}
 
 
 @dataclass
@@ -123,6 +163,9 @@ class NativeBobAgent(BobAgent):
             error messages. Session data and the run input are not passed through it.
         project: The Bob OS project of the session: its containers and volumes get the label
             `io.bobos.project`. None: no such label.
+        memory: The session's memory stores for this turn (CONTRACTS section 6): `[{"store_id",
+            "name", "access", "description", "instructions", "files": {path: content}}]`. With
+            stores, the run metadata `bobos` gets `memory` beside `workspace`.
     """
 
     image: str = field(default_factory=lambda: os.environ.get("BOBOS_SANDBOX_IMAGE") or DEFAULT_IMAGE)
@@ -137,6 +180,7 @@ class NativeBobAgent(BobAgent):
     redact: Optional[Callable[[str], str]] = field(default=None, repr=False)
     git: Optional[Dict[str, Any]] = field(default=None, repr=False)
     project: Optional[str] = None
+    memory: Optional[List[Dict[str, Any]]] = field(default=None, repr=False)
 
     _sandbox_runtime: ClassVar[Optional[str]] = None
     # The settings include secret values (env) and a live manager.
@@ -150,6 +194,8 @@ class NativeBobAgent(BobAgent):
         from bobos_sandbox.manager import parse_network
 
         parse_network(self.network)  # Raises ValueError for a bad setting.
+        # Raises ProtocolError (a ValueError) for bad attachments or files.
+        protocol.memory_entries(self.memory or [])
         if not 0 < self.heartbeat_interval < self.heartbeat_timeout or self.heartbeat_timeout <= 0:
             raise ValueError("heartbeat_interval must be positive and shorter than heartbeat_timeout")
         super().__post_init__()
@@ -190,8 +236,10 @@ class NativeBobAgent(BobAgent):
                 if key in update:
                     data[key] = update[key]
 
-    async def _drain(self, handle: TurnProcess, timeout: float) -> Optional[Dict[str, Any]]:
-        """Read until the runner's result, answering approval requests with a denial."""
+    async def _drain(self, handle: TurnProcess, timeout: float,
+                     memory: Optional["MemoryChanges"] = None) -> Optional[Dict[str, Any]]:
+        """Read until the runner's result, answering approval requests with a denial and
+        keeping memory changes."""
 
         async def read() -> Optional[Dict[str, Any]]:
             while True:
@@ -200,6 +248,9 @@ class NativeBobAgent(BobAgent):
                     return message
                 if message["type"] == protocol.APPROVAL_REQUEST:
                     await handle.send(protocol.approval(message["id"], False))
+                elif message["type"] == protocol.MEMORY_CHANGE and memory is not None:
+                    with suppress(protocol.ProtocolError):
+                        memory.add(protocol.check_report(message))
 
         try:
             return await asyncio.wait_for(read(), timeout)
@@ -279,6 +330,7 @@ class NativeBobAgent(BobAgent):
         host_warnings: List[str] = []
         # Text not yet released: with redaction, chunks are released up to the last whitespace.
         pending: List[str] = [""]
+        memory = MemoryChanges(self.memory or [])
 
         def release(final: bool = False) -> Optional[str]:
             text = pending[0]
@@ -299,10 +351,15 @@ class NativeBobAgent(BobAgent):
                 session_id=session_id, run_id=run_id, agent_id=self.get_id(), input=str(input),
                 definition=self.definition(), metadata=metadata, session_data=data,
                 heartbeat_timeout=self.heartbeat_timeout, max_seconds=self.max_turn_seconds,
-                egress=handle.egress_check,
+                egress=handle.egress_check, memory=protocol.memory_entries(self.memory or []),
             )
             if not await handle.send(request):
                 raise SandboxTurnError(f"The sandbox closed before the turn started: {self._tail(handle)}")
+            sending = True
+            for store in self.memory or []:
+                for path, content in store["files"].items():
+                    # False: the runner stopped early (a bad request, the firewall check); its result says why.
+                    sending = sending and await handle.send(protocol.memory_file(store["store_id"], path, content))
             while result is None:
                 message = await self._receive(handle, deadline, host_warnings)
                 if message is None:
@@ -340,6 +397,11 @@ class NativeBobAgent(BobAgent):
                     yield ExternalRunMetricsEvent(metrics=RunMetrics(cost=message["cost"]), **identity)
                 elif kind == protocol.SESSION_DATA:
                     self._merge(data, message.get("data"))
+                elif kind == protocol.MEMORY_CHANGE:
+                    try:
+                        memory.add(message)
+                    except protocol.ProtocolError as error:
+                        raise SandboxTurnError(f"The sandbox sent an invalid memory_change message: {error}") from None
                 elif kind == protocol.APPROVAL_REQUEST:
                     # Without a person to ask (approval ask but no database), the request is refused.
                     allowed = False
@@ -357,7 +419,7 @@ class NativeBobAgent(BobAgent):
             if result is None:
                 # Cancelled, failed, or the consumer stopped: let the runner stop Bob and commit.
                 await handle.send(protocol.interrupt())
-                result = await self._drain(handle, STOP_GRACE_SECONDS)
+                result = await self._drain(handle, STOP_GRACE_SECONDS, memory)
             if heartbeat is not None:
                 heartbeat.cancel()
                 with suppress(asyncio.CancelledError):
@@ -373,6 +435,10 @@ class NativeBobAgent(BobAgent):
                     if host_warnings:
                         warnings = list(result["output"].get("warnings") or []) + host_warnings
                         result["output"]["warnings"] = warnings[: protocol.WARNINGS_LIMIT]
+                    if self.memory:
+                        # Beside `workspace`, also when the turn failed: the runner counts every change
+                        # it sent as saved. Redacted below with the rest of the output.
+                        result["output"]["memory"] = memory.output(result.get("memory"))
                     run_state[METADATA_KEY] = self._clean(result["output"])
             # Removes the container by force when the runner does not exit in time.
             await handle.finish()

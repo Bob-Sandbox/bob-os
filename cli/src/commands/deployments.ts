@@ -14,6 +14,7 @@ interface Deployment {
   repository?: { url: string; ref?: string; push?: string } | null;
   message: string;
   context?: Record<string, unknown> | null;
+  memory_stores?: { store: string; access?: string; instructions?: string | null }[];
   schedule: { cron: string; timezone: string };
   state: string;
   paused_reason?: { type: string; error?: { code: string; message: string } } | null;
@@ -88,12 +89,14 @@ export function registerDeployments(program: Command): void {
     .action(
       act(async (name: string, _opts, cmd: Command) => {
         const d = await clientOf(cmd).get<Deployment>(`/v1/deployments/${enc(name)}`);
+        const memory = d.memory_stores?.length ? true : false;
         outputDetail(cmd, d as unknown as Record<string, unknown>, {
-          labels: ["Name", "Description", "State", "Paused because", "Agent", "Environment", "Repository", "Schedule",
-            "Owner", "Next runs", "Updated"],
-          keys: ["name", "description", "state", "reason", "agent", "environment", "repository", "schedule", "owner",
-            "next", "updated"],
+          labels: ["Name", "Description", "State", "Paused because", "Agent", "Environment", "Repository",
+            ...(memory ? ["Memory"] : []), "Schedule", "Owner", "Next runs", "Updated"],
+          keys: ["name", "description", "state", "reason", "agent", "environment", "repository",
+            ...(memory ? ["memory"] : []), "schedule", "owner", "next", "updated"],
           display: {
+            memory: (d.memory_stores ?? []).map((m) => `${m.store} (${m.access ?? "read_write"})`).join(", "),
             name: d.name,
             description: d.description,
             state: deploymentStateText(d),

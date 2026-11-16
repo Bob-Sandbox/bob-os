@@ -5,6 +5,7 @@ import { Badge, Button, Confirm, Empty, ErrorBox, Facts, Loading, Notice, PageHe
 import { deploymentBlock, type Caller } from "../lib/access";
 import type { Deployment } from "../lib/api";
 import { utcOffset } from "../lib/deployment";
+import { ACCESS_LABELS } from "../lib/memory";
 import { ago, dateTime, shortDateTime } from "../lib/format";
 import { useAction, useApi, useAsync } from "../lib/hooks";
 import { DeploymentPanel } from "./DeploymentPanel";
@@ -229,6 +230,16 @@ export function DeploymentDetail() {
                 ["Agent", <span className="mono"><Link to={`/agents/${encodeURIComponent(d.agent)}`}>{d.agent}</Link> version {d.agent_version}</span>],
                 ["Environment", <Link className="mono" to={`/environments/${encodeURIComponent(d.environment)}`}>{d.environment}</Link>],
                 ["Repository", d.repository ? <span className="mono"><Token text={d.repository.url} />{d.repository.ref ? ` @ ${d.repository.ref}` : ""} <span className="muted">(push {d.repository.push ?? "branches"})</span></span> : undefined],
+                ["Memory", d.memory_stores?.length ? (
+                  <ul className="memory-attached">
+                    {d.memory_stores.map((m) => (
+                      <li key={m.store}>
+                        <Link className="mono" to={`/memory/${encodeURIComponent(m.store)}`}>{m.store}</Link> <span className="muted small">{ACCESS_LABELS[m.access] ?? m.access}</span>
+                        {m.instructions && <div className="muted small">{m.instructions}</div>}
+                      </li>
+                    ))}
+                  </ul>
+                ) : undefined],
                 ["Runs as", <span>{d.owner.name} <span className="muted">(the owner: their secrets and their cost)</span></span>],
               ]} />
             </div>

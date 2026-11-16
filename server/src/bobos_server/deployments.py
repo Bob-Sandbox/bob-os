@@ -40,6 +40,7 @@ from bobos_server import db, manifest
 from bobos_server.agents import AgentStore
 from bobos_server.environments import DEFAULT as DEFAULT_ENVIRONMENT, EnvironmentStore
 from bobos_server.errors import ApiError, not_found
+from bobos_server.memory import check_attachments
 from bobos_server.projects import INSTALLATION, Identity, installation
 from bobos_server.sessions import SessionManager, check_repository
 from bobos_server.vault import Redactor
@@ -47,16 +48,17 @@ from bobos_server.vault import Redactor
 log = logging.getLogger("bobos.deployments")
 
 KEYS = ("name", "description", "agent", "agent_version", "environment", "repository", "schedule", "message",
-        "context")
+        "context", "memory_stores")
 STATES = ("active", "paused", "archived")
 TRIGGERS = ("schedule", "manual")
 # Errors that the next firing cannot fix by itself: the run fails and the deployment pauses.
 # Every other error (a full server, an environment still building, a missing secret) fails
 # the run only, and the schedule fires again at its next time.
-UNFIXABLE = ("agent_archived", "environment_archived", "not_found", "project_not_found", "owner_revoked")
+UNFIXABLE = ("agent_archived", "environment_archived", "not_found", "project_not_found", "owner_revoked",
+             "store_archived", "store_not_found")
 # The parts an apply reports as changed, in this order.
-CHANGES = ("description", "agent", "agent_version", "environment", "repository", "message", "context", "schedule",
-           "owner")
+CHANGES = ("description", "agent", "agent_version", "environment", "repository", "message", "context",
+           "memory_stores", "schedule", "owner")
 UPCOMING = 5
 # An occurrence that fell due more than this before the server started is skipped, not fired late.
 MISSED_AFTER = timedelta(seconds=60)
@@ -159,6 +161,7 @@ def public(row: dict[str, Any], redact: Redactor | None = None) -> dict[str, Any
         "agent": row["agent"], "agent_version": row["agent_version"], "environment": row["environment"],
         "repository": row["repository"], "message": text(row["message"]),
         "context": _redact_json(row["context"], text) if row["context"] else None,
+        "memory_stores": row["memory_stores"] or [],
         "schedule": {"cron": row["cron"], "timezone": row["timezone"]},
         "state": row["state"], "paused_reason": row["paused_reason"],
         "owner": {"id": row["owner"], "name": row["owner_name"]},
@@ -208,6 +211,7 @@ def _check(body: dict[str, Any]) -> dict[str, Any]:
             "environment": environment,
             "repository": check_repository(body.get("repository")), "message": message.strip(),
             "context": check_context(body.get("context")),
+            "memory_stores": check_attachments(body.get("memory_stores")),
             "cron": cron, "timezone": tz}
 
 
@@ -280,6 +284,17 @@ class Deployments:
             if not dry_run:
                 raise ApiError(409, "environment_archived", f"Environment {fields['environment']!r} is archived")
             warnings.append(f"environment {fields['environment']} is archived")
+        if fields["memory_stores"] and getattr(self.sessions, "backend", "native") == "agno":
+            raise ApiError(422, "memory_unsupported", "Memory stores need the native sandbox backend "
+                                                      "(BOBOS_SANDBOX_BACKEND=native)")
+        for item in fields["memory_stores"]:
+            try:
+                self.sessions.memory.resolve(project, [item])
+            except ApiError as error:
+                if not dry_run or error.code not in ("store_not_found", "store_archived"):
+                    raise
+                warnings.append(f"memory store {item['store']} "
+                                + ("does not exist yet" if error.code == "store_not_found" else "is archived"))
         values = {**fields, "agent_version": version, "owner": who.member_id, "owner_name": who.member_name}
 
         with self.engine.begin() as conn:
@@ -298,7 +313,8 @@ class Deployments:
             if current is None:
                 action, changes = "create", []
             else:
-                before = {**current, "schedule": (current["cron"], current["timezone"])}
+                before = {**current, "schedule": (current["cron"], current["timezone"]),
+                          "memory_stores": current["memory_stores"] or []}
                 after = {**values, "schedule": (values["cron"], values["timezone"])}
                 if version is None:  # a dry run before its agent exists
                     after["agent_version"] = current["agent_version"]
@@ -513,6 +529,8 @@ class Deployments:
                 "message": first_message(row["name"], row["message"], row["context"])}
         if row["repository"]:
             body["repository"] = row["repository"]
+        if row["memory_stores"]:
+            body["memory_stores"] = row["memory_stores"]
         return (await self.sessions.create(who, body))["id"]
 
     async def _complete(self, row: dict[str, Any], run: dict[str, Any], session_id: str | None,

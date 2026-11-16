@@ -17,6 +17,12 @@ schedule: {cron: "0 9 * * 1-5", timezone: America/Chicago}
 
 # Optional. Added to the first message of each run as a JSON block.
 context: {audience: new contributors, sentences: 3}
+
+# Optional. Memory stores that each session attaches (at most 8). access: read_write (default) or read_only.
+# memory_stores:
+#   - store: team-notes
+#     access: read_only
+#     instructions: Read the notes about this repository before you start.
 ---
 
 Read the README of the repository and summarize what the project is in three sentences.

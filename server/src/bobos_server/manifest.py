@@ -29,6 +29,7 @@ TOP_KEYS = (
 LIMIT_KEYS = ("max_turns", "max_cost")
 HOOK_KEYS = ("matcher", "command", "timeout")
 MAX_DEFINITION = 700 * 1024
+RESERVED_RULES = ("rules/bobos-workspace.md", "rules/bobos-memory.md")
 PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 # The order of the definition's keys, which is also the order of reported changes.
@@ -101,6 +102,10 @@ def compile_manifest(manifest: Any, instructions: Any, files: Any) -> Compiled:
     source: dict[str, str] = {}
     for path, text in files.items():
         source[_clean_path(path, "files")] = text
+    # The runtime writes these rules itself (bobos_agent.materialize); an agent may not bring its own.
+    for reserved in RESERVED_RULES:
+        if reserved in source:
+            raise invalid(f"files: {reserved} is a reserved name; Bob OS writes that rule itself")
     out_files: dict[str, str] = {}
     consumed: set[str] = set()
 

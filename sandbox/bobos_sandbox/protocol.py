@@ -11,6 +11,7 @@ import hashlib
 import json
 from typing import Any, Dict, List, Optional
 
+from bobos_agent import memory as _memory
 from bobos_agent.turn import SESSION_DATA_KEYS
 
 PROTOCOL_VERSION = 1
@@ -21,7 +22,8 @@ TURN = "turn"
 APPROVAL = "approval"
 INTERRUPT = "interrupt"
 PING = "ping"
-HOST_TYPES = (TURN, APPROVAL, INTERRUPT, PING)
+MEMORY_FILE = "memory_file"
+HOST_TYPES = (TURN, APPROVAL, INTERRUPT, PING, MEMORY_FILE)
 
 # Runner to host.
 READY = "ready"
@@ -33,7 +35,8 @@ USAGE = "usage"
 SESSION_DATA = "session_data"
 APPROVAL_REQUEST = "approval_request"
 RESULT = "result"
-RUNNER_TYPES = (READY, TEXT, PLAN, TOOL_CALL, TOOL_RESULT, USAGE, SESSION_DATA, APPROVAL_REQUEST, RESULT)
+MEMORY_CHANGE = "memory_change"
+RUNNER_TYPES = (READY, TEXT, PLAN, TOOL_CALL, TOOL_RESULT, USAGE, SESSION_DATA, APPROVAL_REQUEST, RESULT, MEMORY_CHANGE)
 
 # The session data keys the runner reads and returns: all that the turn keeps, so that
 # Bob's conversation, the workspace and the session's usage totals (its limits) carry over.
@@ -88,7 +91,9 @@ def turn(
     heartbeat_timeout: float = 120.0,
     max_seconds: float = 7200.0,
     egress: Optional[Dict[str, Any]] = None,
+    memory: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
+    """The turn request. `memory` is the `memory_entries` of the attachments (absent without stores)."""
     message = {
         "type": TURN,
         "protocol": PROTOCOL_VERSION,
@@ -105,6 +110,8 @@ def turn(
     if egress is not None:
         # Optional: the runner checks this firewall from inside before Bob starts.
         message["egress"] = egress
+    if memory:
+        message["memory"] = memory
     return message
 
 
@@ -128,7 +135,67 @@ def check_turn(message: Dict[str, Any]) -> Dict[str, Any]:
         value = message.get(key)
         if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
             raise ProtocolError(f"turn.{key} must be a number of seconds, 0 or more")
+    if message.get("memory") is not None:
+        message["memory"] = check_memory_entries(message["memory"])
     return message
+
+
+# ------------------------------------------------------------- memory stores (CONTRACTS section 6)
+
+
+def memory_entries(attachments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The turn's `memory`: each attachment with the count of its files instead of the files.
+    Checks the attachments and their files; raises ProtocolError."""
+    try:
+        checked = _memory.check_attachments(attachments)
+    except ValueError as error:
+        raise ProtocolError(str(error)) from None
+    return [{**{k: v for k, v in a.items() if k != "files"}, "files": len(a["files"])} for a in checked]
+
+
+def check_memory_entries(value: Any) -> List[Dict[str, Any]]:
+    """`turn.memory`: at most 8 stores, each with a valid name, access and a file count."""
+    if not isinstance(value, list) or len(value) > _memory.MAX_STORES:
+        raise ProtocolError(f"turn.memory must be a list of at most {_memory.MAX_STORES} stores")
+    out, names, ids = [], set(), set()
+    for entry in value:
+        try:
+            store = _memory.check_store(entry)
+        except ValueError as error:
+            raise ProtocolError(f"turn.memory: {error}") from None
+        count = entry.get("files")
+        if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= _memory.MAX_FILES:
+            raise ProtocolError(f"turn.memory files must be a count from 0 to {_memory.MAX_FILES}")
+        if store["name"] in names or store["store_id"] in ids:
+            raise ProtocolError(f"turn.memory has the store {store['name']!r} twice")
+        names.add(store["name"])
+        ids.add(store["store_id"])
+        out.append({**store, "files": count})
+    return out
+
+
+def memory_file(store_id: str, path: str, content: str) -> Dict[str, Any]:
+    return {"type": MEMORY_FILE, "store_id": store_id, "path": path, "content": content}
+
+
+def check_memory_file(message: Dict[str, Any]) -> Dict[str, Any]:
+    """A `memory_file` message: a valid path and UTF-8 text of at most 100 KB."""
+    if message.get("type") != MEMORY_FILE:
+        raise ProtocolError(f"Expected a memory_file message, not {message.get('type')!r}")
+    problem = _memory.path_problem(message.get("path"))
+    if problem:
+        raise ProtocolError(f"memory_file: {problem}")
+    if not isinstance(message.get("store_id"), str):
+        raise ProtocolError("memory_file.store_id must be text")
+    try:
+        _memory.check_content(message.get("content"))
+    except ValueError as error:
+        raise ProtocolError(f"memory_file: {error}") from None
+    return {"type": MEMORY_FILE, "store_id": message["store_id"], "path": message["path"], "content": message["content"]}
+
+
+def memory_change(store_id: str, path: str, content: Optional[str]) -> Dict[str, Any]:
+    return {"type": MEMORY_CHANGE, "store_id": store_id, "path": path, "content": content}
 
 
 def approval(approval_id: str, allow: bool) -> Dict[str, Any]:
@@ -358,6 +425,56 @@ def salvage_report(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
 
 
+MEMORY_REFUSED_LIMIT = _memory.MAX_STORES * _memory.REFUSED_PER_STORE
+MEMORY_REASON_LIMIT = 1024
+
+
+def check_memory_change(message: Dict[str, Any]) -> Dict[str, Any]:
+    """A `memory_change`: a valid path and UTF-8 text of at most 100 KB, or null for a deleted file."""
+    store_id = _text(message.get("store_id"), "memory_change.store_id", _memory.MAX_STORE_ID)
+    problem = _memory.path_problem(message.get("path"))
+    if problem:
+        raise ProtocolError(f"memory_change: {problem}")
+    content = message.get("content")
+    if content is not None:
+        try:
+            _memory.check_content(content)
+        except ValueError as error:
+            raise ProtocolError(f"memory_change: {error}") from None
+    return {"type": MEMORY_CHANGE, "store_id": store_id, "path": message["path"], "content": content}
+
+
+def check_memory_notes(value: Any) -> Dict[str, List[Dict[str, Any]]]:
+    """`result.memory`: `conflicts`, `refused` and `skipped`, each a bounded list."""
+    notes = _object(value, "result.memory")
+
+    def items(key: str, limit: int) -> List[Dict[str, Any]]:
+        listed = notes.get(key, [])
+        if not isinstance(listed, list) or len(listed) > limit:
+            raise ProtocolError(f"memory.{key} must be a list of at most {limit}")
+        return [_object(item, f"memory.{key} entry") for item in listed]
+
+    conflicts = []
+    for item in items("conflicts", _memory.CONFLICTS_LIMIT):
+        problem = _memory.path_problem(item.get("path"))
+        if problem:
+            raise ProtocolError(f"memory.conflicts: {problem}")
+        conflicts.append({"store_id": _text(item.get("store_id"), "memory store_id", _memory.MAX_STORE_ID),
+                          "path": item["path"]})
+    refused = []
+    for item in items("refused", MEMORY_REFUSED_LIMIT):
+        if item.get("reason") not in _memory.REASONS:
+            raise ProtocolError(f"Unknown memory.refused reason {item.get('reason')!r}")
+        # The path of a refused file can be anything Bob named it; it is only shown.
+        refused.append({"store_id": _text(item.get("store_id"), "memory store_id", _memory.MAX_STORE_ID),
+                        "path": _text(item.get("path"), "memory.refused path", PATH_LIMIT),
+                        "reason": item["reason"]})
+    skipped = [{"store_id": _text(item.get("store_id"), "memory store_id", _memory.MAX_STORE_ID),
+                "reason": _text(item.get("reason"), "memory.skipped reason", MEMORY_REASON_LIMIT)}
+               for item in items("skipped", _memory.MAX_STORES)]
+    return {"conflicts": conflicts, "refused": refused, "skipped": skipped}
+
+
 def check_report(message: Dict[str, Any]) -> Dict[str, Any]:
     """A runner message as the host may use it: known fields only, checked. Raises ProtocolError."""
     kind = message.get("type")
@@ -391,24 +508,34 @@ def check_report(message: Dict[str, Any]) -> Dict[str, Any]:
         status = message.get("status")
         if status not in STATUSES:
             raise ProtocolError(f"Unknown result status {status!r}")
-        return {"type": kind, "status": status,
-                "error": _text(message.get("error"), "result error", TEXT_LIMIT, optional=True),
-                "output": check_output(message.get("output")),
-                "session_data": check_session_data(message.get("session_data") or {})}
+        checked = {"type": kind, "status": status,
+                   "error": _text(message.get("error"), "result error", TEXT_LIMIT, optional=True),
+                   "output": check_output(message.get("output")),
+                   "session_data": check_session_data(message.get("session_data") or {})}
+        if message.get("memory") is not None:
+            checked["memory"] = check_memory_notes(message["memory"])
+        return checked
+    if kind == MEMORY_CHANGE:
+        return check_memory_change(message)
     if kind == READY:
         return message
     raise ProtocolError(f"Unexpected message type {kind!r}")
 
 
 def result(
-    *, status: str, output: Optional[Dict[str, Any]], data: Dict[str, Any], error: Optional[str] = None
+    *, status: str, output: Optional[Dict[str, Any]], data: Dict[str, Any], error: Optional[str] = None,
+    memory: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    """The result. `memory` (`conflicts`, `refused`, `skipped`) only when the turn has memory stores."""
     if status not in STATUSES:
         raise ProtocolError(f"Unknown result status {status!r}")
-    return {
+    message = {
         "type": RESULT,
         "status": status,
         "error": error,
         "output": output,
         "session_data": {k: v for k, v in data.items() if k in SESSION_KEYS},
     }
+    if memory is not None:
+        message["memory"] = memory
+    return message

@@ -21,6 +21,7 @@ const NAV: { to: string; label: string; icon: string; show?: (c: Caller) => bool
   { to: "/agents", label: "Agents", icon: "M12 3l8 4.5v9L12 21l-8-4.5v-9z" },
   { to: "/deployments", label: "Deployments", icon: "M12 7v5l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z" },
   { to: "/environments", label: "Environments", icon: "M3 6h18v12H3zM3 10h18" },
+  { to: "/memory", label: "Memory", icon: "M5 6c0-1.7 3.1-3 7-3s7 1.3 7 3-3.1 3-7 3-7-1.3-7-3zM5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3" },
   { to: "/apply", label: "Apply", icon: "M12 3v12M7 10l5 5 5-5M4 21h16" },
   { to: "/secrets", label: "Secrets", icon: "M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5z" },
   { to: "/members", label: "Members", icon: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.2a3.5 3.5 0 0 1 0 6.6M18.5 14a6.5 6.5 0 0 1 3 6", show: canManageKeys },

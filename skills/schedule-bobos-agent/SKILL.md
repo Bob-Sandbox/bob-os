@@ -1,6 +1,6 @@
 ---
 name: schedule-bobos-agent
-description: Runs Bob OS agents on a schedule with deployments. Covers the deployments/<name>.md file (agent, agent_version, environment, repository, cron schedule and time zone, context, and the Markdown body as the first message), bobos apply and the bobos deployments commands (apply, list, get, run, pause, unpause, archive, runs --failed), upcoming fire times, the pinned agent version, the owner whose key and secrets each run uses, missed runs that are not made up, deployments that pause themselves after errors, [secret:NAME] marks, and the console's create and edit panel. Use it when the user mentions a Bob OS deployment, a schedule, a cron expression, a nightly, daily or weekly agent run, run now, or a failed or paused scheduled run. Writing or changing the agent itself belongs to the build-bobos-agent skill. Following, approving and reading the sessions that a run starts belongs to the use-bobos skill.
+description: Runs Bob OS agents on a schedule with deployments. Covers the deployments/<name>.md file (agent, agent_version, environment, repository, cron schedule and time zone, context, memory_stores, and the Markdown body as the first message), bobos apply and the bobos deployments commands (apply, list, get, run, pause, unpause, archive, runs --failed), upcoming fire times, the pinned agent version, the owner whose key and secrets each run uses, missed runs that are not made up, deployments that pause themselves after errors, [secret:NAME] marks, and the console's create and edit panel. Use it when the user mentions a Bob OS deployment, a schedule, a cron expression, a nightly, daily or weekly agent run, run now, or a failed or paused scheduled run. Writing or changing the agent itself belongs to the build-bobos-agent skill. Following, approving and reading the sessions that a run starts belongs to the use-bobos skill.
 license: MIT
 compatibility: Requires the bobos CLI (Node.js 22 or later) and a Bob OS server that supports deployments.
 metadata:
@@ -44,6 +44,7 @@ Start from [assets/deployment.md](assets/deployment.md). Every field and rule is
 - `schedule.cron` has five fields (minute, hour, day of month, month, day of week). `schedule.timezone` is an IANA name; the default is `UTC`. The schedule follows the wall clock of that zone.
 - Quote the cron expression and `push: "off"`.
 - `context` is a mapping that each run adds to the first message as a JSON block.
+- `memory_stores` attaches memory stores to each session: a list of `{store, access, instructions}`. Each store must exist and not be archived when you apply. An archived or deleted store fails the run and pauses the deployment.
 - The file must be in a folder named `deployments`, or have `schedule` in its header. Otherwise `bobos apply` reads it as an agent manifest.
 - Write no secret values in the file. `bobos deployments get` shows any stored secret value as `[secret:NAME]`. Never copy that output back into a file: apply refuses text with a `[secret:NAME]` mark (`redacted_secret`).
 
@@ -73,7 +74,7 @@ bobos apply deployments/weekday-hello.md --dry-run -o wide
 + deployment weekday-hello (create)
 ```
 
-**Apply.** `bobos apply` takes a single file, a `deployments` folder, or a project folder with the agent and its deployments; it applies agents before deployments. `bobos deployments apply <path>` applies only the deployment files at the path, with the same `--dry-run` and `--yes`.
+**Apply.** `bobos apply` takes a single file, a `deployments` folder, or a project folder with the agent and its deployments; it applies memory stores, environments and agents before deployments. `bobos deployments apply <path>` applies only the deployment files at the path, with the same `--dry-run` and `--yes`.
 
 ```bash
 bobos apply deployments/weekday-hello.md --yes
@@ -112,7 +113,7 @@ An agent with `approval: ask` stops before actions that need approval, and nobod
 
 ## The console
 
-The console's **Deployments** page lists deployments with an **Enabled** switch (pause and unpause), the schedule with its time zone offset, the agent version, the next run and the last change. **Create deployment** opens a panel: name, cron expression or a preset, agent, environment, first message, optional context (a JSON object), description and time zone. It shows the next three runs, or the server's reason why the deployment cannot apply. **Advanced configuration** holds the agent version (default: the latest), the repository, its branch and the push rule. **Edit** opens the same panel for the owner and admins; the name cannot change. Before saving, the panel lists the changes, and says when the person saving becomes the owner. **Create** and **Save** do what `bobos apply` does with the file. A console change does not update the user's file: tell them to copy it back if the file is in git.
+The console's **Deployments** page lists deployments with an **Enabled** switch (pause and unpause), the schedule with its time zone offset, the agent version, the next run and the last change. **Create deployment** opens a panel: name, cron expression or a preset, agent, environment, first message, optional context (a JSON object), memory stores with their access, description and time zone. It shows the next three runs, or the server's reason why the deployment cannot apply. **Advanced configuration** holds the agent version (default: the latest), the repository, its branch and the push rule. **Edit** opens the same panel for the owner and admins; the name cannot change. Before saving, the panel lists the changes, and says when the person saving becomes the owner. **Create** and **Save** do what `bobos apply` does with the file. A console change does not update the user's file: tell them to copy it back if the file is in git.
 
 ## Safety rules
 

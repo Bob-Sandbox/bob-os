@@ -29,7 +29,7 @@ The body must not be empty unless `mode` is set.
 |---|---|
 | Manifest | `bobos apply <folder>` reads `<folder>/agent.md`. `bobos apply <file>.md` reads that file and uses its folder. |
 | Files sent | Files that `skills`, `subagents`, `modes` and hook commands name, every file inside each skill folder, and `rules/*.md`. Nothing else. |
-| Rules | Every `rules/*.md` is always active. Do not list rules in the header. `rules/bobos-workspace.md` is reserved. |
+| Rules | Every `rules/*.md` is always active. Do not list rules in the header. `rules/bobos-workspace.md` and `rules/bobos-memory.md` are reserved. |
 | Paths | Relative to the agent folder. Absolute paths and paths that leave the folder are refused. |
 | Text only | UTF-8 text. A binary file is refused. |
 | Size | The whole agent, as JSON, under 700 KB. |

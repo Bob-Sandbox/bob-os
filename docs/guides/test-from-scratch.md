@@ -150,6 +150,7 @@ bobos apply examples --dry-run
 ```
 
 ```text
++ memory store team-notes (create)
 + environment node-gh (create)
 + environment python-dev (create)
 + agent app-builder (create)
@@ -164,11 +165,13 @@ bobos apply examples --yes --wait
 ```
 
 ```text
++ memory store team-notes (create)
 + environment node-gh (create)
 + environment python-dev (create)
 + agent app-builder (create)
 + agent hello (create)
 + agent pr-reviewer (create)
+Success: Created memory store team-notes
 Success: Created environment node-gh (building)
 Success: Created environment python-dev (building)
 Success: Created agent app-builder version 1
@@ -178,7 +181,7 @@ Success: Created agent pr-reviewer version 1
 · environment python-dev is ready
 ```
 
-`bobos agents list` shows three agents at version 1. `bobos environments list` shows `default`, `node-gh` and `python-dev`, all `ready`.
+`bobos agents list` shows three agents at version 1. `bobos environments list` shows `default`, `node-gh` and `python-dev`, all `ready`. `bobos memory list` shows the empty store `team-notes`.
 
 Run `bobos apply examples --yes` again. Every line now starts with `=` and says `unchanged`.
 
@@ -374,7 +377,7 @@ The test passed when all of these are true:
 - [ ] `bobos-admin doctor` printed five `ok` lines.
 - [ ] After `logout`, `status` failed; after `login --token-stdin`, it worked.
 - [ ] A secret shorter than 8 characters was refused.
-- [ ] `apply examples` created three agents and two `ready` environments; a second apply changed nothing.
+- [ ] `apply examples` created a memory store, three agents and two `ready` environments; a second apply changed nothing.
 - [ ] The restricted environment was `ready`, and the broken one failed with its build log.
 - [ ] The `hello` session answered and remembered the first question.
 - [ ] The `pr-reviewer` session loaded the skill, started the subagent, and waited for your approval. The hook blocked `git reset`.

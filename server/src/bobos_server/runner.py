@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Protocol
 from uuid import uuid4
@@ -57,6 +58,11 @@ class TurnRequest:
     git: dict[str, Any] | None = field(default=None, repr=False)
     # The session's project: sandbox containers and volumes carry it as the label io.bobos.project.
     project: str = "default"
+    # The attached memory stores with their files (CONTRACTS section 6):
+    # [{"store_id", "name", "access", "description", "instructions", "files": {path: content}}].
+    memory: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    # What the turn was given of each store, {store_id: {path: sha256}}; the server's own record.
+    memory_given: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
 
 
 class TurnRunner(Protocol):
@@ -212,6 +218,8 @@ class NativeRunner(SandboxRunner):
         extra: dict[str, Any] = {"git": request.git}
         if request.redact is not None and "redact" in {f.name for f in fields(NativeBobAgent)}:
             extra["redact"] = request.redact
+        if request.memory:
+            extra["memory"] = request.memory
         return NativeBobAgent.from_definition(
             request.definition,
             id=request.agent_id,
@@ -277,6 +285,12 @@ class FakeRunner:
     ECHO_ENV (prints the sandbox environment, to test redaction), SPLIT_SECRET (streams
     BOB_API_KEY split over several chunks), PAUSE_TEXT (waits like SLOW in the middle of a
     message, after its first chunk).
+
+    Memory lines (with attached stores), as the runtime's fake Bob: `MEMORY-WRITE <store> <path>
+    <text>` writes a memory, `MEMORY-DELETE <store> <path>` deletes one. `${NAME}` in the text is
+    the sandbox variable NAME (to test redaction). A change to a read-only store is refused, as the
+    runtime does; `MEMORY-FORCE <store> <path> <text>` reports the change anyway (a runtime that
+    breaks the rule, to test the server's own check).
     """
 
     name = "fake"
@@ -381,9 +395,33 @@ class FakeRunner:
         }
         if "ECHO_ENV" in request.input:
             result["workspace"]["patch"] += "".join(f"+{v}\n" for v in request.env.values())
+        if request.memory:
+            result["memory"] = self._memory(request)
         return RunOutput(run_id=request.run_id, session_id=request.session_id, agent_id=request.agent_id,
                          status=status, content=content,
                          metadata={**request.metadata, "sandbox": {"native_metadata": {"bobos": result}}})
+
+    @staticmethod
+    def _memory(request: TurnRequest) -> dict[str, Any]:
+        """The run output's `memory` from the MEMORY-* lines of the input."""
+        stores = {m["name"]: m for m in request.memory}
+        out: dict[str, list] = {"changes": [], "conflicts": [], "refused": [], "skipped": []}
+        for line in request.input.splitlines():
+            parts = line.strip().split(" ", 3)
+            if parts[0] not in ("MEMORY-WRITE", "MEMORY-DELETE", "MEMORY-FORCE") or len(parts) < 3:
+                continue
+            store = stores.get(parts[1])
+            if store is None:
+                continue
+            content = None
+            if parts[0] != "MEMORY-DELETE":
+                content = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: request.env.get(m.group(1), ""),
+                                 parts[3] if len(parts) > 3 else "")
+            if store["access"] != "read_write" and parts[0] != "MEMORY-FORCE":
+                out["refused"].append({"store_id": store["store_id"], "path": parts[2], "reason": "read_only"})
+                continue
+            out["changes"].append({"store_id": store["store_id"], "path": parts[2], "content": content})
+        return out
 
     async def decide(self, request: TurnRequest, approval_id: str, allow: bool) -> None:
         turn = self._live.get(request.run_id)

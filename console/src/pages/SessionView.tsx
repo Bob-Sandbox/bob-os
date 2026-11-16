@@ -9,7 +9,8 @@ import { dateTime, duration, money, time } from "../lib/format";
 import { useAction, useApi } from "../lib/hooks";
 import { safeHref } from "../lib/markdown";
 import { followEvents, type StreamStatus } from "../lib/sse";
-import { applyEvent, emptyTranscript, reasonText, toolSummary, type Item, type PlanEntry, type Transcript } from "../lib/transcript";
+import { applyEvent, emptyTranscript, reasonText, refusalText, toolSummary, type Item, type PlanEntry, type Transcript } from "../lib/transcript";
+import { ACCESS_LABELS } from "../lib/memory";
 
 type Tab = "transcript" | "changes" | "log" | "raw";
 
@@ -295,7 +296,55 @@ function TranscriptItem({ item, session, pending, onSession }: { item: Item; ses
           </div>
         </div>
       );
+    case "memory_updated":
+    case "memory_refused":
+    case "memory_conflict":
+      return <MemoryEventRow item={item} />;
   }
+}
+
+/** A link to a memory in its store's page. */
+function MemoryPath({ store, path }: { store: string; path: string }) {
+  return <Link className="mono break" to={`/memory/${encodeURIComponent(store)}?path=${encodeURIComponent(path)}`}>{path}</Link>;
+}
+
+/** Memory changes that Bob OS saved, refused or dropped at the end of a turn. */
+export function MemoryEventRow({ item }: { item: Extract<Item, { kind: "memory_updated" | "memory_refused" | "memory_conflict" }> }) {
+  const store = <Link className="mono" to={`/memory/${encodeURIComponent(item.store)}`}>{item.store}</Link>;
+  if (item.kind === "memory_updated") {
+    const groups: [string, string[]][] = [["Created", item.created], ["Updated", item.updated], ["Deleted", item.deleted]];
+    return (
+      <div className="notice memory-event">
+        <div>
+          <strong>Memory saved</strong> in {store}
+          {groups.filter(([, paths]) => paths.length).map(([label, paths]) => (
+            <div key={label} className="memory-event-line">
+              <span className="muted">{label}:</span>{" "}
+              {paths.map((p, i) => <span key={p}>{i > 0 && ", "}{label === "Deleted" ? <span className="mono">{p}</span> : <MemoryPath store={item.store} path={p} />}</span>)}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+  if (item.kind === "memory_refused") {
+    return (
+      <div className="notice notice-warning memory-event">
+        <div>
+          <strong>Memory change not saved</strong> in {store}{item.path && <>: <span className="mono break">{item.path}</span></>}
+          <div className="notice-text">Bob OS did not save {item.path ? "this change" : "the changes"}: {refusalText(item.reason)}.</div>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="notice notice-warning memory-event">
+      <div>
+        <strong>Memory conflict</strong> in {store}: <MemoryPath store={item.store} path={item.path} />
+        <div className="notice-text">The memory changed in the store after this session got its copy. The store's version is kept, and Bob's change was not saved.</div>
+      </div>
+    </div>
+  );
 }
 
 function ToolRow({ item }: { item: Extract<Item, { kind: "tool" }> }) {
@@ -574,6 +623,20 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
           ["Updated", dateTime(session.updated_at)],
         ]} />
       </div>
+      {(session.memory_stores?.length ?? 0) > 0 && (
+        <div className="card">
+          <div className="card-title">Memory stores</div>
+          <ul className="memory-attached">
+            {session.memory_stores!.map((m) => (
+              <li key={m.store}>
+                <Link className="mono" to={`/memory/${encodeURIComponent(m.store)}`}>{m.store}</Link>
+                <span className="muted small"> {ACCESS_LABELS[m.access] ?? m.access}</span>
+                {m.instructions && <div className="muted small">{m.instructions}</div>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="card">
         <div className="card-title">Usage</div>
         <div className="stats">

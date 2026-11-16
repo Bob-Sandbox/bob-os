@@ -100,6 +100,33 @@ async def test_two_turns_in_two_containers(db: Any, image: str, prefix: str) -> 
     assert sorted(names("volume", prefix)) == [f"{prefix}-{session_id}-home", f"{prefix}-{session_id}-work"]
 
 
+async def test_memory_stores_in_a_container(db: Any, image: str, prefix: str) -> None:
+    """A store goes into the turn's container, Bob's changes come back, and none of it is work."""
+    manager = RecordingManager(prefix)
+    session_id = "sesn_" + uuid.uuid4().hex
+    store = {"store_id": "memstore_t", "name": "notes", "access": "read_write", "description": "Notes.",
+             "instructions": "", "files": {"/a.md": "A", "/old.md": "O"}}
+    agent = make_agent(db, image, prefix, manager)
+    agent.memory = [store]
+    first, _ = await turn(agent, "MEMORY-WRITE notes /lessons/x.md rerun flaky tests\nMEMORY-DELETE notes /old.md", session_id)
+    assert first.status.value == "COMPLETED", first.content
+    output = run_result(first)
+    assert output["memory"] == {
+        "changes": [{"store_id": "memstore_t", "path": "/lessons/x.md", "content": "rerun flaky tests"},
+                    {"store_id": "memstore_t", "path": "/old.md", "content": None}],
+        "conflicts": [], "refused": [], "skipped": []}
+    assert output["workspace"]["changed_files"] == [{"path": "fake-1.txt", "status": "A"}]
+    assert ".bobos" not in output["workspace"]["patch"]
+
+    # The server saved the changes; the next turn gets them, and changes nothing.
+    store = {**store, "files": {"/a.md": "A", "/lessons/x.md": "rerun flaky tests"}}
+    agent.memory = [store]
+    second, _ = await turn(agent, "turn two", session_id)
+    assert second.status.value == "COMPLETED", second.content
+    assert run_result(second)["memory"] == {"changes": [], "conflicts": [], "refused": [], "skipped": []}
+    assert [f["path"] for f in run_result(second)["workspace"]["changed_files"]] == ["fake-1.txt", "fake-2.txt"]
+
+
 @pytest.mark.parametrize("allow", [True, False])
 async def test_approval_pause_and_continue(db: Any, image: str, prefix: str, allow: bool) -> None:
     agent = make_agent(db, image, prefix, approval="ask")

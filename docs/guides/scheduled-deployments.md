@@ -46,6 +46,7 @@ Read the README of the repository and summarize what the project is in three sen
 | `schedule.cron` | yes | Five fields: minute, hour, day of month, month, day of week. `0 9 * * 1-5` is 9:00 from Monday to Friday. At most 120 characters. |
 | `schedule.timezone` | no | An IANA time zone, such as `America/Chicago` or `Europe/Berlin`. Default: `UTC`. |
 | `context` | no | Keys and values for each run, such as `{team: web, labels: [bug]}`. Each run adds them to the first message as a JSON block. At most 16 KB. |
+| `memory_stores` | no | [Memory stores](memory.md) that each session attaches, at most 8: a list of `{store, access, instructions}`. `access` is `read_write` (default) or `read_only`. `instructions` (at most 4,096 characters) tells Bob how to use that store in these sessions. Each store must exist and not be archived when you apply. |
 | The body | yes | The first message: the task. It must not be empty. Do not put a `message` key in the header. |
 
 Any other key is refused. A schedule that never fires, such as `0 0 30 2 *` (30 February), is refused too:
@@ -253,7 +254,7 @@ What happens next depends on the error:
 
 | Error | Then |
 |---|---|
-| The agent or the environment is archived or gone (`agent_archived`, `environment_archived`, `not_found`), the project is gone (`project_not_found`), or the owner's Bob OS key was revoked with `bobos keys revoke` (`owner_revoked`) | The deployment pauses itself, because the next firing would fail the same way. |
+| The agent or the environment is archived or gone (`agent_archived`, `environment_archived`, `not_found`), a memory store in `memory_stores` is archived or deleted (`store_archived`, `store_not_found`), the project is gone (`project_not_found`), or the owner's Bob OS key was revoked with `bobos keys revoke` (`owner_revoked`) | The deployment pauses itself, because the next firing would fail the same way. |
 | Every other error, for example a missing `BOB_API_KEY` (`missing_bob_api_key`), an environment that is still building (`environment_not_ready`) or a full server (`too_many_sandboxes`) | Only this run fails. The schedule fires again at its next time. |
 
 A deployment that paused itself shows the reason:

@@ -326,3 +326,100 @@ Design:
 - **Runner.** The container runs `python -m bobos_sandbox.runner`. It reads one turn request (the compiled definition, the input, the session data) and control messages (approval decisions, interrupt) as JSON lines on stdin, and writes events and the final result as JSON lines on stdout.
 - **Host side.** `NativeBobAgent(BaseExternalAgent)` takes the section 2 definition, drives the container, relays events as Agno run events, routes approval requests through Agno's human-in-the-loop path, and returns the same run metadata under the key `bobos`. Agno still stores the session and the runs.
 - **Image.** The target `native` of `images/sandbox/Containerfile` (`images/sandbox/build.sh`), published as `ghcr.io/bob-sandbox/bobos-sandbox:<version>` (`images/README.md`).
+
+---
+
+## 6. Memory stores
+
+Spec: SPEC.md, "Memory". Plan: `research/memory-stores-plan.packed.html`. Three writers: `memory-server` (`server/`, `e2e/`), `memory-sandbox` (`sandbox/`, `runtime/`), `memory-cli` (`cli/`, `examples/`).
+
+### Limits and names
+
+| Item | Limit |
+|---|---|
+| A memory | UTF-8 text, at most 100 KB (102,400 bytes) |
+| A store | at most 2,000 memories and 20 MB (20,971,520 bytes) of content |
+| A session | at most 8 stores |
+| `instructions` | at most 4,096 characters |
+| A store name | `^[a-z0-9][a-z0-9-]{0,62}$`, unique in the project. It is also the folder name. |
+| A memory path | starts with `/`, segments of `[A-Za-z0-9._-]+`, no segment `.` or `..`, no segment that starts with `.bobos`, at most 512 characters, at most 16 segments |
+| Versions | kept 30 days; the last 10 versions of each memory are always kept |
+
+### Definition file
+
+`memory/<name>.yaml` in a definitions folder, beside `agents/`, `environments/` and `deployments/`. Keys: `name` (required), `description` (optional, at most 2,000 characters). Unknown keys are an error. `bobos apply` sends it to `POST /v1/memory_stores/apply`.
+
+### HTTP API
+
+Every call needs a project key or the installation key. `{name}` is the store name; `{path}` is the memory path without its leading `/` (the server adds it).
+
+| Call | Body | Result |
+|---|---|---|
+| `POST /v1/memory_stores/apply?dry_run=` | `{"name", "description"?}` | `{"store", "action": "create\|update\|unchanged"}` (the same words as the other apply calls). 409 `store_archived` for an archived name. |
+| `GET /v1/memory_stores?include_archived=` | | `{"memory_stores": [store...]}` |
+| `GET /v1/memory_stores/{name}` | | the store |
+| `POST /v1/memory_stores/{name}/archive` | | the store. Creator or admin, else 403. Archived: read only, cannot attach. |
+| `DELETE /v1/memory_stores/{name}` | | 204. Admin only. 409 `store_in_use` while a session that is not ended has it attached. Removes memories and versions. |
+| `GET /v1/memory_stores/{name}/memories?path_prefix=/&depth=` | | `{"memories": [{"path", "size", "sha256", "version", "updated_at"}]}`, by path. `path_prefix` ends with `/`; `depth` is `0` (all, default) or `1` (children; a folder is `{"path": "/a/", "type": "prefix"}`). |
+| `GET /v1/memory_stores/{name}/memories/{path}` | | `{"path", "content", "size", "sha256", "version", "updated_at"}` |
+| `PUT /v1/memory_stores/{name}/memories/{path}` | `{"content", "precondition_sha256"?}` | the memory; 201 when new. 409 `precondition_failed`, 409 `store_archived`, 413 `memory_too_large`, 409 `store_full`. |
+| `DELETE /v1/memory_stores/{name}/memories/{path}` | | 204 |
+| `GET /v1/memory_stores/{name}/versions?path=&limit=` | | `{"versions": [version...]}`, newest first |
+| `GET /v1/memory_stores/{name}/versions/{id}` | | the version with `content` (null when redacted or deleted) |
+| `POST /v1/memory_stores/{name}/versions/{id}/restore` | | the memory, as a new version. 409 `version_redacted`. |
+| `POST /v1/memory_stores/{name}/versions/{id}/redact` | | the version. Admin only. 409 `version_is_head` for the current version of a live memory. |
+
+Objects:
+
+```json
+{"id": "memstore_...", "name": "team-notes", "description": "...", "memories": 12, "bytes": 20480,
+ "created_by": "adam", "created_at": "...", "updated_at": "...", "archived_at": null}
+
+{"id": "memver_...", "memory_id": "mem_...", "path": "/a.md", "operation": "create|update|delete",
+ "sha256": "...", "size": 120, "session_id": "sesn_...|null", "member": "adam|null",
+ "created_at": "...", "redacted_at": null}
+```
+
+A write through the API is stored as given; it is not redacted. A write from a session is redacted (below).
+
+Details: `version` in a memory is the id of its newest version. A PUT or restore with the current content makes no new version. Every store route answers 404 `store_not_found` for a missing store; a missing memory or version is 404 `not_found`. Other errors: 422 `invalid_path` (a bad path or `path_prefix`), 422 `invalid_content` (not a string, or with a NUL or a lone surrogate), 409 `version_deleted` (restore of a delete). A dry run that creates a store returns it with `"id": null` and `"dry_run": true`. In the session object, `instructions` is null when none.
+
+### Sessions and deployments
+
+`POST /v1/sessions` takes `"memory_stores": [{"store", "access"?: "read_write|read_only", "instructions"?}]`. The default access is `read_write`. Errors: 422 `invalid_memory_stores` (shape, more than 8, a store twice), 404 `store_not_found`, 409 `store_archived`, 422 `memory_unsupported` on the `agno` backend. The session object gets `"memory_stores": [{"store", "access", "instructions"}]` (always a list). The list is fixed for the life of the session.
+
+A deployment file takes the same `memory_stores` key, with the same checks at apply time, and passes it to each session that it starts. An archived or deleted store fails the run and pauses the deployment, as an archived agent does.
+
+### Placement in the sandbox
+
+The folder of a store is `<workspace>/.bobos/memory/<name>/`, where `<workspace>` is Bob's working folder (`/workspace/repository` with a repository, else `/workspace`). The runtime adds `.bobos/memory/` to `.git/info/exclude`. Each store folder has a marker file `.bobos-memory-store` (JSON: `{"store_id", "access", "given": {path: sha256}}`), written by the runtime. The runtime writes the rule `$HOME/.bob/rules/bobos-memory.md`, which names each store, its folder, its access, its description and its instructions. `workspace_rule()` never names the memory folder.
+
+### Runner protocol (`sandbox/PROTOCOL.md`)
+
+Host to runner: the `turn` message gets `"memory": [{"store_id", "name", "access", "description", "instructions", "files": <count>}]` (absent or `[]` without stores). Right after `turn`, the host sends one `memory_file` message for each memory of each store, in order: `{"type": "memory_file", "store_id", "path", "content"}`. The runner waits for all of them before Bob starts.
+
+At turn start the runtime makes each store folder equal to the files it got, except for changes that an earlier turn left (the turn failed before it reported them). A left change is a file that differs from the `given` of the old marker. If the new content of that path is the same as the old `given`, the runtime keeps the left change; else the store wins: the runtime writes the store content and records a conflict. The runtime then writes the marker with the new `given`. A left change whose content equals the new store content is not a conflict.
+
+Runner to host, after Bob stops and before `result`: one `memory_change` message for each changed path of a `read_write` store: `{"type": "memory_change", "store_id", "path", "content"}`, with `content: null` for a deleted file. A changed path is one whose content differs from `given`, or that is new, or that is gone. The runner reads only regular files and opens them with `O_NOFOLLOW`. It does not send changes of a `read_only` store, and it skips a store whose folder or marker is missing (Bob deleted it). The `result` message gets `"memory": {"conflicts": [{"store_id", "path"}], "refused": [{"store_id", "path", "reason"}], "skipped": [{"store_id", "reason"}]}`. Reasons: `not a regular file`, `larger than 100 KB`, `not UTF-8 text`, `invalid path`, `read_only` (a changed file in a read-only store), `store_full` (more than 2,000 new or changed files in one store, or more than 20,000 entries in a store folder; then the path is `/`). `skipped` reasons: `the store folder is missing`, `the marker file is missing`. The server adds `store_full` (a write that breaks a store limit) and `the server could not save the changes`. A read-only store is reset to the store's files at every turn start; a change left in it is dropped.
+
+After it sends a store's `memory_change` messages, the runtime updates that store's marker: `given` takes the sha256 of each content as sent, and deleted paths leave it. The next turn start then writes the store content with no conflict, also when the server redacted or refused a change. A turn that dies before it reports keeps the old marker, so its changes are left changes.
+
+Host side: `NativeBobAgent.from_definition(..., memory=[...])` takes the attachments with their files (`[{"store_id", "name", "access", "description", "instructions", "files": {path: content}}]`). It collects the `memory_change` messages and returns them in the run metadata as `bobos.memory.changes` (`[{"store_id", "path", "content"}]`) beside `conflicts`, `refused` and `skipped`. The server reads `result["memory"]` where it reads `result["workspace"]`.
+
+### What the server does with a turn's memory
+
+At turn start (`_request`), for each attached store that is not archived: read every memory, record `given` (path to sha256) for the session and store, and pass the files in `TurnRequest.memory`. An archived store is passed read only.
+
+At turn end (`_finish`), for each change: the store must be attached `read_write` and not archived, else `memory.refused` (`read_only`). The server checks the path and the size again, and redacts the content with the session's redactor. If the store's current sha256 of the path differs from `given` (another writer changed it), the store wins: `memory.conflict`, and nothing is written. Else it writes one version, with the session id, and sets `given` to the new sha256. A write that would break a store limit is `memory.refused` (`store_full`). Afterwards it appends one `memory.updated` event for each store with changes.
+
+### Events
+
+| Type | `data` |
+|---|---|
+| `memory.updated` | `{"store", "created": [paths], "updated": [paths], "deleted": [paths]}` |
+| `memory.refused` | `{"store", "path"?, "reason"}` |
+| `memory.conflict` | `{"store", "path"}`: the store changed first; the store wins |
+
+### CLI
+
+`bobos memory list | get <store> | ls <store> [prefix] [--depth 1] | cat <store> <path> | put <store> <path> [--file f] (stdin without --file) [--if-sha <sha>] | rm <store> <path> | import <store> <folder> | export <store> <folder> | versions <store> [path] | restore <store> <version> | redact <store> <version> | archive <store> | delete <store>`. Every command takes `--json`. `bobos sessions start --memory <store>[:read_only|:read_write]` (repeatable). `bobos apply` finds `memory/*.yaml` and applies stores before agents and deployments. `import` puts every text file of the folder (skipping dot files) and reports the count; `export` writes each memory to `<folder>/<path>`.

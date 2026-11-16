@@ -77,6 +77,14 @@ def test_invalid_manifests(manifest, files, text):
     assert error.value.status == 422 and text in error.value.message
 
 
+@pytest.mark.parametrize("path", ["rules/bobos-workspace.md", "rules/bobos-memory.md", "./rules/bobos-memory.md"])
+def test_a_rule_bob_os_writes_itself_is_refused(path):
+    with pytest.raises(ApiError) as error:
+        compile_manifest({"name": "a"}, "x", {path: "my rule"})
+    assert error.value.status == 422 and error.value.code == "invalid_manifest"
+    assert path.removeprefix("./") in error.value.message and "Bob OS writes that rule itself" in error.value.message
+
+
 def test_a_hook_timeout_is_kept_in_the_definition():
     hooks = {"Stop": [{"command": "x", "timeout": 120}]}
     assert compile_manifest({"name": "a", "hooks": hooks}, "x", {}).definition["hooks"] == hooks

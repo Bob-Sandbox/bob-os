@@ -137,6 +137,32 @@ Bob Shell ends a command after the `timeout_seconds` that Bob gives the command.
 
 Someone already answered it, or the turn ended. `bobos sessions get <session-id>` lists the approvals that still wait.
 
+## Memory stores
+
+### `Memory store '<name>' not found`
+
+The store does not exist in this project. `bobos memory list` lists the stores. Apply its `memory/<name>.yaml` file first. For a deployment, apply the store in the same apply or before it.
+
+### `Memory store '<name>' is archived`
+
+An archived store is read only. It cannot be attached, written or applied again. Attach another store, or create one with a new name. See [Memory stores](guides/memory.md#archive-or-delete-a-store).
+
+### `Memory stores need the native sandbox backend`
+
+The server runs the `agno` sandbox backend, which cannot attach memory stores. Start the session without `--memory`, or ask the operator for a server on the native backend.
+
+### `! memory <store>: refused <path> (<reason>)`
+
+Bob OS did not save that change. `read_only`: the store is attached read only, or was archived. `larger than 100 KB`, `not UTF-8 text`, `not a regular file`, `invalid path`: the file breaks a rule; ask Bob to fix or remove it. `store_full`: the store has 2,000 memories or 20 MB; delete old memories.
+
+### `! memory <store>: conflict on <path>; the store changed first and keeps its version`
+
+Another session or a member changed that memory after this session got its copy. The store kept its version and Bob's change was not saved. Read the current one with `bobos memory cat <store> <path>`.
+
+### `Memory store '<name>' is attached to <n> session(s) that are not ended; archive them first`
+
+`bobos memory delete` needs every session that has the store to be ended. Archive those sessions, or archive the store instead of deleting it.
+
 ## Agents and secrets
 
 ### `unknown manifest key: 'model'`

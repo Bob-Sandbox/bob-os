@@ -24,6 +24,14 @@ Words in the input change the turn:
 - `MANY`: the turn needs 3 model requests instead of 1. Each request costs
   `$BOBOS_FAKE_COST` Bobcoins (default 0). `max_turns` and `max_cost` stop the turn
   as bob-agent-sdk does, with `stop_reason` `max_turns` or `max_cost`.
+- A line `MEMORY-WRITE <store> <path> <text>` writes `<text>` exactly (no newline added) to
+  `<cwd>/.bobos/memory/<store><path>`, creating its folders, as a `write_to_file` tool call
+  and its result. `<path>` starts with `/`; `<text>` is the rest of the line.
+- A line `MEMORY-DELETE <store> <path>` deletes that file, as an `execute_command` tool call
+  (`rm -f ...`) and its result.
+  These lines run before `FAIL` and `CRASH` act and before `APPROVAL` and `SLOW`, so a turn
+  that fails or is stopped still made them. They count as tool calls. (`FAIL` and the other
+  words act anywhere in the input, also inside a memory line's text.)
 - With hooks on (always, from the runtime), the SDK's hook bridge is installed where
   `hook_scope` says (the runtime uses Bob's global settings) and removed at the end, as
   with real Bob.
@@ -69,6 +77,18 @@ def _chunk(session_id: str, text: str) -> sdk.StreamEvent:
         session_id=session_id,
         event={"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}},
     )
+
+
+def _memory_lines(prompt: str) -> list[tuple[str, str, str, str]]:
+    """The `MEMORY-WRITE` and `MEMORY-DELETE` lines of the input: (kind, store, path, text)."""
+    found = []
+    for line in prompt.splitlines():
+        words = line.strip().split(" ", 3)
+        if words[0] == "MEMORY-WRITE" and len(words) >= 3:
+            found.append((words[0], words[1], words[2], words[3] if len(words) == 4 else ""))
+        elif words[0] == "MEMORY-DELETE" and len(words) >= 3:
+            found.append((words[0], words[1], words[2], ""))
+    return found
 
 
 async def query(*, prompt: str, options: sdk.BobAgentOptions) -> AsyncIterator[Any]:
@@ -166,6 +186,25 @@ async def _turn(
     if busy:
         # Real Bob's answer to `session/prompt` in that state.
         raise sdk.ACPError(-32603, "Internal error", {"details": f"Task {session_id} is currently running"})
+    tool_calls = 0
+    for number, (kind, store, path, content) in enumerate(_memory_lines(prompt), 1):
+        relative = f".bobos/memory/{store}{path}"
+        target = cwd / relative
+        if kind == "MEMORY-WRITE":
+            tool = sdk.ToolUseBlock(id=f"fake-memory-{n}-{number}", title=relative, kind="edit",
+                                    input={"path": relative, "content": content}, name="write_to_file")
+            yield sdk.AssistantMessage(content=[tool])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+            output = f"Wrote {relative}"
+        else:
+            tool = sdk.ToolUseBlock(id=f"fake-memory-{n}-{number}", title=f"rm -f {relative}", kind="execute",
+                                    input={"command": f"rm -f {relative}"}, name="execute_command")
+            yield sdk.AssistantMessage(content=[tool])
+            target.unlink(missing_ok=True)
+            output = f"Deleted {relative}"
+        tool_calls += 1
+        yield sdk.ToolResultMessage(tool_use_id=tool.id, status="completed", output=output, content=[])
     if "FAIL" in prompt:
         raise sdk.BobSDKError("Fake Bob failed on purpose (FAIL in the input)")
     if "CRASH" in prompt:
@@ -183,7 +222,6 @@ async def _turn(
         return _chunk(session_id, part)
 
     yield say(f"Fake Bob turn {n} in mode {options.mode or 'agent'}. ")
-    tool_calls = 0
 
     # Model requests and cost, limited as bob-agent-sdk limits a real turn: it stops after the
     # request that reaches max_turns, or that brings the cost to max_cost.

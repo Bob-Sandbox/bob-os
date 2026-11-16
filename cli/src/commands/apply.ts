@@ -5,7 +5,7 @@ import { act, clientOf, Exit } from "../lib/context.js";
 import { loadDefinitions, loadDeployments, type Definition } from "../lib/manifest.js";
 import { info, print, printJson, wantsJson, writeSuccess } from "../lib/output.js";
 import { sleep } from "../lib/events.js";
-import { countChanges, renderPlan, type PlanItem } from "../lib/plan.js";
+import { countChanges, kindLabel, renderPlan, type PlanItem } from "../lib/plan.js";
 import { confirm } from "../lib/prompt.js";
 
 interface ApplyResult {
@@ -21,6 +21,7 @@ interface ApplyResult {
 }
 
 const APPLY_PATH: Record<Definition["kind"], string> = {
+  memory_store: "/v1/memory_stores/apply",
   agent: "/v1/agents/apply",
   environment: "/v1/environments/apply",
   deployment: "/v1/deployments/apply",
@@ -33,7 +34,7 @@ async function applyOne(client: ApiClient, def: Definition, dryRun: boolean): Pr
     result = await client.post<ApplyResult>(path, def.payload, { dry_run: dryRun });
   } catch (err) {
     const src = def.kind === "agent" ? def.manifestPath : def.path;
-    (err as Error).message = `${def.kind} ${def.name} (${src}): ${(err as Error).message}`;
+    (err as Error).message = `${kindLabel(def.kind)} ${def.name} (${src}): ${(err as Error).message}`;
     throw err;
   }
   return {
@@ -122,6 +123,13 @@ export async function apply(
     }
     plan[i] = item;
   }
+  // A store that this apply creates is not there at the deployment's dry run, which warns
+  // "memory store <name> does not exist yet". Stores are applied first, so drop that warning.
+  const newStores = new Set(plan.filter((p) => p.kind === "memory_store" && p.action === "create").map((p) => p.name));
+  for (const [i, def] of defs.entries()) {
+    if (def.kind !== "deployment" || !plan[i].warnings?.length) continue;
+    plan[i] = { ...plan[i], warnings: plan[i].warnings!.filter((w) => ![...newStores].some((s) => w.startsWith(`memory store ${s} `))) };
+  }
 
   if (opts.dryRun) {
     if (json) printJson({ dry_run: true, plan: plan.map(({ result, ...p }) => p) });
@@ -158,7 +166,7 @@ export async function apply(
       const v = done.version === undefined ? "" : done.kind === "agent" ? ` version ${done.version}`
         : done.kind === "deployment" ? ` (agent version ${done.version})` : "";
       const st = done.status && done.status !== "ready" ? ` (${done.status})` : "";
-      writeSuccess(`${done.action === "create" ? "Created" : done.action === "update" ? "Updated" : "Applied"} ${done.kind} ${done.name}${v}${st}`);
+      writeSuccess(`${done.action === "create" ? "Created" : done.action === "update" ? "Updated" : "Applied"} ${kindLabel(done.kind)} ${done.name}${v}${st}`);
     }
   }
   await afterApply(client, defs, plan, opts.wait, json);
@@ -192,7 +200,7 @@ export function registerApply(program: Command): void {
   program
     .command("apply <path>")
     .description(
-      "Create or update agents, environments and deployments from files: an agent folder, an agent.md, an environment .yaml, a deployment .md, or a project folder",
+      "Create or update agents, environments, deployments and memory stores from files: an agent folder, an agent.md, an environment .yaml, a deployment .md, a memory/<name>.yaml, or a project folder",
     )
     .option("--dry-run", "show the plan and change nothing")
     .option("-y, --yes", "apply without asking")

@@ -51,6 +51,7 @@ function fakeApi(rows: Deployment[], dryRun: (body: NewDeployment) => Deployment
     agents: vi.fn(async () => [{ id: "hello", name: "hello", description: "", version: 2, updated_at: null, archived: false }]),
     environments: vi.fn(async () => [{ name: "default", image: "i", status: "ready" as const }]),
     agentVersions: vi.fn(async () => [{ version: 1, created_at: null }, { version: 2, created_at: null }]),
+    memoryStores: vi.fn(async () => []),
   };
   return api;
 }
@@ -307,6 +308,25 @@ describe("editing a deployment", () => {
     await render(api, ADMIN, "/deployments/nightly");
     await until(() => text().includes("Context"));
     expect(text()).toContain('"team": "web"');
+  });
+
+  it("keeps the memory stores and their instructions on a save, and the deployment's page shows them", async () => {
+    const memory = [{ store: "notes", access: "read_only" as const, instructions: "Read the lessons first." }];
+    const api = fakeApi([dep("nightly", { agent_version: 1, memory_stores: memory })], (b) => created({ name: b.name, action: "update", changes: ["message"] }));
+    await edit(api, "nightly");
+    expect($(".memory-attach").textContent).toContain("notes");
+    expect($(".memory-attach").textContent).toContain("Read the lessons first.");
+    await type(message(), "A new plan.");
+    await click(button("Save"));
+    await until(() => !host.querySelector(".side-panel"));
+    const [body] = api.applyDeployment.mock.calls.at(-1)!;
+    expect(body.memory_stores).toEqual([{ store: "notes", access: "read_only", instructions: "Read the lessons first." }]);
+    act(() => root?.unmount());
+    host.remove();
+    await render(fakeApi([dep("nightly", { memory_stores: memory })]), ADMIN, "/deployments/nightly");
+    await until(() => text().includes("Memory"));
+    expect(host.querySelector("a[href='/memory/notes']")).not.toBeNull();
+    expect(text()).toContain("Read only");
   });
 
   it("opens from the deployment's page", async () => {

@@ -26,6 +26,7 @@ bobos sessions start pr-reviewer \
 | `--env <environment>` | The environment. Default: `default`. |
 | `--title <title>` | A title for lists. Default: the first line of the message. |
 | `--agent-version <n>` | An older version of the agent. Default: the newest. |
+| `--memory <store>[:read_only]` | Attach a memory store, so that Bob keeps what it learns for later sessions. Read and write by default. Repeatable, at most 8. See [Memory stores](memory.md). |
 | `--connect` | Attach to the session at once. |
 
 Without `--connect`, the command prints the session id and returns:
@@ -227,6 +228,7 @@ Put tools that Bob needs in every turn into the [environment](configure-an-envir
 
 ## Next steps
 
+- [Memory stores](memory.md): let an agent keep what it learns from one session to the next.
 - [Secrets](secrets.md): `BOB_API_KEY`, `GIT_TOKEN` and redaction.
 - [Projects and members](projects-and-members.md): give a team its own project, and a key to each member.
 - [The console](console.md): follow sessions and answer approvals in the browser.
