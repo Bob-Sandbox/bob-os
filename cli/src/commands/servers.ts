@@ -98,7 +98,7 @@ async function login(cmd: Command, rawUrl: string, opts: { name?: string; tokenS
   const name = validateName(opts.name ?? nameFromUrl(url), "server");
   const token = await readToken(opts.tokenStdin);
   const info = await verifyServer(url, token);
-  const asked = (cmd.optsWithGlobals().project as string | undefined) || process.env.BOBOS_PROJECT || undefined;
+  const asked = (cmd.optsWithGlobals().project as string | undefined) || process.env.BOBOS_PROJECT_NAME || undefined;
   let me: Me | undefined;
   try {
     me = await getMe(new ApiClient({ url, token, project: asked }));
@@ -141,7 +141,7 @@ async function whoami(cmd: Command) {
 export async function useProject(cmd: Command, project: string) {
   const target = targetOf(cmd);
   if (target.name === "BOBOS_API_URL") {
-    throw new Error("BOBOS_API_URL is set, so there is no server entry to store the project on. Set BOBOS_PROJECT instead.");
+    throw new Error("BOBOS_API_URL is set, so there is no server entry to store the project on. Set BOBOS_PROJECT_NAME instead.");
   }
   const client = new ApiClient({ ...target, project: undefined });
   const me = await getMe(client);
@@ -150,7 +150,10 @@ export async function useProject(cmd: Command, project: string) {
     throw new Error(`The token of server "${target.name}" is a key of the project ${me.project}. A project key works only in its own project.`);
   }
   // Checks that the project exists, with the server's message if it does not.
-  if (me.installation) await client.get(`/v1/projects/${encodeURIComponent(project)}`);
+  if (me.installation) {
+    const p = await client.get<{ archived?: boolean }>(`/v1/projects/${encodeURIComponent(project)}`);
+    if (p?.archived) throw new Error(`The project ${project} is archived. Nothing was stored.`);
+  }
   const config = loadConfig();
   const server = findServer(config, target.name)!;
   server.project = project;

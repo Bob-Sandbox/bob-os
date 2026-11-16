@@ -4,7 +4,7 @@ import { runCli, tempHome } from "./helpers.js";
 import { startMockServer, type MockServer } from "./mock-server.js";
 
 const EXAMPLES = resolve(import.meta.dirname, "..", "..", "examples");
-const CLEAN = { BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined, BOBOS_SERVER: undefined, BOBOS_STACK: undefined, BOBOS_PROJECT: undefined };
+const CLEAN = { BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined, BOBOS_SERVER: undefined, BOBOS_STACK: undefined, BOBOS_PROJECT: undefined, BOBOS_PROJECT_NAME: undefined };
 
 let mock: MockServer;
 let older: MockServer;
@@ -39,7 +39,7 @@ function fresh() {
 const lastProjectHeader = (m: MockServer) => m.requests.at(-1)?.project;
 
 describe("the project of a call", () => {
-  it("sends X-Bobos-Project from the entry, from --project and from BOBOS_PROJECT, and none by default", async () => {
+  it("sends X-Bobos-Project from the entry, from --project and from BOBOS_PROJECT_NAME, and none by default", async () => {
     mock.addKey("p-header", "x", "member");
     const none = setup();
     expect((await none.cli(["agents", "list"])).code).toBe(0);
@@ -49,7 +49,7 @@ describe("the project of a call", () => {
     expect(lastProjectHeader(mock)).toBe("p-header");
     expect((await none.cli(["agents", "list", "--project", "p-header"])).code).toBe(0);
     expect(lastProjectHeader(mock)).toBe("p-header");
-    expect((await none.cli(["agents", "list"], { env: { BOBOS_PROJECT: "p-header" } })).code).toBe(0);
+    expect((await none.cli(["agents", "list"], { env: { BOBOS_PROJECT_NAME: "p-header" } })).code).toBe(0);
     expect(lastProjectHeader(mock)).toBe("p-header");
 
     const stored = setup({ project: "p-header" });
@@ -60,9 +60,25 @@ describe("the project of a call", () => {
     expect(lastProjectHeader(mock)).toBe("default");
 
     // With BOBOS_API_URL too.
-    const r = await runCli(["agents", "list"], { env: { BOBOS_HOME: tempHome(), BOBOS_API_URL: mock.url, BOBOS_API_TOKEN: mock.token, BOBOS_PROJECT: "p-header" } });
+    const r = await runCli(["agents", "list"], { env: { BOBOS_HOME: tempHome(), BOBOS_API_URL: mock.url, BOBOS_API_TOKEN: mock.token, BOBOS_PROJECT_NAME: "p-header" } });
     expect(r.code).toBe(0);
     expect(lastProjectHeader(mock)).toBe("p-header");
+  });
+
+  it("keeps BOBOS_PROJECT as the stack: no header, and the server of that stack", async () => {
+    mock.addKey("payments", "x", "member");
+    const home = tempHome();
+    writeFileSync(join(home, "config.json"), JSON.stringify({
+      servers: [{ name: "local", url: "http://127.0.0.1:1", token: "x" }, { name: "local-dev", url: mock.url, token: mock.token }],
+      current: "local",
+    }));
+    const r = await runCli(["agents", "list"], { env: { BOBOS_HOME: home, ...CLEAN, BOBOS_PROJECT: "dev" } });
+    expect(r.code).toBe(0);
+    expect(mock.requests.at(-1)).toMatchObject({ path: "/v1/agents", project: undefined });
+
+    const n = await runCli(["agents", "list"], { env: { BOBOS_HOME: home, ...CLEAN, BOBOS_PROJECT: "dev", BOBOS_PROJECT_NAME: "payments" } });
+    expect(n.code).toBe(0);
+    expect(mock.requests.at(-1)).toMatchObject({ path: "/v1/agents", project: "payments" });
   });
 
   it("prints project_not_found and wrong_project with exit 1", async () => {
@@ -226,9 +242,17 @@ describe("projects", () => {
     expect(nf.stderr).toContain('There is no project "nope".');
     expect(config().servers[0].project).toBe("default");
 
+    const { cli: inst } = setup();
+    expect((await inst(["projects", "create", "p-gone"])).code).toBe(0);
+    expect((await inst(["projects", "archive", "p-gone", "--yes"])).code).toBe(0);
+    const ar = await cli(["projects", "use", "p-gone"]);
+    expect(ar.code).toBe(1);
+    expect(ar.stderr).toBe("Error: The project p-gone is archived. Nothing was stored.\n");
+    expect(config().servers[0].project).toBe("default");
+
     const env = await runCli(["projects", "use", "p-use"], { env: { BOBOS_HOME: tempHome(), BOBOS_API_URL: mock.url, BOBOS_API_TOKEN: mock.token } });
     expect(env.code).toBe(1);
-    expect(env.stderr).toMatch(/Set BOBOS_PROJECT instead/);
+    expect(env.stderr).toMatch(/Set BOBOS_PROJECT_NAME instead/);
   });
 
   it("projects use with a project key says that the key belongs to one project", async () => {

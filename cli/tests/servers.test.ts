@@ -15,7 +15,7 @@ afterAll(async () => {
   await old.close();
 });
 
-const CLEAN = { BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined, BOBOS_SERVER: undefined, BOBOS_STACK: undefined, BOBOS_PROJECT: undefined };
+const CLEAN = { BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined, BOBOS_SERVER: undefined, BOBOS_STACK: undefined, BOBOS_PROJECT: undefined, BOBOS_PROJECT_NAME: undefined };
 
 function setup() {
   const home = tempHome();
