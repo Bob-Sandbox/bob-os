@@ -134,6 +134,24 @@ describe("the deployments table", () => {
     expect(api.setDeployment).toHaveBeenCalledWith("weekly", "unpause");
   });
 
+  it("keeps each switch disabled until its own request ends", async () => {
+    const api = fakeApi([dep("a"), dep("b")]);
+    const done: Record<string, () => void> = {};
+    const set = api.setDeployment.getMockImplementation()!;
+    api.setDeployment.mockImplementation((name: string, what: string) =>
+      new Promise((resolve) => { done[name] = () => resolve(set(name, what)); }));
+    await render(api);
+    const sw = (name: string) => $<HTMLButtonElement>(`[aria-label='Enabled: ${name}']`);
+    await click(sw("a"));
+    await click(sw("b"));
+    expect(sw("a").disabled && sw("b").disabled).toBe(true);
+    await act(async () => { done.b(); });
+    await until(() => !sw("b").disabled);
+    expect(sw("a").disabled).toBe(true);
+    await act(async () => { done.a(); });
+    await until(() => !sw("a").disabled);
+  });
+
   it("disables the switch of an archived deployment and of one the caller may not change", async () => {
     await render(fakeApi([dep("old", { state: "archived" }), dep("theirs")]), MEMBER);
     await click($(".table-bar input[type=checkbox]"));

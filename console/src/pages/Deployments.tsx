@@ -62,7 +62,8 @@ export function Deployments() {
   // The deployment just created: its row is highlighted for a moment.
   const [fresh, setFresh] = useState<string>();
   const toggle = useAction();
-  const [toggling, setToggling] = useState<string>();
+  // The deployments whose switch has a request running, so that each switch waits for its own.
+  const [toggling, setToggling] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
     if (!fresh) return;
     const t = setTimeout(() => setFresh(undefined), 4000);
@@ -71,11 +72,15 @@ export function Deployments() {
   const rows = all().filter((d) => showArchived || d.state !== "archived");
   const archived = all().filter((d) => d.state === "archived").length;
   const flip = (d: Deployment) => {
-    setToggling(d.name);
+    setToggling((t) => new Set(t).add(d.name));
     toggle.run(async () => {
       await api.setDeployment(d.name, d.state === "active" ? "pause" : "unpause");
       deps.reload();
-    }).finally(() => setToggling(undefined));
+    }).finally(() => setToggling((t) => {
+      const next = new Set(t);
+      next.delete(d.name);
+      return next;
+    }));
   };
   return (
     <div className="page">
@@ -109,7 +114,7 @@ export function Deployments() {
                   )}
                   {rows.map((d) => (
                     <tr key={d.name} className={d.name === panel?.edit ? "row-editing" : d.name === fresh ? "row-fresh" : undefined}>
-                      <td><EnabledSwitch d={d} block={deploymentBlock(caller, d)} busy={toggling === d.name} onToggle={() => flip(d)} /></td>
+                      <td><EnabledSwitch d={d} block={deploymentBlock(caller, d)} busy={toggling.has(d.name)} onToggle={() => flip(d)} /></td>
                       <td className="cell-clip"><Link className="row-title mono" to={`/deployments/${encodeURIComponent(d.name)}`} title={d.name}>{d.name}</Link></td>
                       <td title={`Time zone: ${d.schedule.timezone}`}>
                         <span className="mono">{d.schedule.cron}</span> <span className="muted small">{d.schedule.timezone === "UTC" ? "UTC" : utcOffset(d.schedule.timezone)}</span>
