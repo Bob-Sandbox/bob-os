@@ -407,7 +407,7 @@ A memory store is a collection of text files in a project. A user attaches store
 
 ### Open points
 
-- **Later.** Consolidation of a store, and memory in the console.
+- **Later.** Consolidation of a store.
 
 ## The `bobos` CLI
 
@@ -486,6 +486,7 @@ The console is the web UI of Bob OS. It follows two models: the Omnara dashboard
 | **Sessions** | Sees all sessions and their states. Opens one to chat with it, read its event log, stop it, and answer approval requests. |
 | **Environments** | Sees and manages environments. |
 | **Deployments** | Sees each deployment's state, schedule and next run. Creates and edits one in a side panel that previews its next runs and what will change. Pauses and unpauses it from the table, runs and archives it, and follows its runs to their sessions. |
+| **Memory** | Sees the memory stores and creates one. Opens a store to browse its files as a tree, read, add, change and delete memories, and see each memory's versions, restore one or redact one. Attaches stores when a session starts and in a deployment. |
 | **Secrets** | Adds and removes secrets in the vault. A value cannot be read back. |
 | **Usage** | Sees the cost and the activity of agents and sessions. |
 
