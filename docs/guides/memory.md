@@ -113,7 +113,7 @@ Bob reads `/conventions/commits.md` and answers from it. That is the whole loop:
 | Form | Effect |
 |---|---|
 | `--memory team-notes` | Read and write. Bob's changes are saved. |
-| `--memory team-notes:read_only` | Read only. Bob's changes are refused and not saved. |
+| `--memory team-notes:read_only` | Read only. Bob's file tools refuse edits in the folder at once. A change made with a shell command is refused at turn end and not saved. |
 | `--memory a --memory b` | Several stores, at most 8. |
 
 The stores of a session cannot change while it lives. In the console, **New session** has a **Memory stores** field. A [scheduled deployment](scheduled-deployments.md) attaches stores with its `memory_stores` key, which can also give Bob instructions for each store.

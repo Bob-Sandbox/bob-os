@@ -71,7 +71,7 @@ def test_prepare_places_the_files_the_marker_and_the_exclude(tmp_path: Path) -> 
     assert "| standards | `.bobos/memory/standards/` | read only |" in rule
     assert "Team notes." in rule and "Write lessons to /lessons/." in rule
     for line in ("Read the stores before you start a task.", "Do not write secrets into memory.",
-                 "Do not commit them.", f"`{MARKER}`", "A read-only store's changes are not saved."):
+                 "Do not commit them.", f"`{MARKER}`", "Do not change a read-only store. Your file tools refuse it, and Bob OS does not save it."):
         assert line in rule
 
 
@@ -367,3 +367,57 @@ def test_the_memory_rule_name_is_reserved(tmp_path: Path, home: Path) -> None:
     agent = Definition.from_dict({"name": "a", "instructions": "x", "files": {"rules/bobos-memory.md": "x"}})
     with pytest.raises(DefinitionError, match="reserved"):
         materialize(agent, home=home, workspace=workspace(tmp_path))
+
+
+# ------------------------------------------------- the edit guard (read-only stores, markers)
+
+
+def _call(tool: str, path: str) -> dict[str, Any]:
+    return {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {"path": path}}
+
+
+def _denied(result: Any) -> bool:
+    return bool(result) and result["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+async def test_edit_guard_refuses_edits_in_a_read_only_store(tmp_path: Path) -> None:
+    memory = Memory([store(), store(store_id="memstore_ro", name="standards", access="read_only")])
+    guard = memory.edit_guard(tmp_path)
+    for tool in ("write_file", "insert_content", "search_and_replace", "apply_diff"):
+        result = await guard(_call(tool, ".bobos/memory/standards/style.md"))
+        assert _denied(result), tool
+        assert "standards is read only" in result["hookSpecificOutput"]["permissionDecisionReason"]
+    # An absolute path, and a path that climbs back into the store, are refused too.
+    assert _denied(await guard(_call("write_file", str(tmp_path / ".bobos/memory/standards/new.md"))))
+    assert _denied(await guard(_call("apply_diff", ".bobos/memory/notes/../standards/style.md")))
+
+
+async def test_edit_guard_allows_read_write_stores_other_files_and_other_tools(tmp_path: Path) -> None:
+    memory = Memory([store(), store(store_id="memstore_ro", name="standards", access="read_only")])
+    guard = memory.edit_guard(tmp_path)
+    assert await guard(_call("write_file", ".bobos/memory/notes/lessons/a.md")) is None
+    assert await guard(_call("write_file", "src/app.py")) is None
+    assert await guard(_call("read_file", ".bobos/memory/standards/style.md")) is None
+    # A store named like the start of another is not inside it.
+    assert await guard(_call("write_file", ".bobos/memory/standards-old/a.md")) is None
+    assert await guard({"hook_event_name": "PostToolUse", "tool_name": "write_file",
+                        "tool_input": {"path": ".bobos/memory/standards/x.md"}}) is None
+
+
+async def test_edit_guard_refuses_the_marker_files(tmp_path: Path) -> None:
+    guard = Memory([store()]).edit_guard(tmp_path)
+    assert _denied(await guard(_call("write_file", f".bobos/memory/notes/{MARKER}")))
+
+
+def test_no_edit_guard_without_stores(tmp_path: Path) -> None:
+    assert Memory([]).edit_guard(tmp_path) is None
+
+
+def test_the_turn_installs_the_edit_guard_first(tmp_path: Path, home: Path) -> None:
+    turn = make_turn(tmp_path, home, "hi", {},
+                     memory=[store(store_id="memstore_ro", name="standards", access="read_only")])
+    turn.workspace.prepare(None)
+    turn.memory.prepare(turn.workspace)
+    layout = materialize(turn.definition, home=home, workspace=turn.workspace)
+    hooks = turn.options(layout).hooks["PreToolUse"]
+    assert hooks[0].matcher == "^(write_file|insert_content|search_and_replace|apply_diff)$"

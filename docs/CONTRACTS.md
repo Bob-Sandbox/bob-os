@@ -392,7 +392,7 @@ A deployment file takes the same `memory_stores` key, with the same checks at ap
 
 ### Placement in the sandbox
 
-The folder of a store is `<workspace>/.bobos/memory/<name>/`, where `<workspace>` is Bob's working folder (`/workspace/repository` with a repository, else `/workspace`). The runtime adds `.bobos/memory/` to `.git/info/exclude`. Each store folder has a marker file `.bobos-memory-store` (JSON: `{"store_id", "access", "given": {path: sha256}}`), written by the runtime. The runtime writes the rule `$HOME/.bob/rules/bobos-memory.md`, which names each store, its folder, its access, its description and its instructions. `workspace_rule()` never names the memory folder.
+The folder of a store is `<workspace>/.bobos/memory/<name>/`, where `<workspace>` is Bob's working folder (`/workspace/repository` with a repository, else `/workspace`). The runtime adds `.bobos/memory/` to `.git/info/exclude`. Each store folder has a marker file `.bobos-memory-store` (JSON: `{"store_id", "access", "given": {path: sha256}}`), written by the runtime. The runtime writes the rule `$HOME/.bob/rules/bobos-memory.md`, which names each store, its folder, its access, its description and its instructions. `workspace_rule()` never names the memory folder. A built-in PreToolUse hook refuses Bob's edit tools (`write_file`, `insert_content`, `search_and_replace`, `apply_diff`) on a path in a read-only store folder or on a marker file, so Bob gets the refusal at once; a shell command can still change the copy, and the server refuses that change at turn end.
 
 ### Runner protocol (`sandbox/PROTOCOL.md`)
 

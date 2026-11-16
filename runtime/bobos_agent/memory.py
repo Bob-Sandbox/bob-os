@@ -52,6 +52,9 @@ MEMORY_DIR = ".bobos/memory"
 # The line in `.git/info/exclude` (CONTRACTS section 6).
 EXCLUDE = ".bobos/memory/"
 MARKER = ".bobos-memory-store"
+# Bob's tools in the `edit` group; each takes a `path`. A PreToolUse hook refuses them in a
+# read-only store and on the markers (Memory.edit_guard).
+EDIT_TOOLS = ("write_file", "insert_content", "search_and_replace", "apply_diff")
 RULE = "bobos-memory.md"
 
 # Limits (CONTRACTS section 6, "Limits and names").
@@ -486,9 +489,44 @@ class Memory:
             "- Do not write secrets into memory.\n"
             "- The folders are not part of the repository. Do not commit them.\n"
             f"- Do not delete or edit the `{MARKER}` marker files.\n"
-            "- A read-only store's changes are not saved.\n"
+            "- Do not change a read-only store. Your file tools refuse it, and Bob OS does not save it.\n"
         )
         return "\n".join(parts)
+
+    def edit_guard(self, cwd: Any) -> Optional[Any]:
+        """A PreToolUse hook that refuses Bob's edit tools in a read-only store folder and on the
+        marker files, so Bob learns at once that the change is not kept (as the write and edit
+        tools of Claude Managed Agents do). A shell command can still change the copy; the server
+        never saves it. None without stores. `cwd` is Bob's working folder: relative paths in a
+        tool call start there."""
+        if not self.attachments:
+            return None
+        from bobos_agent.materialize import block_output  # materialize imports nothing from here
+
+        base = os.path.realpath(str(cwd))
+        memory = os.path.join(base, MEMORY_DIR)
+        read_only = {a["name"]: os.path.join(memory, a["name"]) for a in self.attachments
+                     if a["access"] == "read_only"}
+
+        def inside(target: str, folder: str) -> bool:
+            return target == folder or target.startswith(folder + os.sep)
+
+        async def guard(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+            if payload.get("hook_event_name") != "PreToolUse" or payload.get("tool_name") not in EDIT_TOOLS:
+                return None
+            raw = (payload.get("tool_input") or {}).get("path")
+            if not isinstance(raw, str) or not raw:
+                return None
+            target = os.path.realpath(os.path.join(base, raw))
+            if os.path.basename(target) == MARKER and inside(target, memory):
+                return block_output("PreToolUse", f"{MARKER} is a marker file of Bob OS. Do not change it.")
+            for name, folder in read_only.items():
+                if inside(target, folder):
+                    return block_output("PreToolUse", f"The memory store {name} is read only. Bob OS does not "
+                                                      "save changes to it, so this edit is refused.")
+            return None
+
+        return guard
 
     def reported(self, workspace_path: Path, changes: List[Dict[str, Any]]) -> None:
         """The host has `changes` (from `report`): put them in the markers' `given`."""

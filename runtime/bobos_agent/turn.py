@@ -57,7 +57,7 @@ import bob_agent_sdk as sdk
 
 from bobos_agent import fake
 from bobos_agent.materialize import _write, command_hook, materialize
-from bobos_agent.memory import RULE as MEMORY_RULE, Memory
+from bobos_agent.memory import EDIT_TOOLS, RULE as MEMORY_RULE, Memory
 from bobos_agent.workspace import Workspace
 
 PUSH_COMMAND = "/bobos:push"
@@ -224,8 +224,14 @@ class Turn:
             event: [sdk.HookMatcher(matcher=m, hooks=[command_hook(c, path, t)], timeout=None) for m, c, t in entries]
             for event, entries in layout.hooks.items()
         }
+        cwd = data.get(CWD_KEY) if earlier and data.get(CWD_KEY) else str(path)
+        guard = self.memory.edit_guard(cwd)
+        if guard is not None:
+            # Built in, before the agent's own PreToolUse hooks.
+            hooks.setdefault("PreToolUse", []).insert(
+                0, sdk.HookMatcher(matcher="^(" + "|".join(EDIT_TOOLS) + ")$", hooks=[guard], timeout=None))
         options: Dict[str, Any] = {
-            "cwd": data.get(CWD_KEY) if earlier and data.get(CWD_KEY) else str(path),
+            "cwd": cwd,
             "mode": layout.mode,
             "auto_approve": definition.approval == "auto",
             # What the session's limits leave for this turn.
