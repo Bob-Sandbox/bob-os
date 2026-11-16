@@ -54,22 +54,24 @@ When stdin closes (end of file) or the container gets SIGTERM, the runner also s
 | `ready` | `protocol`, `runner` (version), `fake` (bool) | The runner started. The host checks `protocol`. |
 | `text` | `text` | A chunk of Bob's answer. |
 | `plan` | `entries`: `[{content, status}]` | Bob's whole current plan. Each one replaces the previous one. |
-| `tool_call` | `tool_call_id`, `tool`, `input` | Bob started a tool call. |
-| `tool_result` | `tool_call_id`, `tool`, `output`, `is_error` | The tool call ended. |
+| `tool_call` | `tool_call_id`, `tool`, `input`, and `subagent` for a subagent's call | Bob started a tool call. |
+| `tool_result` | `tool_call_id`, `tool`, `output`, `is_error`, and `subagent` for a subagent's call | The tool call ended. |
+| `message` | `text`, `subagent` | A whole message of one of Bob's subagents. |
+| `subagent` | `subagent` (`{name, call_id}`), `subagent_id`, `stop_reason`, `is_error`, `duration_ms`, `num_turns`, `num_tool_calls`, `cost` | How a subagent of the turn ended, at the end of the turn. |
 | `usage` | `cost` | The cost of the turn, once, at the end. |
 | `session_data` | `data` | The session's record changed (the runner sends the whole record). |
-| `approval_request` | `id`, `tool`, `input`, `native` | Bob asks for approval of a tool call. The runner waits for `approval` with the same `id`. |
+| `approval_request` | `id`, `tool`, `input`, `native`, and `subagent` (`{name, call_id}`, either null when unknown) when a subagent asks | Bob asks for approval of a tool call. The runner waits for `approval` with the same `id`. |
 | `memory_change` | `store_id`, `path`, `content` | A changed memory of a `read_write` store, after Bob stopped and before `result`. `content` is null for a deleted file. See "Memory stores". |
 | `result` | `status`, `error`, `output`, `session_data`, and `memory` with memory stores | The end of the turn. `status` is `completed`, `cancelled` or `error`. `output` is the per-run output of CONTRACTS section 2 (`stop_reason`, `usage`, `workspace`, and `warnings` or `pushed` when they apply). `error` is the message when `status` is `error`. Only the host's `interrupt` gives `cancelled`: when the runner stops the turn itself (no message for `heartbeat_timeout`, `max_seconds`, SIGTERM, stdin closed), `status` is `error`, `error` says why, and `output.usage` still has Bob's usage. The host checks every field (`protocol.check_report`): `output.usage` has `cost`, `total_cost`, `num_turns`, `duration_ms` and `num_tool_calls`, each a finite number of 0 or more and never null; `num_turns` (model requests) and `num_tool_calls` are whole numbers. A result that breaks a rule fails the turn. |
 
-`text`, `plan`, `tool_call`, `tool_result` and `usage` are the event dicts that `bobos_agent.turn.Turn.events()` yields, unchanged.
+`text`, `plan`, `tool_call`, `tool_result`, `message`, `subagent` and `usage` are the event dicts that `bobos_agent.turn.Turn.events()` yields, unchanged. `subagent` on an event is `{name, call_id, at}`: the subagent's name, the `tool_call_id` of the `spawn_subagent` call that started it, and when Bob recorded the event (ISO 8601 UTC, or null).
 
 The host checks every message the same way (`protocol.check_report`). What it does with a message that breaks a rule depends on the message:
 
-- `text`, `plan`, `tool_call` and `tool_result` only feed the session log. The host keeps a shortened copy (`protocol.salvage_report`): text is cut at its limit and marked ` [cut by Bob OS]`, a tool call id over its limit becomes `bobos-cut-<digest>` in the call and in its result, and an input that cannot be shown becomes a note. A plan, or text that is not text, is left out. The turn goes on, and `turn.completed` carries a warning for each change (at most 20).
+- `text`, `plan`, `tool_call`, `tool_result`, `message` and `subagent` only feed the session log. The host keeps a shortened copy (`protocol.salvage_report`): text is cut at its limit and marked ` [cut by Bob OS]`, a tool call id over its limit becomes `bobos-cut-<digest>` in the call and in its result, and an input that cannot be shown becomes a note. A plan, or text that is not text, is left out. The turn goes on, and `turn.completed` carries a warning for each change (at most 20).
 - `usage`, `session_data`, `approval_request` and `result` control the turn. One that breaks a rule fails the turn.
 
-The host maps them to Agno run events: `text` to `RunContentEvent`, `plan` to the `bob_plan` `CustomEvent`, `tool_call` and `tool_result` to `ToolCallStartedEvent` and `ToolCallCompletedEvent`, and `usage` to the run's metrics. An `approval_request` pauses the Agno run (`RunPausedEvent`) until a continuation gives the decision.
+The host maps them to Agno run events: `text` to `RunContentEvent`, `plan` to the `bob_plan` `CustomEvent`, `tool_call` and `tool_result` to `ToolCallStartedEvent` and `ToolCallCompletedEvent`, and `usage` to the run's metrics. A subagent's work (`message`, `subagent`, and `tool_call` or `tool_result` with `subagent`) becomes the `bob_subagent` `CustomEvent` (`metadata: {"name", "event"}`), not a tool call of the run. An `approval_request` pauses the Agno run (`RunPausedEvent`) until a continuation gives the decision.
 
 ## Memory stores
 

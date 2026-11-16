@@ -34,7 +34,8 @@ export function describeSession(cmd: Command, s: Session): void {
   });
   if (getOutputFormat(cmd) !== "table") return;
   for (const a of s.pending_approvals ?? []) {
-    print(chalk.yellow(`approval ${a.id}: ${a.tool} ${JSON.stringify(a.input)}`));
+    const sub = a.subagent ? ` (subagent ${a.subagent.name ?? "?"})` : "";
+    print(chalk.yellow(`approval ${a.id}: ${a.tool} ${JSON.stringify(a.input)}${sub}`));
   }
 }
 

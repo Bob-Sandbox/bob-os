@@ -45,7 +45,7 @@ On the first turn, the sandbox clones the repository into `/workspace/repository
 
 An agent with `approval: ask` (the default) stops before an action that Bob wants approved. The approval waits until someone answers. If the server restarts while an approval waits, the session becomes `idle (error)`; send a message to continue.
 
-- `bobos sessions get <id> -o wide` prints one line per waiting approval: `approval apr_<id>: <tool> <input as JSON>`.
+- `bobos sessions get <id> -o wide` prints one line per waiting approval: `approval apr_<id>: <tool> <input as JSON>`, and `(subagent <name>)` when one of Bob's subagents asks.
 - `bobos sessions get <id> --json pending_approvals` gives the same as JSON.
 - `bobos sessions approve <id> <approval-id>` allows. `bobos sessions deny <id> <approval-id>` refuses; Bob continues without that action.
 - `Approval <id> is not pending on this session` means that someone already answered, or the turn ended.
@@ -62,16 +62,24 @@ An approved command runs with Bob's rights, secrets and network. Approval contro
 | `agent.message` | Bob's text. |
 | `agent.plan` | Bob's todo list. |
 | `agent.tool_call`, `agent.tool_result` | A tool call and its result. |
-| `approval.requested` | `data.approval_id`, `data.tool`, `data.input`. |
+| `approval.requested` | `data.approval_id`, `data.tool`, `data.input`, and `data.subagent` when a subagent asks. |
 | `user.approval` | The answer to an approval. |
 | `user.interrupt` | Someone stopped the turn. |
 | `session.state` | `data.state` and `data.reason`. |
 | `turn.completed` | Stop reason, usage and cost of the turn, and warnings. |
 | `session.error` | An error of the turn. |
+| `subagent.completed` | How one of Bob's subagents ended: `data.stop_reason`, `is_error`, `duration_ms`, `num_turns`, `cost`. |
 | `repository.pushed`, `repository.push_refused`, `repository.pull_request` | Pushes, refused pushes and pull requests. |
 | `memory.updated`, `memory.refused`, `memory.conflict` | Changes to an attached memory store that Bob OS saved, refused, or dropped because the store changed first. See [memory.md](memory.md#events). |
 
 `-o wide` renders the log as readable lines. `--follow` keeps the stream open and never returns by itself; do not use it from an agent.
+
+**Subagents.** When Bob starts a subagent (the `spawn_subagent` tool call), the subagent's messages, tool calls, results and errors are in the same log, with `data.subagent: {name, call_id, at}`. `call_id` is the `tool_call_id` of the `spawn_subagent` call. As lines they are indented under that call as `  | <name>`, and a line `` ` <name> done`` ends each one.
+
+- Some of a subagent's work is stored only when the turn ends: its messages, its failed tool calls, and the work of subagents that ran at the same time. While several subagents run, the log can be quiet until the turn ends; `state: running` means the turn still works.
+- `--no-subagents` leaves their work out. `--subagent <call-id>` shows one subagent; the call id (or its start) is on the `spawn_subagent` line.
+- A subagent's `agent.message` is never Bob's answer. Read the answer from `bobos sessions result`.
+- If a turn stops before Bob reports a subagent, `turn.completed` has a warning that its work is incomplete.
 
 ## Results and patches
 

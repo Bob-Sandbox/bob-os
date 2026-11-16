@@ -50,6 +50,7 @@ Open a session to work with it:
 ![A session that waits for an approval](../images/console-session-approval.png)
 
 - **Transcript** shows your messages, Bob's messages, the plan and the tool calls. An approval request shows the tool and its input, with **Allow** and **Deny**.
+- A subagent that Bob starts is a collapsible group, **Subagent** with its name, where the `spawn_subagent` call would be. Its head says whether the subagent is running, done or failed, and how long it ran. Open it to see the subagent's messages and tool calls, its model requests and cost, and its result. Some of a subagent's work arrives only when the turn ends: its messages, its failed tool calls, and the work of subagents that ran at the same time. When a subagent asks for approval, the request says which subagent asks, if Bob OS can tell.
 - **Changes** shows the changed files and the diff, with **Download patch**.
 - **Event log** is the full log. **Follow new events** keeps it live.
 - **Raw JSON** shows the API data.

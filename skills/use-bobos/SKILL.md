@@ -39,6 +39,7 @@ You run `bobos` without a terminal. This changes its behavior:
 - **Commands that ask a question need a flag.** `bobos apply` needs `--dry-run` or `--yes`. `bobos sessions delete`, `bobos keys revoke`, `bobos projects archive`, `bobos memory delete`, `bobos memory redact` and `bobos local down --volumes` need `--yes`. Add `--yes` only after the user confirms (see Safety rules).
 - **Commands that read a hidden value cannot run for the user.** `bobos secrets set` and `bobos login` read a secret from a hidden prompt or stdin. Give the user the command to type in their own terminal.
 - **`bobos sessions events <id> --follow` never returns by itself.** Do not use it to wait. See "Wait for a turn" below.
+- **A subagent's work can arrive late.** Bob's subagents (`spawn_subagent`) have their own lines in the event log, under the call that started them. Some of them are stored only when the turn ends. See "The event log" in [references/sessions.md](references/sessions.md).
 - Choose the server and project per command with `--server <name>` and `--project <name>`, placed after the command. See [references/servers-projects-keys.md](references/servers-projects-keys.md).
 
 Exit codes:
@@ -99,7 +100,7 @@ It exits with code 0 for every outcome: end of turn, error, limit or a waiting a
 bobos sessions get sesn_df958710ef114d35bb85453a --json state,reason,pending_approvals
 ```
 
-**Approvals.** When the state is `idle` with reason `awaiting_approval`, `pending_approvals` lists each request with its `id`, `tool` and `input`. Show the user the tool and its input, and ask. Then run what the user chose:
+**Approvals.** When the state is `idle` with reason `awaiting_approval`, `pending_approvals` lists each request with its `id`, `tool` and `input`, and `subagent` (`{name, call_id}`) when one of Bob's subagents asks. Show the user the tool, its input and the subagent, and ask. Then run what the user chose:
 
 ```bash
 bobos sessions approve sesn_df958710ef114d35bb85453a apr_561c5a05649f2d11
