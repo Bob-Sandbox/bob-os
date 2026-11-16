@@ -195,6 +195,7 @@ async def test_nothing_of_another_project_is_visible_or_reachable(database_url):
             for path, body in ((f"/v1/sessions/{sid}/messages", {"message": "x"}), (f"/v1/sessions/{sid}/interrupt", None),
                                (f"/v1/sessions/{sid}/approvals/{approval}", {"decision": "allow"}),
                                (f"/v1/sessions/{sid}/push", None), (f"/v1/sessions/{sid}/archive", None),
+                               (f"/v1/sessions/{sid}/fork", {}),
                                (f"/v1/sandboxes/{sid}/stop", None), ("/v1/agents/pr-reviewer/archive", None)):
                 error(await who.post(path, json=body), 404, "not_found")
             assert (await who.get("/v1/sessions")).json() == {"sessions": []}

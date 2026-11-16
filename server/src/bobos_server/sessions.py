@@ -664,7 +664,10 @@ class SessionManager:
             self._forking[session_id] -= 1
             if self._forking[session_id] <= 0:
                 self._forking.pop(session_id, None)
-        await self._append(session_id, [("session.forked_to", {"to_session": row["id"], "from_seq": from_seq})])
+        try:  # the fork exists either way; its own first event names the source
+            await self._append(session_id, [("session.forked_to", {"to_session": row["id"], "from_seq": from_seq})])
+        except Exception as error:
+            log.warning("recording fork %s in session %s failed: %s", row["id"], session_id, error)
         if message is None:
             return public(row)
         return await self._start_turn(row, request, kind="message", user_text=message)
@@ -790,6 +793,8 @@ class SessionManager:
         The session row goes last: if a step before it fails, the session stays (archived) and the
         delete can be tried again."""
         row = await self._row(session_id)
+        if self._forking.get(session_id):  # an archived session's volumes are still being copied
+            raise ApiError(409, "session_busy", "The session is being forked; try again in a moment")
         if row["state"] != "ended":
             await self.archive(session_id)
         task = self._tasks.get(session_id)

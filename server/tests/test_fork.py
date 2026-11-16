@@ -167,6 +167,25 @@ async def test_a_member_forks_and_the_starters_secrets_stay_redacted(database_ur
         assert chain["members"] == [dana_key["id"], ada_key["id"]]
 
 
+async def test_memory_stores_are_attached_to_the_fork_not_copied(database_url):
+    async with running_app(make_settings(database_url), runner=FakeRunner()) as client:
+        await setup_agent(client)
+        for name in ("notes", "docs"):
+            assert (await client.post("/v1/memory_stores/apply", json={"name": name})).status_code == 200
+        stores = [{"store": "notes"}, {"store": "docs", "access": "read_only", "instructions": "Read me."}]
+        source = await started(client, "MEMORY-WRITE notes /a.md one", memory_stores=stores)
+        fork = (await client.post(f"/v1/sessions/{source['id']}/fork", json={"message": "MEMORY-WRITE notes /b.md two"})).json()
+        assert fork["memory_stores"] == source["memory_stores"] == [
+            {"store": "notes", "access": "read_write", "instructions": None},
+            {"store": "docs", "access": "read_only", "instructions": "Read me."}]
+        await wait_idle(client, fork["id"])
+        # Both sessions wrote to the same store.
+        listed = (await client.get("/v1/memory_stores/notes/memories")).json()["memories"]
+        assert [m["path"] for m in listed] == ["/a.md", "/b.md"]
+        assert (await client.post("/v1/memory_stores/docs/archive")).status_code == 200
+        error(await client.post(f"/v1/sessions/{source['id']}/fork"), 409, "store_archived")
+
+
 async def test_a_fork_chain_of_too_many_members_is_refused(database_url):
     async with running_app(make_settings(database_url), runner=FakeRunner()) as client:
         await setup_agent(client)
