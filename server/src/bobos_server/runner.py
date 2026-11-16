@@ -284,7 +284,8 @@ class FakeRunner:
     Input words: APPROVAL (ask first), SLOW (about 30 s, interruptible), FAIL (error),
     ECHO_ENV (prints the sandbox environment, to test redaction), SPLIT_SECRET (streams
     BOB_API_KEY split over several chunks), PAUSE_TEXT (waits like SLOW in the middle of a
-    message, after its first chunk).
+    message, after its first chunk), NUL (NUL characters in the tool call, its result and the
+    answer, as a command that prints binary output).
 
     Memory lines (with attached stores), as the runtime's fake Bob: `MEMORY-WRITE <store> <path>
     <text>` writes a memory, `MEMORY-DELETE <store> <path>` deletes one. `${NAME}` in the text is
@@ -350,18 +351,22 @@ class FakeRunner:
                 for chunk in (" key=", key[:3], key[3:7], key[7:] + " end."):
                     yield RunContentEvent(content=chunk, **ids)
             yield CustomEvent(name="bob_plan", entries=[{"content": "Make a file", "status": "in_progress"}], **ids)
-            call = ToolExecution(tool_call_id="call_" + uuid4().hex[:8], tool_name="execute_command",
-                                 tool_args={"command": f"echo turn {n} > fake-{n}.txt"})
+            args = {"command": f"echo turn {n} > fake-{n}.txt"}
+            if "NUL" in text:
+                args = {"command": "printf 'a\\0b'", "arg\x00": "x\x00"}
+            call = ToolExecution(tool_call_id="call_" + uuid4().hex[:8], tool_name="execute_command", tool_args=args)
             yield ToolCallStartedEvent(tool=call, **ids)
             output = "ok"
             if "ECHO_ENV" in text:
                 output = " ".join(f"{k}={v}" for k, v in sorted(request.env.items()))
+            if "NUL" in text:
+                output = "a\x00b"
             call.result = output
             yield ToolCallCompletedEvent(tool=call, content=output, **ids)
             if "SLOW" in text and not await self._pause(turn):
                 yield self._output(request, RunStatus.cancelled, "Run cancelled", n=n)
                 return
-            answer = f"Done with turn {n}." + (f" {output}" if "ECHO_ENV" in text else "")
+            answer = f"Done with turn {n}." + (f" {output}" if "ECHO_ENV" in text else "") + ("\x00" if "NUL" in text else "")
             yield RunContentEvent(content=answer, **ids)
             yield self._output(request, RunStatus.completed, answer, n=n)
         finally:

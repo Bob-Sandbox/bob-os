@@ -59,6 +59,22 @@ PUSH_RULES = ("branches", "session", "all", "off")
 ARCHIVE_WAIT_SECONDS = 60.0
 # A quiet event stream sends a keepalive this often.
 KEEPALIVE_SECONDS = 15.0
+# At most this many warnings about events of one turn that could not be stored.
+MAX_LEFT_OUT = 20
+# What Postgres refuses in text and JSONB: NUL (U+0000), and a lone UTF-16 surrogate.
+UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+
+
+def storable(value: Any) -> Any:
+    """The value with each character Postgres refuses replaced by U+FFFD, in every string and
+    every key of its dicts and lists. A tool result can hold a NUL (`/proc/*/cmdline`, a binary file)."""
+    if isinstance(value, str):
+        return UNSTORABLE.sub("\ufffd", value)
+    if isinstance(value, dict):
+        return {storable(k): storable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [storable(v) for v in value]
+    return value
 
 
 def _require_open(conn: Any, project: str) -> None:
@@ -207,6 +223,9 @@ class SessionStore:
                 return row, []
             if fn is not None:
                 items, updates = fn(row)
+            # The one writer of events: what is stored, and published from `stored`, is storable.
+            items = [(kind, storable(data)) for kind, data in items]
+            updates = storable(updates or {})
             stamp = db.now()
             seq = row["last_seq"]
             stored = []
@@ -215,7 +234,7 @@ class SessionStore:
                 stored.append({"session_id": session_id, "seq": seq, "type": kind, "data": data, "created_at": stamp})
             if stored:
                 conn.execute(db.events.insert(), stored)
-            values = {**(updates or {}), "last_seq": seq, "updated_at": stamp}
+            values = {**updates, "last_seq": seq, "updated_at": stamp}
             conn.execute(update(db.sessions).where(db.sessions.c.id == session_id).values(**values))
             row.update(values)
             return row, [_event(e) for e in stored]
@@ -339,6 +358,8 @@ class SessionManager:
         self._calls: dict[str, dict[str, str]] = {}
         # The run ids of turns a person interrupted: a cancelled turn is `interrupted` only then.
         self._interrupted: set[str] = set()
+        # Warnings about events a live turn could not store, by run id; they go to turn.completed.
+        self._left_out: dict[str, list[str]] = {}
         self._closing = False
 
     # -- helpers ------------------------------------------------------------
@@ -888,12 +909,24 @@ class SessionManager:
                     updates.update(state="idle", reason="awaiting_approval")
             return items, updates
 
-        await self._append(session_id, [], expect_run=request.run_id, fn=change)
+        try:
+            await self._append(session_id, [], expect_run=request.run_id, fn=change)
+        except Exception as error:
+            if approval is not None:
+                raise  # nobody can answer an approval request that is not stored: the turn fails
+            # One event the database refuses must not end the turn: leave it out, say so at the end.
+            log.exception("storing events of turn %s of %s failed", request.run_id, session_id)
+            left = self._left_out.setdefault(request.run_id, [])
+            if len(left) < MAX_LEFT_OUT:
+                kinds = ", ".join(dict.fromkeys(o.type for o in stored))
+                left.append(f"Bob OS could not store an event of this turn and left it out ({kinds}: "
+                            f"{type(error).__name__})")
 
     def _delta(self, session_id: str, text: str) -> None:
         if text:
+            # Not stored, but the same text as the stored message it belongs to.
             self.bus.publish(session_id, {"type": "agent.message_delta", "session_id": session_id,
-                                          "created_at": db.iso(db.now()), "data": {"text": text}})
+                                          "created_at": db.iso(db.now()), "data": {"text": storable(text)}})
 
     def _flush_deltas(self, session_id: str) -> None:
         stream = self._streams.get(session_id)
@@ -943,15 +976,16 @@ class SessionManager:
             except Exception as failure:
                 log.exception("saving the memory changes of turn %s of %s failed", request.run_id, session_id)
                 memory_warnings.append(f"The memory changes of this turn were not saved: {type(failure).__name__}")
+        left_out = self._left_out.pop(request.run_id, [])
         warnings = result.get("warnings")
-        if memory_warnings:
-            warnings = (warnings if isinstance(warnings, list) else []) + memory_warnings
+        if memory_warnings or left_out:
+            warnings = (warnings if isinstance(warnings, list) else []) + memory_warnings + left_out
 
         def change(row: dict) -> tuple[list, dict]:
             is_push = row["run_kind"] == "push"
             items = [(o.type, redact(o.data)) for o in outs] + memory_items
             if reason == "error":
-                items += [("session.error", {"message": w}) for w in memory_warnings]
+                items += [("session.error", {"message": w}) for w in memory_warnings + left_out]
                 items.append(("session.error", {"message": redact(error or "The turn failed")}))
             else:
                 items.append(("turn.completed", {
@@ -982,7 +1016,29 @@ class SessionManager:
                 updates.update(state="idle", reason=reason)
             return items, updates
 
-        await self._append(session_id, [], expect_run=request.run_id, fn=change)
+        try:
+            await self._append(session_id, [], expect_run=request.run_id, fn=change)
+        except Exception as refused:
+            # The turn's results cannot be stored: still end the turn, with its usage.
+            log.exception("storing the end of turn %s of %s failed", request.run_id, session_id)
+            message = f"Bob OS could not store the end of this turn ({type(refused).__name__}); its results are lost"
+
+            def bare(row: dict) -> tuple[list, dict]:
+                is_push = row["run_kind"] == "push"
+                items = [("session.error", {"message": message})]
+                updates: dict[str, Any] = {
+                    "run_id": None, "run_input": None, "run_kind": None, "run_events_seen": 0,
+                    "pending_approvals": [],
+                    "usage": row["usage"] if is_push else _usage(row["usage"], turn_usage),
+                }
+                if not is_push:
+                    updates["turns"] = row["turns"] + 1
+                if row["state"] != "ended":
+                    items.append(("session.state", {"state": "idle", "reason": "error"}))
+                    updates.update(state="idle", reason="error")
+                return items, updates
+
+            await self._append(session_id, [], expect_run=request.run_id, fn=bare)
 
     # -- lifecycle ----------------------------------------------------------
 

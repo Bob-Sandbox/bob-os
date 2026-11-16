@@ -129,6 +129,18 @@ The sandbox stopped the turn itself. `bobos sessions events <session-id>` shows 
 
 Bob Shell ends a command after the `timeout_seconds` that Bob gives the command. The default is 30 seconds and the most is 270 seconds (Bob Shell 2.1.0). Bob sets a longer timeout for a command it expects to be slow, such as `sleep 180` or a test suite, but it can guess too short. For a slow build or test suite, say so in the task or in the agent's instructions, for example: "The test suite takes about 4 minutes; run it with a timeout of 270 seconds". A command that takes longer than 270 seconds must run in the background (Bob's `background` option) with its output written to a file that Bob reads afterwards.
 
+### A tool result or a message shows `�`
+
+The text had a NUL character (U+0000), for example from a binary file, `/proc/<pid>/cmdline` or `find -print0`. The database cannot store a NUL, so Bob OS stores and streams `�` (U+FFFD) in its place. Bob itself saw the original output. Nothing else changes.
+
+### `warning: Bob OS could not store an event of this turn and left it out (<type>: <error>)`
+
+The database refused one event of the turn. The turn went on and ended as usual; only that event is missing from the log. The server log has the full error. If it happens again, report it with that log.
+
+### `Bob OS could not store the end of this turn (<error>); its results are lost`
+
+The database refused the last events of the turn. The session is `idle (error)`. Its usage and turn count include the turn, but the answer and the list of changed files of that turn are not stored. The files in the workspace are kept. Send the next message to continue.
+
 ### `The session is working on a turn`
 
 `send` and `push` need an idle session. Wait for the turn, or stop it with `bobos sessions interrupt <session-id>`.
