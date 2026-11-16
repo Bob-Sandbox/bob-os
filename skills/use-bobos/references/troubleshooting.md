@@ -54,6 +54,7 @@ Contents: starting the stack, connecting, permissions, sessions, memory stores, 
 | `Bob OS could not store the end of this turn` | The session is `idle (error)`. The usage counts the turn, but its answer and changed-file list are not stored. The workspace is kept. Send the next message. |
 | `[TIMED OUT after <n>s]` in a tool result | Bob Shell ended a long command (default 30 s, at most 270 s). Tell Bob in the message how long the command takes, or to run it in the background and read its output file. |
 | `The session is working on a turn` (`session_busy`) | `bobos sessions send` and `bobos sessions push` need an idle session. Wait, or `bobos sessions interrupt <id>`. |
+| `SessionBusyError: Session <id> already has run <run-id> in flight` on an idle session | An earlier turn failed on the server and left its run in flight. Send the message again: the server clears the stale run and starts the turn. `bobos sessions interrupt <id>` or `bobos sandboxes stop <id>` also clear it. On Bob OS 0.5.4 and earlier, only a server restart clears it. |
 | `Approval <id> is not pending on this session` | Already answered, or the turn ended. `bobos sessions get <id>`. |
 | `push_not_allowed` | The session is read-only (`--push off`). |
 | `too_many_sandboxes` | The server runs its maximum number of sandboxes. Wait for other turns to end. |

@@ -20,11 +20,12 @@ import math
 import re
 import time
 from collections import defaultdict
+from contextlib import aclosing
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from agno.exceptions import RunCancelledException
+from agno.exceptions import RunCancelledException, SessionBusyError
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
 from sqlalchemy import delete, select, text, update
@@ -61,6 +62,8 @@ ARCHIVE_WAIT_SECONDS = 60.0
 KEEPALIVE_SECONDS = 15.0
 # At most this many warnings about events of one turn that could not be stored.
 MAX_LEFT_OUT = 20
+# How long a turn that failed on the server waits for its cancelled run to end before it closes it.
+END_RUN_SECONDS = 120.0
 # What Postgres refuses in text and JSONB: NUL (U+0000), and a lone UTF-16 surrogate.
 UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 
@@ -352,6 +355,8 @@ class SessionManager:
         # The translator of each live turn: its buffer holds the text of the message Bob is writing.
         self._translators: dict[str, Translator] = {}
         self._archiving: set[str] = set()
+        # Sessions whose stale run is being cleared (clear_stale_run): no turn starts meanwhile.
+        self._clearing: set[str] = set()
         # The runner's own tool call id of each pending approval, by session and approval id. It is
         # kept raw, in memory only: stored events and pending_approvals carry the redacted form,
         # which may not match what the runner waits for.
@@ -500,6 +505,8 @@ class SessionManager:
         request.redact = redact.text
         if session_id in self._archiving:
             raise ApiError(409, "session_ended", "The session is being archived")
+        if session_id in self._clearing:
+            raise ApiError(409, "session_busy", "A stale run of the session is being cleared; send again in a moment")
         self._check_capacity(session_id)
 
         def redacted(row: dict) -> tuple[list, dict]:
@@ -572,6 +579,9 @@ class SessionManager:
     async def interrupt(self, session_id: str) -> dict[str, Any]:
         row = await self._row(session_id)
         request = self._requests.get(session_id)
+        if row["run_id"] is None and request is None:
+            await self.clear_stale_run(session_id)  # no turn to stop; a run a failed turn left is cleared
+            return public(row)
         if row["run_id"] is None or request is None or request.run_id != row["run_id"]:
             return public(row)
         # Logged only while the turn is still live; a turn that has just ended is not cancelled.
@@ -699,6 +709,37 @@ class SessionManager:
                            definition=definition, image=environment["image"], env={}, input="", metadata={},
                            project=project)
 
+    async def clear_stale_run(self, session_id: str) -> list[str]:
+        """Clear a stale in-flight run of a session that has no live turn: what the runner still
+        holds after a failed turn (or from an older server), and the session's leftover sandbox
+        containers. The workspace and Bob's conversation are kept. Returns the ids of the runs it
+        cleared. A session with a live turn is left alone."""
+        row = await self._row(session_id)
+        if row["run_id"] is not None or session_id in self._requests or session_id in self._clearing:
+            return []
+        self._clearing.add(session_id)  # no turn starts while the runner is cleared
+        try:
+            request = await self._bare_request(row)
+        except Exception as error:  # for example an archived agent: nothing can be cleared
+            log.warning("clearing the stale runs of %s failed: %s", session_id, error)
+            self._clearing.discard(session_id)
+            return []
+        try:
+            return await self._clear_runs(request)
+        finally:
+            self._clearing.discard(session_id)
+
+    async def _clear_runs(self, request: TurnRequest) -> list[str]:
+        """`runner.clear` for a session whose runs are all stale; logs what it cleared."""
+        try:
+            cleared = await self.runner.clear(request)
+        except Exception as error:
+            log.warning("clearing the stale runs of %s failed: %s", request.session_id, error)
+            return []
+        if cleared:
+            log.warning("cleared the stale run(s) %s of %s", ", ".join(cleared), request.session_id)
+        return cleared
+
     async def get(self, project: str, session_id: str) -> dict[str, Any]:
         return public(await self._row(session_id, project))
 
@@ -802,13 +843,15 @@ class SessionManager:
         final: Any = None
         failure: str | None = None
         started = time.monotonic()
+        stream = None
         try:
             limit = (used_up(request.metadata["bobos"]["budget"])
                      if not request.input.startswith(PUSH) and "budget" in request.metadata.get("bobos", {}) else None)
             if limit is not None:
                 # The session has used up a limit: no sandbox starts, and the turn ends at once.
                 final = self._limit_output(request, limit)
-            async for item in (self._stream(request) if limit is None else _nothing()):
+            stream = self._stream(request) if limit is None else _nothing()
+            async for item in stream:
                 if is_run_output(item):
                     final = item
                     continue
@@ -826,11 +869,13 @@ class SessionManager:
                 log.info("turn %s of %s detached for shutdown", run_id, session_id)
                 raise
             failure = "The turn was stopped on the server"
+            await self._end_run(request, stream)
         except RunCancelledException:
             final = {"status": "CANCELLED", "content": "Run cancelled"}
         except Exception as error:  # the turn failed outside the agent's own error handling
             log.exception("turn %s of %s failed", run_id, session_id)
             failure = f"{type(error).__name__}: {error}"
+            await self._end_run(request, stream)
         try:
             await self._finish(request, translator, final, failure, time.monotonic() - started)
         finally:
@@ -852,19 +897,61 @@ class SessionManager:
         return RunOutput(run_id=request.run_id, session_id=request.session_id, agent_id=request.agent_id,
                          status=RunStatus.completed, content=text, metadata={"bobos": result})
 
+    async def _end_run(self, request: TurnRequest, stream: Any) -> None:
+        """End the run of a turn that failed on the server, before the session becomes idle, so
+        that the runner does not keep it in flight. Cancel the run and read its stream to the end
+        in this task: the runner then stores the run as cancelled, releases the session and removes
+        the turn's container. After END_RUN_SECONDS the stream is closed. Then whatever the runner
+        still holds is cleared."""
+        try:
+            await self.runner.cancel(request)
+        except Exception as error:
+            log.warning("cancelling the failed turn %s of %s failed: %s", request.run_id, request.session_id, error)
+        if stream is not None:
+            try:
+                async with asyncio.timeout(END_RUN_SECONDS):
+                    async for _ in stream:
+                        pass
+            except Exception as error:  # the time limit too
+                log.warning("the failed turn %s of %s did not end cleanly: %r", request.run_id, request.session_id, error)
+            finally:
+                try:
+                    await stream.aclose()
+                except Exception as error:
+                    log.warning("closing the failed turn %s of %s failed: %r", request.run_id, request.session_id, error)
+        await self._clear_runs(request)
+
     async def _stream(self, request: TurnRequest) -> AsyncIterator[Any]:
-        """The runner's stream; a reattach waits while another owner's lease is still alive."""
+        """The runner's stream; a reattach waits while another owner's lease is still alive.
+
+        Each runner stream is closed when this one is, so that closing a turn's stream reaches the
+        runner. A new turn of an idle session that meets a stale run in flight clears that run and
+        starts again: the session row was idle, so no live turn of this server holds it."""
         if not request.reattach:
-            async for item in self.runner.stream(request):
-                yield item
+            produced = False
+            try:
+                async with aclosing(self.runner.stream(request)) as items:
+                    async for item in items:
+                        produced = True
+                        yield item
+                return
+            except SessionBusyError as error:
+                if produced:
+                    raise
+                log.warning("turn %s of %s met the stale run %s", request.run_id, request.session_id, error.run_id)
+                await self._clear_runs(request)
+            async with aclosing(self.runner.stream(request)) as items:
+                async for item in items:
+                    yield item
             return
         deadline = time.monotonic() + REATTACH_SECONDS
         while True:
             produced = False
             try:
-                async for item in self.runner.stream(request):
-                    produced = True
-                    yield item
+                async with aclosing(self.runner.stream(request)) as items:
+                    async for item in items:
+                        produced = True
+                        yield item
                 return
             except Exception as error:
                 busy = type(error).__name__ == "SandboxSessionBusy"
