@@ -1,4 +1,5 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useId, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Link, NavLink } from "react-router";
 import type { Health } from "../lib/api";
 import { canManageKeys, canManageProjects, canSeePlatform, hasMembers, LEGACY_CALLER, type Caller } from "../lib/access";
@@ -66,8 +67,8 @@ function ProjectSwitcher({ caller, onSwitch, inStatusBar = false }: { caller: Ca
   const live = (projects.data ?? []).filter((p) => !p.archived);
   const names = live.some((p) => p.name === caller.project) ? live.map((p) => p.name) : [caller.project, ...live.map((p) => p.name)];
   return (
-    <div className={inStatusBar ? "statusbar-item statusbar-project" : "project-switch"} title={inStatusBar ? "Project: click to switch" : undefined}>
-      {inStatusBar ? <BarIcon name="project" /> : <span className="sidebar-label">Project</span>}
+    <div className={inStatusBar ? "statusbar-switch" : "project-switch"}>
+      {!inStatusBar && <span className="sidebar-label">Project</span>}
       <Select
         value={caller.project}
         onChange={(v) => (v === NEW_PROJECT ? setCreating(true) : onSwitch(v))}
@@ -127,29 +128,61 @@ function BarIcon({ name }: { name: keyof typeof BAR_ICONS }) {
   return <svg viewBox="0 0 24 24" className="statusbar-icon" aria-hidden><path d={BAR_ICONS[name]} /></svg>;
 }
 
+/** One item of the status bar. On hover or focus, a small card above it says what the item is. */
+function BarItem({ title, info, className = "", children }: { title: string; info: ReactNode; className?: string; children: ReactNode }) {
+  const id = useId();
+  const item = useRef<HTMLSpanElement>(null);
+  const [at, setAt] = useState<{ left: number; bottom: number }>();
+  const show = () => {
+    const box = item.current?.getBoundingClientRect();
+    if (box) setAt({ left: Math.max(8, Math.min(box.left, window.innerWidth - 288)), bottom: window.innerHeight - box.top + 6 });
+  };
+  const hide = () => setAt(undefined);
+  return (
+    <span ref={item} className={`statusbar-item ${className}`} tabIndex={0} aria-describedby={at ? id : undefined}
+      onMouseEnter={show} onMouseLeave={hide} onMouseDown={hide} onFocus={show} onBlur={hide}>
+      {children}
+      {at && createPortal(
+        <div id={id} role="tooltip" className="bar-tip" style={{ left: at.left, bottom: at.bottom }}>
+          <div className="bar-tip-title">{title}</div>
+          <div>{info}</div>
+        </div>,
+        document.body,
+      )}
+    </span>
+  );
+}
+
 function StatusBar({ onSignOut, onSwitchProject }: { onSignOut: () => void; onSwitchProject: (project: string) => void }) {
   const { health, error } = useHealth();
   const caller = useContext(CallerContext);
   const ok = health && health.database === "ok" && health.engine === "ok";
   return (
     <footer className="statusbar">
-      <span className="statusbar-item" title={error ? error.message : health ? `database ${health.database}, engine ${health.engine}` : ""}>
+      <BarItem title="Health" info={error ? error.message : health ? `Database: ${health.database}. Container engine: ${health.engine}.` : "The console is asking the server."}>
         <span className={`status-dot ${error ? "bad" : ok ? "good" : health ? "warn" : ""}`} aria-hidden />
         {error ? "Bob OS is not reachable" : health ? (ok ? "Healthy" : `Database ${health.database}, engine ${health.engine}`) : "Checking…"}
-      </span>
-      {health && <span className="statusbar-item mono" title="The version of this Bob OS server"><BarIcon name="version" />{health.version}</span>}
-      {hasMembers(caller) && (canManageProjects(caller)
-        ? <ProjectSwitcher caller={caller} onSwitch={onSwitchProject} inStatusBar />
-        : <span className="statusbar-item mono" title="Project"><BarIcon name="project" />{caller.project}</span>)}
+      </BarItem>
+      {health && <BarItem className="mono" title="Version" info="The version of this Bob OS server."><BarIcon name="version" />{health.version}</BarItem>}
       {hasMembers(caller) && (
-        <span className="statusbar-item" title={caller.installation ? "You are signed in with the installation key: an admin of every project" : "Your member name and role in this project"}>
+        <BarItem className={canManageProjects(caller) ? "statusbar-project" : "mono"} title="Project"
+          info={canManageProjects(caller) ? "The project you work in. Click to switch to another project." : "The project of your key. Its agents, sessions and secrets are separate from other projects."}>
+          <BarIcon name="project" />
+          {canManageProjects(caller) ? <ProjectSwitcher caller={caller} onSwitch={onSwitchProject} inStatusBar /> : caller.project}
+        </BarItem>
+      )}
+      {hasMembers(caller) && (
+        <BarItem title={caller.installation ? "Installation key" : "Member"}
+          info={caller.installation
+            ? "You are signed in with the master key of this installation. It is an admin of every project, and only it creates projects."
+            : `You are signed in as ${caller.member.name}, ${caller.role === "admin" ? "an admin" : "a member"} of this project.`}>
           <BarIcon name={caller.installation ? "key" : "member"} />
           {caller.installation ? "installation key" : `${caller.member.name} · ${caller.role}`}
-        </span>
+        </BarItem>
       )}
-      {health?.project && <span className="statusbar-item statusbar-optional mono" title="Stack: the Bob OS installation that this console talks to"><BarIcon name="stack" />{health.project}</span>}
-      {health?.backend && <span className="statusbar-item statusbar-optional" title="The sandbox backend"><BarIcon name="sandbox" />{health.backend}</span>}
-      {health?.runner === "fake" && <span className="statusbar-item statusbar-accent"><BarIcon name="fake" />fake runner</span>}
+      {health?.project && <BarItem className="statusbar-optional mono" title="Stack" info="The name of the Bob OS installation that this console talks to."><BarIcon name="stack" />{health.project}</BarItem>}
+      {health?.backend && <BarItem className="statusbar-optional" title="Sandbox backend" info="How this server runs the sandbox of each session."><BarIcon name="sandbox" />{health.backend}</BarItem>}
+      {health?.runner === "fake" && <BarItem className="statusbar-accent" title="Fake runner" info="Sessions do not run real Bob here. This is a test setting."><BarIcon name="fake" />fake runner</BarItem>}
       <span className="statusbar-spacer" />
       <button type="button" className="statusbar-item statusbar-button" onClick={onSignOut} title="Forget the API token in this tab"><BarIcon name="signOut" />Sign out</button>
     </footer>

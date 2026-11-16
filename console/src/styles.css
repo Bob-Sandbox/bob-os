@@ -117,6 +117,9 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 .statusbar { grid-area: status; display: flex; align-items: center; gap: 2px; background: var(--status-bar); color: var(--status-bar-text); font-size: 12px; min-height: 24px; padding: 0 6px; overflow-x: auto; white-space: nowrap; }
 .statusbar-item { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; }
 .statusbar-icon { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.statusbar-switch { display: inline-flex; }
+.bar-tip { position: fixed; z-index: 60; width: 280px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg-raised); color: var(--text); font-size: 12px; line-height: 1.45; box-shadow: 0 4px 10px var(--shadow), 0 12px 28px color-mix(in srgb, var(--shadow) 60%, transparent); pointer-events: none; white-space: normal; }
+.bar-tip-title { color: var(--text-strong); font-weight: 600; margin-bottom: 2px; }
 .statusbar-accent { background: var(--accent); border-radius: 2px; }
 .statusbar-spacer { flex: 1; }
 .statusbar-button { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; border-radius: 2px; }
