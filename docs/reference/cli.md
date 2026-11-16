@@ -36,7 +36,7 @@ See [Projects and members](../guides/projects-and-members.md).
 |---|---|---|
 | `projects list` | | Lists the projects with their number of active keys. The installation key sees every project; a project key sees its own. |
 | `projects create <name>` | `--description <text>` | Creates a project. Installation key only. A name has lowercase letters, digits and single dashes, 1 to 40 characters. |
-| `projects use <name>` | | Stores the project on the current server entry, so later commands work in it. Installation key only. |
+| `projects use <name>` | | Stores the project on the current server entry, so later commands work in it. Installation key only. An archived project is refused. |
 | `projects archive <name>` | `-y, --yes` | Archives a project. Its keys stop working at once; its data stays. Installation key only. `default` cannot be archived. |
 | `keys list` | | Lists the keys of the project, active keys first. Admin only. |
 | `keys create <name>` | `--role <admin\|member>` (default `member`) | Creates a key for a member and prints its token once, with the `bobos login` command for the member. Admin only. |
@@ -47,7 +47,7 @@ See [Projects and members](../guides/projects-and-members.md).
 | Command | Options | Does |
 |---|---|---|
 | `status` | | The project, version, sandbox image and backend, stack, engine and database checks, session and sandbox counts. Exit code 1 when a check fails. |
-| `usage` | `--days <n>` (1 to 366, default 30), `--agent <agent>` | Sessions, turns and cost of the project: in total, per agent and per day. |
+| `usage` | `--days <n>` (1 to 366, default 30), `--agent <agent>` | Sessions, turns and cost of the project: in total, per agent (`AGENT`), per member who started sessions (`MEMBER`) and per day (`DAY`). The `--json` result has them as `by_agent`, `by_member` and `by_day`. |
 | `sandboxes list` | | The sandboxes of running sessions and the containers left over. |
 | `sandboxes stop <session-id>` | | Stops the sandbox of a session. The session becomes idle with the reason `interrupted`. |
 | `console` | `--print` | Opens the web console, signed in with the current server's token. `--print` prints the URL; it contains the token. |
@@ -164,7 +164,7 @@ Lists fit the terminal width (or `COLUMNS`). A column that does not fit is hidde
 | `BOBOS_HOME` | The CLI's folder. Default `~/.bobos`. |
 | `BOBOS_API_URL`, `BOBOS_API_TOKEN` | Use this server and token. They win over every other setting. `BOBOS_API_TOKEN` alone replaces the token of the chosen server. |
 | `BOBOS_SERVER` | The same as `--server`. |
-| `BOBOS_STACK` | The same as `--stack`. |
+| `BOBOS_STACK` | The same as `--stack`. `BOBOS_PROJECT` is read as the stack name when `BOBOS_STACK` is not set. |
 | `BOBOS_PROJECT_NAME` | The same as `--project`. |
 | `BOBOS_ENGINE` | `podman` or `docker`, for `bobos local`. Default: `podman compose` when it works, else `docker compose`. |
 | `BOBOS_SOURCE` | The repository to build images from, for `local up --build`. |

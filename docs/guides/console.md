@@ -85,7 +85,7 @@ The page has two lists. **My secrets** are your member secrets: only the session
 
 ## Usage
 
-**Usage** shows the cost and the sessions per day, and the cost per agent, as `bobos usage` does. **Cost per member** shows the cost of the last 14 days for each member who started sessions.
+**Usage** shows the cost and the sessions per day, and the cost per agent, as `bobos usage` does. **Cost per member** shows the cost of the last 14 days for each member who started sessions, like the `MEMBER` table of `bobos usage`.
 
 ## Members
 

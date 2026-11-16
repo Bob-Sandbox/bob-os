@@ -109,7 +109,7 @@ The client keeps `~/.bobos/config.json` (mode 0600): a list of servers, each wit
 - `--stack <name>` (or `BOBOS_STACK`) names a second local stack. `--port`, `--fake-bob`, `--backend` and `--version` stay.
 - `local up --build` builds the images from a source checkout (`BOBOS_SOURCE`) and tags them locally. This is the developer path. Without it nothing is built.
 - `local upgrade` pulls a newer version, runs `migrate`, and restarts the server. Data is kept.
-- `bobos up` and `bobos down` stay as aliases of `local up` and `local down`. `--project` stays as an alias of `--stack` and prints a note.
+- `bobos up` and `bobos down` stay as aliases of `local up` and `local down`. `--project` selects a project (see `docs/PROJECTS.md`); it is no longer an alias of `--stack`.
 - An existing stack that `bobos up` made before this change (plain containers, the vault key in `config.json`) is taken over on the next `local up`: the same volumes, the same token and the same vault key, moved into the new `.env`. Its secrets stay readable.
 
 New API for the platform commands, under `/v1`, with the same token and redaction:
