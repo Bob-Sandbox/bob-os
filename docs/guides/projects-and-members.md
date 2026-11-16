@@ -148,7 +148,7 @@ To close a whole project, archive it with the installation key: `bobos projects 
 
 ## Check it works
 
-As the member, show who you are:
+As dana, show who you are:
 
 ```bash
 bobos whoami
@@ -157,9 +157,9 @@ bobos whoami
 ```text
 Server:   team-payments · https://bobos.example.com
 Project:  payments
-Role:     member
-Member:   eve
-Key:      a key of the project (key_9c38a2ac6e3d)
+Role:     admin
+Member:   dana
+Key:      a key of the project (key_3f9a1c2b7d4e)
 ```
 
 If `Member` shows `installation`, the variable `BOBOS_API_TOKEN` is set in your shell and replaces the stored key. Unset it.

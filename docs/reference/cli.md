@@ -11,7 +11,7 @@ Global options go before or after the command, except `--json` (see [Output](#ou
 | `-V, --cli-version` | Print the CLI version. |
 | `--server <name>` | The server for this command. Default: the current server, or `BOBOS_SERVER`. |
 | `--stack <name>` | For `local` commands, the local stack (default `bobos`, or `BOBOS_STACK`). For other commands, the server of that stack (`local-<name>`). |
-| `--project <name>` | The [project](../guides/projects-and-members.md) for this command. Default: the project of the server entry, or `BOBOS_PROJECT_NAME`. Only the installation key can choose a project; a project key works only in its own. |
+| `--project <name>` | The [project](../guides/projects-and-members.md) for this command. Default: `BOBOS_PROJECT_NAME`, else the project of the server entry. Only the installation key can choose a project; a project key works only in its own. |
 | `--no-color` | No colors. |
 | `--json [fields]` | Print the raw API result as JSON. With a comma list, only those fields. |
 | `-o, --output <format>` | `table`, `wide` (every column in full) or `json`. Default: `table` in a terminal, `json` when piped. |

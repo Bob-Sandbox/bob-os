@@ -105,7 +105,7 @@ The console works only through the API. It cannot start, stop or upgrade the sta
 
 ## The menu
 
-The button at the top of the menu, beside the Bob OS name, reduces the menu to its icons. The same button shows the full menu again. The browser remembers your choice.
+In the expanded menu, the button at the top, beside the Bob OS name, collapses the menu to a rail of icons. The collapsed rail shows only the Bob logo at the top. Click the logo to expand the menu again. The browser remembers your choice.
 
 ## Themes
 
