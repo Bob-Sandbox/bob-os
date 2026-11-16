@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useCaller } from "../components/Layout";
 import { Button, Empty, ErrorBox, Field, Loading, Modal, Notice, PageHeader, RawJson, Select, StatePill } from "../components/ui";
@@ -8,6 +8,7 @@ import type { ForkSession, MemoryAttachment, Session } from "../lib/api";
 import { ago, money, sessionStatus, shortId } from "../lib/format";
 import { DEFAULT_PUSH, hasGitToken, newSessionBody, PUSH_RULES, type PushRule } from "../lib/git";
 import { useAction, useApi, useAsync } from "../lib/hooks";
+import { loadExpanded, saveExpanded, toggled } from "../lib/expanded";
 import { sessionTree, visibleRows, type SessionRow } from "../lib/sessionTree";
 
 const STATES = [
@@ -96,16 +97,20 @@ export function Sessions() {
   const rawState = params.get("state") ?? "";
   const state = STATES.some((s) => s.id === rawState) ? rawState : ""; // an unknown state in the URL is ignored
   const limit = Number(params.get("limit") ?? 100) || 100;
-  const members = hasMembers(useCaller());
+  const caller = useCaller();
+  const members = hasMembers(caller);
   const mine = members && params.get("mine") === "1";
   const [creating, setCreating] = useState(params.get("new") === "1");
-  // The sessions whose forks are shown. Component state: it outlives the 3-second refresh.
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  // The sessions whose forks are shown: kept for the project in sessionStorage, so the choice
+  // outlives the 3-second refresh, opening a session and coming back, and a reload of the tab.
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => loadExpanded(caller.project));
   const toggle = (id: string) => setExpanded((old) => {
-    const next = new Set(old);
-    if (!next.delete(id)) next.add(id);
+    const next = toggled(old, id);
+    saveExpanded(caller.project, next);
     return next;
   });
+  // Another project of the same tab has its own choice.
+  useEffect(() => setExpanded(loadExpanded(caller.project)), [caller.project]);
   // The server has no filter for "awaiting approval": ask for the most idle sessions it gives
   // (500) and apply the limit after the filter, so older waiting sessions are not cut off.
   const awaiting = state === "awaiting";

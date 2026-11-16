@@ -2,10 +2,11 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CallerContext } from "../src/components/Layout";
 import type { Caller } from "../src/lib/access";
 import type { Session } from "../src/lib/api";
+import { expandedKey, loadExpanded, MAX_EXPANDED, saveExpanded, toggled } from "../src/lib/expanded";
 import { sessionTree, visibleRows } from "../src/lib/sessionTree";
 import { SessionTable } from "../src/pages/Sessions";
 
@@ -119,5 +120,40 @@ describe("the sessions table with forks", () => {
     expect(host.textContent).toContain("1 fork");
     const pad = [...host.querySelectorAll<HTMLElement>("tbody tr .tree-cell")].map((c) => c.style.paddingLeft);
     expect(pad).toEqual(["", "4px", "24px"]);
+  });
+});
+
+describe("the kept choice of shown forks", () => {
+  afterEach(() => sessionStorage.clear());
+
+  it("is kept per project in sessionStorage, newest last, at most 200", () => {
+    expect(loadExpanded("payments")).toEqual(new Set());
+    let ids = toggled(new Set(), "a");
+    ids = toggled(ids, "b");
+    saveExpanded("payments", ids);
+    expect(sessionStorage.getItem("bobos.console.sessions.expanded.payments")).toBe('["a","b"]');
+    expect(loadExpanded("payments")).toEqual(new Set(["a", "b"]));
+    expect(loadExpanded("default")).toEqual(new Set());
+    saveExpanded("payments", toggled(ids, "a"));
+    expect([...loadExpanded("payments")]).toEqual(["b"]);
+    const many = new Set(Array.from({ length: MAX_EXPANDED + 5 }, (_, i) => `s${i}`));
+    saveExpanded("payments", many);
+    const kept = [...loadExpanded("payments")];
+    expect(kept.length).toBe(MAX_EXPANDED);
+    expect(kept[0]).toBe("s5");
+    expect(kept.at(-1)).toBe(`s${MAX_EXPANDED + 4}`);
+  });
+
+  it("ignores bad stored data and works without storage", () => {
+    sessionStorage.setItem(expandedKey("p"), "{not json");
+    expect(loadExpanded("p")).toEqual(new Set());
+    sessionStorage.setItem(expandedKey("p"), JSON.stringify(["a", 3, null, "b"]));
+    expect(loadExpanded("p")).toEqual(new Set(["a", "b"]));
+    const get = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
+    const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+    expect(loadExpanded("p")).toEqual(new Set());
+    expect(() => saveExpanded("p", new Set(["x"]))).not.toThrow();
+    get.mockRestore();
+    set.mockRestore();
   });
 });
