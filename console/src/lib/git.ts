@@ -1,6 +1,7 @@
 /** Git settings of a new session: the push rule and the git credential. */
 
-import type { NewSession, Secret } from "./api";
+import type { MemoryAttachment, NewSession, Secret } from "./api";
+import { attachmentsBody } from "./memory";
 
 export type PushRule = "branches" | "session" | "all" | "off";
 
@@ -23,6 +24,8 @@ export interface NewSessionForm {
   push?: PushRule;
   title?: string;
   agentVersion?: string;
+  /** The memory stores to attach. */
+  memoryStores?: MemoryAttachment[];
 }
 
 /** The body of `POST /v1/sessions` for the new-session form. Empty fields are left out. */
@@ -36,6 +39,8 @@ export function newSessionBody(f: NewSessionForm): NewSession {
   }
   if (f.title?.trim()) body.title = f.title.trim();
   if (f.agentVersion) body.agent_version = Number(f.agentVersion);
+  const memory = attachmentsBody(f.memoryStores ?? []);
+  if (memory) body.memory_stores = memory;
   return body;
 }
 

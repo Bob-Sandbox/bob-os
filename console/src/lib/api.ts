@@ -1,3 +1,5 @@
+import { memoryUrlPath } from "./memory";
+
 /**
  * The client for the Bob OS /v1 API (docs/CONTRACTS.md section 3), the same API as the CLI.
  * Every call carries the bearer token. Errors become `ApiError` with the API's code and message.
@@ -164,6 +166,27 @@ export class Api {
   applyDeployment = (body: NewDeployment, dryRun: boolean) => this.post<DeploymentApplyResult>("/v1/deployments/apply", body, { dry_run: dryRun });
   setDeployment = (name: string, action: "pause" | "unpause" | "archive") => this.post<Deployment>(`/v1/deployments/${enc(name)}/${action}`);
   runDeployment = (name: string) => this.post<DeploymentRun>(`/v1/deployments/${enc(name)}/run`);
+
+  // Memory stores (CONTRACTS section 6). `path` is a memory path that starts with `/`, checked
+  // first: see lib/memory `memoryUrlPath`.
+  memoryStores = (includeArchived = false) =>
+    this.get<{ memory_stores: MemoryStore[] }>("/v1/memory_stores", { include_archived: includeArchived || undefined }).then((r) => r.memory_stores);
+  memoryStore = (name: string) => this.get<MemoryStore>(`/v1/memory_stores/${enc(name)}`);
+  applyMemoryStore = (body: { name: string; description?: string }, dryRun = false) =>
+    this.post<MemoryStoreApplyResult>("/v1/memory_stores/apply", body, { dry_run: dryRun || undefined });
+  archiveMemoryStore = (name: string) => this.post<MemoryStore>(`/v1/memory_stores/${enc(name)}/archive`);
+  deleteMemoryStore = (name: string) => this.del<void>(`/v1/memory_stores/${enc(name)}`);
+  memories = (name: string) => this.get<{ memories: MemoryEntry[] }>(`/v1/memory_stores/${enc(name)}/memories`).then((r) => r.memories);
+  memory = (name: string, path: string) => this.get<Memory>(`/v1/memory_stores/${enc(name)}/memories/${memoryUrlPath(path)}`);
+  putMemory = (name: string, path: string, content: string, preconditionSha256?: string) =>
+    this.put<Memory>(`/v1/memory_stores/${enc(name)}/memories/${memoryUrlPath(path)}`,
+      preconditionSha256 ? { content, precondition_sha256: preconditionSha256 } : { content });
+  deleteMemory = (name: string, path: string) => this.del<void>(`/v1/memory_stores/${enc(name)}/memories/${memoryUrlPath(path)}`);
+  memoryVersions = (name: string, path?: string, limit?: number) =>
+    this.get<{ versions: MemoryVersion[] }>(`/v1/memory_stores/${enc(name)}/versions`, { path, limit }).then((r) => r.versions);
+  memoryVersion = (name: string, id: string) => this.get<MemoryVersion>(`/v1/memory_stores/${enc(name)}/versions/${enc(id)}`);
+  restoreMemoryVersion = (name: string, id: string) => this.post<Memory>(`/v1/memory_stores/${enc(name)}/versions/${enc(id)}/restore`);
+  redactMemoryVersion = (name: string, id: string) => this.post<MemoryVersion>(`/v1/memory_stores/${enc(name)}/versions/${enc(id)}/redact`);
 }
 
 // -- types (CONTRACTS section 3) ----------------------------------------------
@@ -352,6 +375,8 @@ export interface Session {
   /** Absent on a server before projects. */
   project?: string;
   created_by?: { id: string; name: string };
+  /** The attached memory stores (absent on a server before memory stores). */
+  memory_stores?: MemoryAttachment[];
 }
 
 export interface NewSession {
@@ -361,6 +386,7 @@ export interface NewSession {
   repository?: { url: string; ref?: string; push?: string };
   message: string;
   title?: string;
+  memory_stores?: MemoryAttachmentInput[];
 }
 
 export interface SessionEvent {
@@ -406,6 +432,8 @@ export interface Deployment {
   message: string;
   /** Keys and values that each run adds to its first message as JSON. */
   context?: Record<string, unknown> | null;
+  /** The memory stores each run attaches (absent on a server before memory stores). */
+  memory_stores?: MemoryAttachment[];
   schedule: { cron: string; timezone: string };
   state: "active" | "paused" | "archived";
   paused_reason: { type: "manual" | "error"; error?: { code: string; message: string }; run_id?: string } | null;
@@ -427,6 +455,7 @@ export interface NewDeployment {
   schedule: { cron: string; timezone?: string };
   message: string;
   context?: Record<string, unknown>;
+  memory_stores?: MemoryAttachmentInput[];
 }
 
 export interface DeploymentApplyResult {
@@ -450,4 +479,79 @@ export interface DeploymentRun {
   session_id: string | null;
   error: { code: string; message: string } | null;
   created_at: string;
+}
+
+// -- memory stores (CONTRACTS section 6) --------------------------------------------
+
+export interface MemoryStore {
+  /** Null in a dry run that would create the store. */
+  id: string | null;
+  name: string;
+  description: string;
+  /** The number of memories. */
+  memories: number;
+  bytes: number;
+  /** The name of the member who created it. */
+  created_by: string;
+  created_at: string | null;
+  updated_at: string | null;
+  archived_at: string | null;
+}
+
+export interface MemoryStoreApplyResult {
+  store: MemoryStore;
+  action: "create" | "update" | "unchanged";
+  dry_run?: boolean;
+}
+
+/** A memory in a list: no content. `version` is the id of its current version. */
+export interface MemoryEntry {
+  path: string;
+  size?: number;
+  sha256?: string;
+  version?: string;
+  updated_at?: string;
+  /** "prefix" for a folder in a list with depth 1. */
+  type?: "prefix";
+}
+
+export interface Memory {
+  path: string;
+  content: string;
+  size: number;
+  sha256: string;
+  /** The id of the current version (`memver_...`). */
+  version: string;
+  updated_at: string;
+}
+
+export interface MemoryVersion {
+  id: string;
+  memory_id: string;
+  path: string;
+  operation: "create" | "update" | "delete";
+  sha256: string | null;
+  size: number;
+  session_id: string | null;
+  member: string | null;
+  created_at: string;
+  redacted_at: string | null;
+  /** Only from `GET .../versions/{id}`: null when redacted or deleted. */
+  content?: string | null;
+}
+
+export type MemoryAccess = "read_write" | "read_only";
+
+/** A store attached to a session or a deployment, as the server shows it. */
+export interface MemoryAttachment {
+  store: string;
+  access: MemoryAccess;
+  instructions?: string | null;
+}
+
+/** A store to attach, as `POST /v1/sessions` and the deployment apply take it. */
+export interface MemoryAttachmentInput {
+  store: string;
+  access?: MemoryAccess;
+  instructions?: string;
 }

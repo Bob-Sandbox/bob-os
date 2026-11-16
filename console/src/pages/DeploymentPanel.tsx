@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useCaller } from "../components/Layout";
 import { Button, Confirm, ErrorBox, Field, Notice, Select } from "../components/ui";
 import { useUnsavedGuard } from "../components/UnsavedGuard";
+import { MemoryAttach } from "../components/MemoryAttach";
 import type { Deployment, DeploymentApplyResult } from "../lib/api";
 import { contextError, CRON_PRESETS, deploymentBody, emptyForm, formatContext, formOf, isDirty, nameError, previewBody, timeZones, utcOffset, type DeploymentForm } from "../lib/deployment";
 import { shortDateTime } from "../lib/format";
@@ -16,7 +17,7 @@ type Preview = { result: DeploymentApplyResult; named: boolean } | { error: Erro
 /** The parts of a deployment that an apply can change, as the panel names them. */
 const CHANGE_LABELS: Record<string, string> = {
   description: "description", agent: "agent", agent_version: "agent version", environment: "environment",
-  repository: "repository", message: "message", schedule: "schedule",
+  repository: "repository", message: "message", memory_stores: "memory stores", schedule: "schedule",
 };
 
 /**
@@ -177,6 +178,8 @@ export function DeploymentPanel({ editing, onClose, onSaved }: { editing?: Deplo
             ? <span className="field-hint error-text" role="alert">{badContext}</span>
             : <span className="field-hint">Added to each run's first message as JSON.</span>}
         </div>
+
+        <MemoryAttach value={f.memoryStores} onChange={(v) => set("memoryStores", v)} label="Memory stores (optional)" />
 
         <Field label="Description (optional)">
           <textarea rows={2} value={f.description} onChange={(e) => set("description", e.target.value)} placeholder="What the deployment is for" />

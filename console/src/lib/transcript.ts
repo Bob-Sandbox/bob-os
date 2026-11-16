@@ -28,7 +28,10 @@ export type Item =
   | { kind: "pushed"; key: string; refs: PushedRef[]; at: string }
   | { kind: "push_refused"; key: string; refs: string[]; reason: string; at: string }
   | { kind: "pull_request"; key: string; number: number | null; title: string; url: string; head: string; base: string; at: string }
-  | { kind: "interrupt"; key: string; at: string };
+  | { kind: "interrupt"; key: string; at: string }
+  | { kind: "memory_updated"; key: string; store: string; created: string[]; updated: string[]; deleted: string[]; at: string }
+  | { kind: "memory_refused"; key: string; store: string; path?: string; reason: string; at: string }
+  | { kind: "memory_conflict"; key: string; store: string; path: string; at: string };
 
 /** One ref of a push: `name` is `main` or `tag v1`; `compare` is GitHub's compare page of a new branch. */
 export interface PushedRef {
@@ -80,6 +83,7 @@ export interface Transcript {
 export const emptyTranscript: Transcript = { items: [], live: "", livePartial: false, plan: null, lastSeq: 0 };
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v == null ? "" : String(v));
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 function replaceLast<T extends Item>(items: Item[], match: (i: Item) => i is T, update: (i: T) => T): Item[] | undefined {
   for (let n = items.length - 1; n >= 0; n--) {
@@ -164,9 +168,29 @@ function applyOne(t: Transcript, e: SessionEvent): Transcript {
     case "repository.pull_request":
       return push({ kind: "pull_request", key, number: typeof d.number === "number" ? d.number : null, title: str(d.title),
         url: str(d.url), head: str(d.head), base: str(d.base), at });
+    case "memory.updated":
+      return push({ kind: "memory_updated", key, store: str(d.store), created: strings(d.created), updated: strings(d.updated), deleted: strings(d.deleted), at });
+    case "memory.refused":
+      return push({ kind: "memory_refused", key, store: str(d.store), ...(typeof d.path === "string" ? { path: d.path } : {}), reason: str(d.reason), at });
+    case "memory.conflict":
+      return push({ kind: "memory_conflict", key, store: str(d.store), path: str(d.path), at });
     default:
       return { ...t, lastSeq };
   }
+}
+
+const REFUSALS: Record<string, string> = {
+  read_only: "the store is attached read only, or it is archived",
+  store_full: "the store is full (2,000 memories or 20 MB)",
+  "not a regular file": "it is not a regular file",
+  "larger than 100 KB": "it is larger than 100 KB",
+  "not UTF-8 text": "it is not UTF-8 text",
+  "invalid path": "its path is not a valid memory path",
+};
+
+/** Why Bob OS did not save a memory change, in words. */
+export function refusalText(reason: string): string {
+  return REFUSALS[reason] ?? reason;
 }
 
 export function buildTranscript(events: SessionEvent[]): Transcript {

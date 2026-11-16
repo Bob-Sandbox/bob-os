@@ -92,7 +92,20 @@ describe("formOf", () => {
     } as unknown as Deployment;
     expect(formOf(d)).toEqual({
       name: "n", cron: "0 9 * * 1", agent: "hello", environment: "py", message: "M", description: "D", timezone: "Europe/Berlin",
-      agentVersion: "1", repo: "https://github.com/a/b", ref: "dev", push: "off", context: '{\n  "team": "web"\n}',
+      agentVersion: "1", repo: "https://github.com/a/b", ref: "dev", push: "off", context: '{\n  "team": "web"\n}', memoryStores: [],
     });
+  });
+
+  it("keeps the memory stores with their instructions, and sends them back unchanged", () => {
+    const d = {
+      name: "n", description: "", agent: "hello", agent_version: 1, environment: "default", message: "M", repository: null, context: null,
+      schedule: { cron: "0 9 * * 1", timezone: "UTC" },
+      memory_stores: [{ store: "notes", access: "read_write", instructions: "Write lessons here." }, { store: "docs", access: "read_only", instructions: null }],
+    } as unknown as Deployment;
+    const f = formOf(d);
+    expect(f.memoryStores).toEqual([{ store: "notes", access: "read_write", instructions: "Write lessons here." }, { store: "docs", access: "read_only", instructions: null }]);
+    expect(deploymentBody(f).memory_stores).toEqual([{ store: "notes", instructions: "Write lessons here." }, { store: "docs", access: "read_only" }]);
+    expect(deploymentBody({ ...f, memoryStores: [] }).memory_stores).toBeUndefined();
+    expect(isDirty({ ...emptyForm("UTC"), memoryStores: [{ store: "notes", access: "read_write" }] })).toBe(true);
   });
 });

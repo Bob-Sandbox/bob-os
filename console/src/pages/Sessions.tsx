@@ -2,8 +2,9 @@ import { useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useCaller } from "../components/Layout";
 import { Button, Empty, ErrorBox, Field, Loading, Modal, Notice, PageHeader, RawJson, Select, StatePill } from "../components/ui";
+import { MemoryAttach } from "../components/MemoryAttach";
 import { hasMembers } from "../lib/access";
-import type { Session } from "../lib/api";
+import type { MemoryAttachment, Session } from "../lib/api";
 import { ago, money, sessionStatus, shortId } from "../lib/format";
 import { DEFAULT_PUSH, hasGitToken, newSessionBody, PUSH_RULES, type PushRule } from "../lib/git";
 import { useAction, useApi, useAsync } from "../lib/hooks";
@@ -145,6 +146,7 @@ export function NewSessionDialog({ defaultAgent, defaultVersion, onClose }: { de
   const [message, setMessage] = useState("");
   const [agentVersion, setAgentVersion] = useState(defaultVersion ? String(defaultVersion) : "");
   const [connect, setConnect] = useState(true);
+  const [memoryStores, setMemoryStores] = useState<MemoryAttachment[]>([]);
   const action = useAction();
   const chosen = agent || live[0]?.id || "";
   const versions = useAsync(() => (chosen ? api.agentVersions(chosen) : Promise.resolve([])), [chosen]);
@@ -156,7 +158,7 @@ export function NewSessionDialog({ defaultAgent, defaultVersion, onClose }: { de
   const start = async () => {
     if (starting.current || !canStart) return;
     starting.current = true;
-    const body = newSessionBody({ agent: chosen, message, environment, repo, ref, push, title, agentVersion });
+    const body = newSessionBody({ agent: chosen, message, environment, repo, ref, push, title, agentVersion, memoryStores });
     const s = await action.run(() => api.startSession(body));
     starting.current = false;
     if (s) {
@@ -211,6 +213,7 @@ export function NewSessionDialog({ defaultAgent, defaultVersion, onClose }: { de
           <div>No <code>GIT_TOKEN</code>: private repositories and push will not work. <Link to="/secrets" onClick={onClose}>Set it in Secrets</Link>.</div>
         </Notice>
       )}
+      <MemoryAttach value={memoryStores} onChange={setMemoryStores} />
       <Field label="Title" hint="Optional.">
         <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Review pull request 42" />
       </Field>
