@@ -105,7 +105,12 @@ async def test_fork_needs_an_idle_source_with_volumes(database_url):
         assert "approval" in error(await client.post(f"/v1/sessions/{a['id']}/fork"), 409, "session_busy")
         # An archived session forks while its volumes are there.
         await client.post(f"/v1/sessions/{s['id']}/archive")
-        assert (await client.post(f"/v1/sessions/{s['id']}/fork")).status_code == 200
+        ended = (await client.get(f"/v1/sessions/{s['id']}")).json()["last_seq"]
+        fork = (await client.post(f"/v1/sessions/{s['id']}/fork")).json()
+        assert fork["forked_from"] == {"session": s["id"], "seq": ended}
+        # `ended` stays the archived source's last event.
+        assert (await client.get(f"/v1/sessions/{s['id']}/events?after={ended - 1}")).json()["events"][-1]["data"] == {
+            "state": "ended", "reason": "archived"}
         runner.no_volumes = {s["id"]}
         error(await client.post(f"/v1/sessions/{s['id']}/fork"), 409, "no_volumes")
         # A failed copy leaves no session behind.

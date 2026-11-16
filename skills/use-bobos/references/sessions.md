@@ -129,7 +129,7 @@ Tools that Bob needs on every turn belong in the environment (build-bobos-agent 
 | `--connect` | Attach the terminal at once. Only when the user runs the command in their own terminal. |
 
 - The fork gets the same agent, repository, push rule and memory stores, a copy of the workspace with every uncommitted file, and Bob's conversation. It works on its own branch `bobos/<first 8 characters of its id>`, which starts where the original's branch is. Its usage and limits start at zero. Memory stores are shared, not copied.
-- Its first event is `session.forked` with `from_session` and `from_seq`. The original gets `session.forked_to` with `to_session`. `bobos sessions get` shows `forked_from`.
+- Its first event is `session.forked` with `from_session` and `from_seq`. The original gets `session.forked_to` with `to_session`, unless it is archived. `bobos sessions get` shows `forked_from`.
 - Only an idle session can be forked, not one that waits for an approval (`session_busy`). An archived session has no workspace left in most cases (`no_volumes`).
 - The fork is the caller's session: it uses the caller's secrets. The copied workspace and conversation can hold a secret value that Bob saw in the original. The fork's events and patch hide it, but Bob in the fork can still read it.
 

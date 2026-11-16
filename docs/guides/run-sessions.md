@@ -191,7 +191,7 @@ The new session gets:
 - The same agent, environment, repository, push rule and memory stores. `--agent-version` (a number or `latest`) and `--env` change the agent version and the environment. By default the fork uses the original's version.
 - A copy of the workspace, with every change and every uncommitted file. The fork works on its own branch, `bobos/<first 8 characters of its id>`, which starts where the original's branch is.
 - A copy of Bob's conversation, so Bob remembers the earlier turns. With `--empty`, Bob starts a new conversation on the copied workspace.
-- An event log of its own. Its first event says which session it was forked from. The original's log gets an event that names the fork.
+- An event log of its own. Its first event says which session it was forked from. The original's log gets an event that names the fork, unless the original is archived: then `ended` stays its last event.
 - Usage and limits from zero.
 
 Memory stores are attached, not copied: both sessions read and write the same stores.

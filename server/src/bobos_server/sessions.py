@@ -664,10 +664,13 @@ class SessionManager:
             self._forking[session_id] -= 1
             if self._forking[session_id] <= 0:
                 self._forking.pop(session_id, None)
-        try:  # the fork exists either way; its own first event names the source
-            await self._append(session_id, [("session.forked_to", {"to_session": row["id"], "from_seq": from_seq})])
-        except Exception as error:
-            log.warning("recording fork %s in session %s failed: %s", row["id"], session_id, error)
+        # The fork's own first event names the source. An archived source gets no event: `ended`
+        # stays its last event.
+        if source["state"] != "ended":
+            try:
+                await self._append(session_id, [("session.forked_to", {"to_session": row["id"], "from_seq": from_seq})])
+            except Exception as error:
+                log.warning("recording fork %s in session %s failed: %s", row["id"], session_id, error)
         if message is None:
             return public(row)
         return await self._start_turn(row, request, kind="message", user_text=message)
