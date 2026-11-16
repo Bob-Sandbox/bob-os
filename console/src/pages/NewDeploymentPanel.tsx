@@ -82,6 +82,8 @@ export function NewDeploymentPanel({ onClose, onCreated }: { onClose: () => void
 
   // The name is the user's and the dry run did not create: Create updates that deployment.
   const taken = preview && "result" in preview && preview.named && preview.result.action !== "create" ? preview.result : undefined;
+  // A blank message went to the preview as a stand-in, so a change of the message is not known yet.
+  const changes = (taken?.changes ?? []).filter((c) => c !== "message" || f.message.trim());
 
   return (
     <aside className="side-panel" role="dialog" aria-label="New deployment">
@@ -95,10 +97,12 @@ export function NewDeploymentPanel({ onClose, onCreated }: { onClose: () => void
         </Field>
         {taken && (
           <Notice tone="warning">
-            A deployment named <code>{taken.name}</code> already exists.{" "}
-            {taken.action === "unchanged"
-              ? "It has these settings already, so Create changes nothing."
-              : <>Create updates it ({taken.changes.join(", ")}){taken.changes.includes("owner") ? " and makes you its owner" : ""}.</>}
+            <div>
+              A deployment named <code>{taken.name}</code> already exists.{" "}
+              {taken.action === "unchanged" ? "It has these settings, so Create changes nothing."
+                : !changes.length ? "Create updates it."
+                : <>Create updates it: {changes.join(", ")}{changes.includes("owner") ? ", and you become its owner" : ""}.</>}
+            </div>
           </Notice>
         )}
 

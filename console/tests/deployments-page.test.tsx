@@ -186,7 +186,7 @@ describe("the new-deployment panel", () => {
     await type($<HTMLInputElement>("input[placeholder='Enter deployment name']"), "nightly");
     await type(cron(), "0 * * * *");
     await until(() => text().includes("already exists"));
-    expect(text()).toContain("Create updates it (message, schedule)");
+    expect(text()).toContain("Create updates it: schedule.");
   });
 
   it("creates the deployment, closes the panel and highlights the new row", async () => {
