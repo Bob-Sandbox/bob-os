@@ -9,10 +9,14 @@ export interface ApiTarget extends BaseTarget {
   name: string;
 }
 
-/** The stack named by `--stack`, then `BOBOS_STACK`, if any. */
+/**
+ * The stack named by `--stack`, then `BOBOS_STACK` or `BOBOS_PROJECT`, if any. `BOBOS_PROJECT`
+ * keeps its old meaning, the stack, because the server and scripts use it so; the project of a
+ * call is `BOBOS_PROJECT_NAME`.
+ */
 export function explicitStack(cmd: Command, env: NodeJS.ProcessEnv = process.env): string | undefined {
   const o = cmd.optsWithGlobals();
-  const name = (o.stack as string | undefined) || env.BOBOS_STACK;
+  const name = (o.stack as string | undefined) || env.BOBOS_STACK || env.BOBOS_PROJECT;
   return name ? validateName(name) : undefined;
 }
 
@@ -30,13 +34,13 @@ export function stackOf(cmd: Command, env: NodeJS.ProcessEnv = process.env): str
  * 4. The current server.
  *
  * `BOBOS_API_TOKEN` alone replaces the token of the chosen server. The project is `--project`,
- * else `BOBOS_PROJECT`, else the project of the server entry.
+ * else `BOBOS_PROJECT_NAME`, else the project of the server entry.
  */
 export function resolveTarget(
   opts: { server?: string; stack?: string; project?: string },
   env: NodeJS.ProcessEnv = process.env,
 ): ApiTarget {
-  const project = opts.project || env.BOBOS_PROJECT || undefined;
+  const project = opts.project || env.BOBOS_PROJECT_NAME || undefined;
   if (env.BOBOS_API_URL) {
     return { url: env.BOBOS_API_URL.replace(/\/+$/, ""), token: env.BOBOS_API_TOKEN || undefined, name: "BOBOS_API_URL", project };
   }
