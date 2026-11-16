@@ -119,6 +119,8 @@ class NativeBobAgent(BobAgent):
             released at whitespace, so a value split across two chunks is still caught), tool
             names, inputs and outputs, plan entries, approval requests, the `bobos` output and
             error messages. Session data and the run input are not passed through it.
+        project: The Bob OS project of the session: its containers and volumes get the label
+            `io.bobos.project`. None: no such label.
     """
 
     image: str = field(default_factory=lambda: os.environ.get("BOBOS_SANDBOX_IMAGE") or DEFAULT_IMAGE)
@@ -132,6 +134,7 @@ class NativeBobAgent(BobAgent):
     max_turn_seconds: float = 7200.0
     redact: Optional[Callable[[str], str]] = field(default=None, repr=False)
     git: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    project: Optional[str] = None
 
     _sandbox_runtime: ClassVar[Optional[str]] = None
     # The settings include secret values (env) and a live manager.
@@ -250,7 +253,7 @@ class NativeBobAgent(BobAgent):
         try:
             handle = await self.manager.start_turn(
                 session_id, turn, self.image, self.env, network=self.network,
-                max_seconds=self.max_turn_seconds + STOP_GRACE_SECONDS + 60, git=self.git,
+                max_seconds=self.max_turn_seconds + STOP_GRACE_SECONDS + 60, git=self.git, project=self.project,
             )
         except Exception as error:
             raise SandboxTurnError(self._clean(f"The sandbox could not start: {error}")) from None

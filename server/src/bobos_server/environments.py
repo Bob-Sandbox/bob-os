@@ -19,6 +19,7 @@ from sqlalchemy.engine import Engine
 from bobos_server import db, engine as eng
 from bobos_server.config import Settings
 from bobos_server.errors import ApiError, not_found
+from bobos_server.projects import DEFAULT as DEFAULT_PROJECT
 
 log = logging.getLogger("bobos.environments")
 
@@ -204,47 +205,52 @@ class EnvironmentStore:
         self.binary = engine_binary
         self._builds: dict[str, asyncio.Task] = {}
 
-    def _row(self, name: str) -> dict | None:
+    def _row(self, project: str, name: str) -> dict | None:
+        e = db.environments
         with self.engine.connect() as conn:
-            row = conn.execute(select(db.environments).where(db.environments.c.name == name)).mappings().first()
+            row = conn.execute(select(e).where(e.c.project == project, e.c.name == name)).mappings().first()
             return dict(row) if row else None
 
     def _base(self, spec: dict[str, Any]) -> str:
         return spec.get("image") or self.settings.sandbox_image
 
-    def _target_image(self, spec: dict[str, Any], spec_hash: str) -> str:
+    def _target_image(self, project: str, spec: dict[str, Any], spec_hash: str) -> str:
         if not spec.get("packages"):
             return self._base(spec)
-        return f"{self.settings.env_image_repo}-{spec['name']}:{spec_hash[:12]}"
+        name = spec["name"] if project == DEFAULT_PROJECT else f"{project}-{spec['name']}"
+        return f"{self.settings.env_image_repo}-{name}:{spec_hash[:12]}"
 
-    def ensure_default(self) -> None:
-        """The default environment always exists and follows BOBOS_SANDBOX_IMAGE."""
-        row = self._row(DEFAULT)
+    def ensure_default(self, project: str) -> None:
+        """The default environment of a project always exists and follows BOBOS_SANDBOX_IMAGE."""
+        row = self._row(project, DEFAULT)
         if row is None:
             spec = normalize({"name": DEFAULT, "description": "The base sandbox image, unchanged"})
-            self._write(spec, _hash(spec, self.settings.sandbox_image), self.settings.sandbox_image, "ready", None, [])
+            self._write(project, spec, _hash(spec, self.settings.sandbox_image), self.settings.sandbox_image,
+                        "ready", None, [])
         elif not row["spec"].get("packages") and row["image"] != self.settings.sandbox_image:
+            e = db.environments
             with self.engine.begin() as conn:
-                conn.execute(update(db.environments).where(db.environments.c.name == DEFAULT).values(
+                conn.execute(update(e).where(e.c.project == project, e.c.name == DEFAULT).values(
                     image=self.settings.sandbox_image, spec_hash=_hash(row["spec"], self.settings.sandbox_image),
                     archived=False, updated_at=db.now()))
 
-    def _write(self, spec, spec_hash, image, status, build_log, warnings) -> None:
+    def _write(self, project, spec, spec_hash, image, status, build_log, warnings) -> None:
         now = db.now()
-        values = dict(name=spec["name"], spec=spec, spec_hash=spec_hash, image=image, status=status,
+        values = dict(project=project, name=spec["name"], spec=spec, spec_hash=spec_hash, image=image, status=status,
                       build_log=build_log, warnings=warnings, archived=False, created_at=now, updated_at=now)
         stmt = insert(db.environments).values(**values)
         stmt = stmt.on_conflict_do_update(
-            index_elements=["name"],
-            set_={k: stmt.excluded[k] for k in values if k not in ("name", "created_at")},
+            index_elements=["project", "name"],
+            set_={k: stmt.excluded[k] for k in values if k not in ("project", "name", "created_at")},
         )
         with self.engine.begin() as conn:
             conn.execute(stmt)
 
-    def _set_status(self, name: str, spec_hash: str, status: str, build_log: str | None) -> None:
+    def _set_status(self, project: str, name: str, spec_hash: str, status: str, build_log: str | None) -> None:
+        e = db.environments
         with self.engine.begin() as conn:
-            conn.execute(update(db.environments)
-                         .where(db.environments.c.name == name, db.environments.c.spec_hash == spec_hash)
+            conn.execute(update(e)
+                         .where(e.c.project == project, e.c.name == name, e.c.spec_hash == spec_hash)
                          .values(status=status, build_log=build_log, updated_at=db.now()))
 
     def public(self, row: dict) -> dict[str, Any]:
@@ -273,12 +279,12 @@ class EnvironmentStore:
                                        "only index packages are allowed unless the server sets "
                                        "BOBOS_ENV_ALLOW_URL_PACKAGES=1", "url_package_not_allowed")
 
-    async def apply(self, body: Any, dry_run: bool = False) -> dict[str, Any]:
+    async def apply(self, project: str, body: Any, dry_run: bool = False) -> dict[str, Any]:
         spec = normalize(body)
         self._check_sources(spec)
         base = self._base(spec)
         spec_hash = _hash(spec, base)
-        current = await db.off_loop(self._row, spec["name"])
+        current = await db.off_loop(self._row, project, spec["name"])
         warnings = []
         if spec["network"]["mode"] == "restricted":
             if self.settings.sandbox_backend == "native":
@@ -291,9 +297,9 @@ class EnvironmentStore:
                 warnings = [RESTRICTED_NATIVE_NOTE]
             else:
                 warnings = [RESTRICTED_WARNING]
-        image = self._target_image(spec, spec_hash)
+        image = self._target_image(project, spec, spec_hash)
         build_lost = (current is not None and current["status"] == "building"
-                      and not self._build_live(spec["name"]))
+                      and not self._build_live(project, spec["name"]))
         if (current is not None and current["spec_hash"] == spec_hash and not current["archived"]
                 and current["status"] != "failed" and not build_lost):
             return {"name": spec["name"], "action": "unchanged", "changes": [], "image": current["image"],
@@ -310,23 +316,24 @@ class EnvironmentStore:
                     "status": current["status"] if current else status, "warnings": warnings, "dry_run": True}
         if spec["packages"] and await eng.image_exists(self.binary, image):
             status = "ready"
-        await db.off_loop(self._write, spec, spec_hash, image, status, None, warnings)
+        await db.off_loop(self._write, project, spec, spec_hash, image, status, None, warnings)
         if status == "building":
-            self._start_build(spec, spec_hash, base, image)
+            self._start_build(project, spec, spec_hash, base, image)
         return {"name": spec["name"], "action": action, "changes": changes, "image": image,
                 "status": status, "warnings": warnings}
 
-    def _build_live(self, name: str) -> bool:
-        task = self._builds.get(name)
+    def _build_live(self, project: str, name: str) -> bool:
+        task = self._builds.get((project, name))
         return task is not None and not task.done()
 
-    def _start_build(self, spec, spec_hash, base, image, fresh: bool = False) -> None:
-        previous = self._builds.get(spec["name"])
+    def _start_build(self, project, spec, spec_hash, base, image, fresh: bool = False) -> None:
+        previous = self._builds.get((project, spec["name"]))
         if previous is not None and not previous.done():
             previous.cancel()
-        self._builds[spec["name"]] = asyncio.create_task(self._build(spec, spec_hash, base, image, fresh))
+        self._builds[(project, spec["name"])] = asyncio.create_task(
+            self._build(project, spec, spec_hash, base, image, fresh))
 
-    async def _build(self, spec, spec_hash, base, image, fresh: bool = False) -> None:
+    async def _build(self, project, spec, spec_hash, base, image, fresh: bool = False) -> None:
         log.info("building environment %s as %s%s", spec["name"], image, " (no cache)" if fresh else "")
         try:
             # The context holds only the generated Containerfile: the build needs the base image
@@ -344,11 +351,11 @@ class EnvironmentStore:
         tail = output[-64 * 1024:]
         status = "ready" if code == 0 else "failed"
         log.info("environment %s build %s", spec["name"], status)
-        await db.off_loop(self._set_status, spec["name"], spec_hash, status, tail)
+        await db.off_loop(self._set_status, project, spec["name"], spec_hash, status, tail)
 
-    async def rebuild(self, name: str) -> dict[str, Any]:
+    async def rebuild(self, project: str, name: str) -> dict[str, Any]:
         """Build the environment image again without the build cache, so packages are fetched anew."""
-        row = await db.off_loop(self._row, name)
+        row = await db.off_loop(self._row, project, name)
         if row is None:
             raise not_found("Environment", name)
         if row["archived"]:
@@ -358,37 +365,38 @@ class EnvironmentStore:
             raise ApiError(409, "nothing_to_build",
                            f"Environment {name!r} has no packages: it uses the image {row['image']} as it is")
         self._check_sources(spec)
-        await db.off_loop(self._set_status, name, row["spec_hash"], "building", None)
-        self._start_build(spec, row["spec_hash"], self._base(spec), row["image"], fresh=True)
-        return await db.off_loop(self.get, name)
+        await db.off_loop(self._set_status, project, name, row["spec_hash"], "building", None)
+        self._start_build(project, spec, row["spec_hash"], self._base(spec), row["image"], fresh=True)
+        return await db.off_loop(self.get, project, name)
 
     async def resume_builds(self) -> None:
-        """A build that a restart cut off starts again."""
+        """A build that a restart cut off starts again, in every project."""
         with self.engine.connect() as conn:
             rows = conn.execute(select(db.environments).where(db.environments.c.status == "building")).mappings().all()
         for row in rows:
             spec = row["spec"]
-            self._start_build(spec, row["spec_hash"], self._base(spec), row["image"])
+            self._start_build(row["project"], spec, row["spec_hash"], self._base(spec), row["image"])
 
     async def wait_builds(self) -> None:
         for task in list(self._builds.values()):
             if not task.done():
                 await asyncio.wait({task}, timeout=1800)
 
-    def list(self) -> list[dict[str, Any]]:
+    def list(self, project: str) -> list[dict[str, Any]]:
+        e = db.environments
         with self.engine.connect() as conn:
-            rows = conn.execute(select(db.environments).order_by(db.environments.c.name)).mappings().all()
+            rows = conn.execute(select(e).where(e.c.project == project).order_by(e.c.name)).mappings().all()
         return [self.public(dict(r)) for r in rows]
 
-    def get(self, name: str) -> dict[str, Any]:
-        row = self._row(name)
+    def get(self, project: str, name: str) -> dict[str, Any]:
+        row = self._row(project, name)
         if row is None:
             raise not_found("Environment", name)
         return self.public(row)
 
-    def record(self, name: str) -> dict[str, Any]:
+    def record(self, project: str, name: str) -> dict[str, Any]:
         """The stored environment a new session uses; it must be ready and not archived."""
-        row = self._row(name)
+        row = self._row(project, name)
         if row is None:
             raise not_found("Environment", name)
         if row["archived"]:
@@ -397,12 +405,13 @@ class EnvironmentStore:
             raise ApiError(409, "environment_not_ready", f"Environment {name!r} is {row['status']}")
         return row
 
-    def archive(self, name: str) -> dict[str, Any]:
+    def archive(self, project: str, name: str) -> dict[str, Any]:
         if name == DEFAULT:
             raise ApiError(409, "default_environment", "The default environment cannot be archived")
-        if self._row(name) is None:
+        if self._row(project, name) is None:
             raise not_found("Environment", name)
+        e = db.environments
         with self.engine.begin() as conn:
-            conn.execute(update(db.environments).where(db.environments.c.name == name)
+            conn.execute(update(e).where(e.c.project == project, e.c.name == name)
                          .values(archived=True, updated_at=db.now()))
-        return self.get(name)
+        return self.get(project, name)

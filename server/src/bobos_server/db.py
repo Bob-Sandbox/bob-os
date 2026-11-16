@@ -28,9 +28,37 @@ SCHEMA = "bobos"
 metadata = MetaData(schema=SCHEMA)
 Json = JSON().with_variant(JSONB(), "postgresql")
 
+# Schema version 3 (docs/PROJECTS.md section 8). The shapes of older versions are in migrations.py.
+projects = Table(
+    "projects",
+    metadata,
+    Column("name", String(40), primary_key=True),
+    Column("description", Text, nullable=False),
+    Column("archived", Boolean, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+# The members of a project. The token itself is never stored, only its SHA-256 hash.
+api_keys = Table(
+    "api_keys",
+    metadata,
+    Column("id", String(16), primary_key=True),
+    Column("project", String(40), nullable=False),
+    Column("name", String(40), nullable=False),
+    Column("role", String(16), nullable=False),
+    Column("token_hash", String(64), nullable=False, unique=True),
+    Column("prefix", String(12), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("last_used_at", DateTime(timezone=True)),
+    Column("revoked_at", DateTime(timezone=True)),
+)
+
+# `owner` is "" for a project secret and the member id for a member secret.
 secrets = Table(
     "secrets",
     metadata,
+    Column("project", String(40), primary_key=True),
+    Column("owner", String(32), primary_key=True),
     Column("name", String(128), primary_key=True),
     Column("ciphertext", LargeBinary, nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
@@ -39,6 +67,7 @@ secrets = Table(
 environments = Table(
     "environments",
     metadata,
+    Column("project", String(40), primary_key=True),
     Column("name", String(64), primary_key=True),
     Column("spec", Json, nullable=False),
     Column("spec_hash", String(64), nullable=False),
@@ -55,6 +84,10 @@ sessions = Table(
     "sessions",
     metadata,
     Column("id", String(64), primary_key=True),
+    Column("project", String(40), nullable=False),
+    # The member who started the session: its turns use that member's secrets.
+    Column("created_by", String(32), nullable=False),
+    Column("created_by_name", String(40), nullable=False),
     Column("title", Text),
     Column("agent", String(64), nullable=False, index=True),
     Column("agent_version", Integer, nullable=False),

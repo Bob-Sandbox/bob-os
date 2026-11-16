@@ -21,6 +21,7 @@ from bobos_server.agents import AgentStore
 from bobos_server.config import ConfigError, Settings
 from bobos_server.db import make_engine
 from bobos_server.environments import EnvironmentStore
+from bobos_server.projects import Projects
 from bobos_server.runner import FakeRunner, NativeRunner, SandboxRunner, TurnRunner
 from bobos_server.sessions import SessionManager
 from bobos_server.vault import Vault
@@ -56,6 +57,7 @@ class State:
     environments: EnvironmentStore
     runner: TurnRunner
     sessions: SessionManager
+    projects: Projects
     guard: ImageGuard | None = None
 
 
@@ -85,7 +87,7 @@ def build_state(settings: Settings, runner: TurnRunner | None = None) -> State:
     if runner.name != "fake":
         guard = ImageGuard(binary, __version__, settings.allow_version_mismatch)
         sessions.guard = guard
-    return State(settings, engine, agno_db, vault, agents, environments, runner, sessions, guard)
+    return State(settings, engine, agno_db, vault, agents, environments, runner, sessions, Projects(engine), guard)
 
 
 def create_app(settings: Settings | None = None, runner: TurnRunner | None = None) -> FastAPI:
@@ -99,7 +101,8 @@ def create_app(settings: Settings | None = None, runner: TurnRunner | None = Non
         if state.guard is not None:
             await state.guard.startup(settings.sandbox_image)
         await state.runner.startup()
-        state.environments.ensure_default()
+        for project in state.projects.names():
+            state.environments.ensure_default(project)
         await state.environments.resume_builds()
         await state.sessions.recover()
         log.info("Bob OS server %s ready (runner=%s, project=%s, image=%s)", __version__, state.runner.name,
@@ -112,7 +115,7 @@ def create_app(settings: Settings | None = None, runner: TurnRunner | None = Non
     base = FastAPI(title="Bob OS", version=__version__)
     base.state.bobos = state
     errors.install(base)
-    base.add_middleware(api.BearerAuth, token=settings.api_token)
+    base.add_middleware(api.BearerAuth, token=settings.api_token, keys=state.projects)
     # Added last, so it runs first: a too-large body is refused before anything reads it.
     base.add_middleware(api.BodyLimit, limit=api.MAX_BODY_BYTES)
     base.include_router(api.public)

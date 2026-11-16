@@ -7,6 +7,9 @@ changes the schema itself.
 A database made by a server before 0.2 has the tables of step 1 but no `schema_version` table.
 `migrate` adopts it: it checks that the tables of step 1 are there, records step 1 as applied,
 and goes on from there. Agno keeps its own tables (schema `agno`) and creates them itself.
+
+Each step has its own fixed shape: step 1 creates the tables of 0.1 (`V1` below), not the
+current ones of db.py. A step is safe to apply again to a database that already has it.
 """
 
 from __future__ import annotations
@@ -14,7 +17,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from sqlalchemy import inspect, text
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    Column,
+    DateTime,
+    Integer,
+    LargeBinary,
+    MetaData,
+    String,
+    Table,
+    Text,
+    inspect,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Connection, Engine
 
 from bobos_server import db
@@ -34,8 +52,55 @@ class Step:
     apply: Callable[[Connection], None]
 
 
+# The tables of Bob OS 0.1: what step 1 creates, and what a pre-0.2 database must have.
+V1 = MetaData(schema=db.SCHEMA)
+_json = JSON().with_variant(JSONB(), "postgresql")
+Table("secrets", V1,
+      Column("name", String(128), primary_key=True),
+      Column("ciphertext", LargeBinary, nullable=False),
+      Column("updated_at", DateTime(timezone=True), nullable=False))
+Table("environments", V1,
+      Column("name", String(64), primary_key=True),
+      Column("spec", _json, nullable=False),
+      Column("spec_hash", String(64), nullable=False),
+      Column("image", Text, nullable=False),
+      Column("status", String(16), nullable=False),
+      Column("build_log", Text),
+      Column("warnings", _json, nullable=False),
+      Column("archived", Boolean, nullable=False),
+      Column("created_at", DateTime(timezone=True), nullable=False),
+      Column("updated_at", DateTime(timezone=True), nullable=False))
+Table("sessions", V1,
+      Column("id", String(64), primary_key=True),
+      Column("title", Text),
+      Column("agent", String(64), nullable=False, index=True),
+      Column("agent_version", Integer, nullable=False),
+      Column("environment", String(64), nullable=False),
+      Column("repository", _json),
+      Column("state", String(16), nullable=False, index=True),
+      Column("reason", String(32)),
+      Column("pending_approvals", _json, nullable=False),
+      Column("turns", Integer, nullable=False),
+      Column("usage", _json, nullable=False),
+      Column("last_seq", BigInteger, nullable=False),
+      Column("run_id", String(64)),
+      Column("run_input", Text),
+      Column("run_kind", String(16)),
+      Column("run_events_seen", Integer, nullable=False),
+      Column("answer", Text),
+      Column("workspace", _json),
+      Column("created_at", DateTime(timezone=True), nullable=False),
+      Column("updated_at", DateTime(timezone=True), nullable=False))
+Table("events", V1,
+      Column("session_id", String(64), primary_key=True),
+      Column("seq", BigInteger, primary_key=True),
+      Column("type", String(32), nullable=False),
+      Column("data", _json, nullable=False),
+      Column("created_at", DateTime(timezone=True), nullable=False))
+
+
 def _baseline(conn: Connection) -> None:
-    db.metadata.create_all(conn)
+    V1.create_all(conn)
 
 
 def _events_by_type(conn: Connection) -> None:
@@ -43,14 +108,55 @@ def _events_by_type(conn: Connection) -> None:
     conn.execute(text(f"CREATE INDEX IF NOT EXISTS events_type_created ON {db.SCHEMA}.events (type, created_at)"))
 
 
+def _projects(conn: Connection) -> None:
+    """Projects and members (docs/PROJECTS.md section 8). Every existing row goes to project `default`."""
+    s = db.SCHEMA
+    statements = [
+        f"CREATE TABLE IF NOT EXISTS {s}.projects (name varchar(40) PRIMARY KEY, description text NOT NULL,"
+        " archived boolean NOT NULL, created_at timestamptz NOT NULL)",
+        f"INSERT INTO {s}.projects VALUES ('default', '', false, now()) ON CONFLICT (name) DO NOTHING",
+        f"CREATE TABLE IF NOT EXISTS {s}.api_keys (id varchar(16) PRIMARY KEY,"
+        f" project varchar(40) NOT NULL REFERENCES {s}.projects (name), name varchar(40) NOT NULL,"
+        " role varchar(16) NOT NULL, token_hash varchar(64) NOT NULL UNIQUE, prefix varchar(12) NOT NULL,"
+        " created_at timestamptz NOT NULL, last_used_at timestamptz, revoked_at timestamptz)",
+        # One active key of a name in a project.
+        f"CREATE UNIQUE INDEX IF NOT EXISTS api_keys_active_name ON {s}.api_keys (project, name)"
+        " WHERE revoked_at IS NULL",
+    ]
+    # A new column is filled for the existing rows, then loses its default: code that forgets the
+    # project must fail, not write into `default`.
+    columns = {
+        "secrets": [("project", "varchar(40)", "'default'"), ("owner", "varchar(32)", "''")],
+        "environments": [("project", "varchar(40)", "'default'")],
+        "sessions": [("project", "varchar(40)", "'default'"), ("created_by", "varchar(32)", "'installation'"),
+                     ("created_by_name", "varchar(40)", "'installation'")],
+    }
+    for table, items in columns.items():
+        for name, kind, default in items:
+            statements.append(f"ALTER TABLE {s}.{table} ADD COLUMN IF NOT EXISTS {name} {kind} NOT NULL DEFAULT {default}")
+            statements.append(f"ALTER TABLE {s}.{table} ALTER COLUMN {name} DROP DEFAULT")
+        statements.append(f"ALTER TABLE {s}.{table} DROP CONSTRAINT IF EXISTS {table}_project_fkey,"
+                          f" ADD CONSTRAINT {table}_project_fkey FOREIGN KEY (project) REFERENCES {s}.projects (name)")
+    statements += [
+        f"ALTER TABLE {s}.secrets DROP CONSTRAINT IF EXISTS secrets_pkey,"
+        " ADD CONSTRAINT secrets_pkey PRIMARY KEY (project, owner, name)",
+        f"ALTER TABLE {s}.environments DROP CONSTRAINT IF EXISTS environments_pkey,"
+        " ADD CONSTRAINT environments_pkey PRIMARY KEY (project, name)",
+        f"CREATE INDEX IF NOT EXISTS sessions_project_created ON {s}.sessions (project, created_at)",
+    ]
+    for statement in statements:
+        conn.execute(text(statement))
+
+
 STEPS: tuple[Step, ...] = (
     Step(1, "tables of Bob OS 0.1", _baseline),
     Step(2, "index on events (type, created_at)", _events_by_type),
+    Step(3, "projects and members", _projects),
 )
 LATEST = STEPS[-1].version
 
 # The tables and columns of step 1, which a pre-0.2 database must have to be adopted.
-BASELINE = {table.name: {c.name for c in table.columns} for table in db.metadata.sorted_tables}
+BASELINE = {table.name: {c.name for c in table.columns} for table in V1.sorted_tables}
 
 
 def _has_table(conn: Connection, name: str) -> bool:
@@ -86,7 +192,7 @@ def _adopt(conn: Connection) -> list[str]:
     if problems:
         raise SchemaError("The existing database cannot be adopted: " + "; ".join(problems)
                           + ". It was made by an unknown version of Bob OS.")
-    db.metadata.create_all(conn)  # only the missing tables
+    V1.create_all(conn)  # only the missing tables
     return notes
 
 
