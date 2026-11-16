@@ -401,13 +401,12 @@ A memory store is a collection of text files in a project. A user attaches store
 
 ### Differences from Claude Managed Agents
 
-- The folder is inside Bob's workspace, at `.bobos/memory/<store>/`, not at `/mnt/memory/`. Bob's file tools refuse paths outside the workspace.
+- The folder is inside Bob's workspace, at `.bobos/memory/<store>/`, not at `/mnt/memory/`. Bob's file tools refuse paths outside the workspace. A test with real Bob 2.1.0 (`research/memory-probe.sh`, 2026-11-16) showed that Bob lists, searches, reads, writes and edits this folder with no approval, although git excludes it.
 - Changes save at turn boundaries, not every 15 seconds.
 - A store is smaller: 2,000 memories and 20 MB, not 10,000 memories.
 
 ### Open points
 
-- **Bob's search.** Git excludes the memory folder, and Bob's search can skip excluded folders. A test with real Bob decides whether the folder works as planned.
 - **Later.** Consolidation of a store, and memory in the console.
 
 ## The `bobos` CLI
