@@ -167,6 +167,7 @@ def isolation(install: Key, b: str, lead: Key, dana: Key, quinn: Key) -> None:
         _same_as_missing(lead, dana, quinn, sid, only_b, env_b, secret_b, mine_b)
         _lists(lead, dana, quinn, sid, only_b, env_b, secret_b, mine_b)
         _apply_same_name(lead, quinn, shared)
+        _start_and_change(lead, quinn, shared, only_b, env_b, secret_b)
         status, answer = install.call("GET", f"/v1/agents/{b}.{only_b}")
         R.check(status == 404 and code_of(answer) == "not_found", C_ISOLATION,
                 "GET /v1/agents/<project B>.<agent> (its internal component id) from project default",
@@ -272,6 +273,35 @@ def _apply_same_name(lead: Key, quinn: Key, shared: str) -> None:
     R.check(status == 200 and (ours or {}).get("version") == 2, C_ISOLATION,
             "project A's agent of the same name (positive control)", "version 2",
             f"{status} version={(ours or {}).get('version')}")
+
+
+def _start_and_change(lead: Key, quinn: Key, own: str, agent: str, env: str, secret: str) -> None:
+    """Start a session with project B's agent or environment, and write B's names, from project A."""
+    starts = [({"agent": agent, "message": "x"}, {"agent": f"sec-none-{RUN}", "message": "x"}, "B's agent"),
+              ({"agent": own, "message": "x", "environment": env},
+               {"agent": own, "message": "x", "environment": f"sec-none-{RUN}"}, "A's agent in B's environment")]
+    for body, missing, label in starts:
+        status, answer = lead.call("POST", "/v1/sessions", body)
+        if status == 200:
+            lead.call("POST", f"/v1/sessions/{answer['id']}/interrupt")
+            lead.call("POST", f"/v1/sessions/{answer['id']}/archive", timeout=120)
+        status2, answer2 = lead.call("POST", "/v1/sessions", missing)
+        R.check((status, code_of(answer)) == (status2, code_of(answer2)) and status == 404, C_ISOLATION,
+                f"start a session with {label} from project A", f"404, as for a missing one ({_answer(status2, answer2)})",
+                _answer(status, answer))
+    before = {x["name"]: x["updated_at"] for x in (quinn.call("GET", "/v1/secrets")[1] or {}).get("secrets", [])}
+    _, env_before = quinn.call("GET", f"/v1/environments/{env}")
+    _ok(lead, "PUT", f"/v1/secrets/{secret}", {"value": "a-project-" + random.token_hex(12)})
+    _ok(lead, "POST", "/v1/environments/apply", {"name": env, "description": "project A"})
+    after = {x["name"]: x["updated_at"] for x in (quinn.call("GET", "/v1/secrets")[1] or {}).get("secrets", [])}
+    R.check(secret in before and before.get(secret) == after.get(secret), C_ISOLATION,
+            "set a project secret in project A with the name of a secret of project B", "B's secret unchanged",
+            "unchanged" if before.get(secret) == after.get(secret) else f"{before.get(secret)} -> {after.get(secret)}")
+    _, env_after = quinn.call("GET", f"/v1/environments/{env}")
+    seen = [((x or {}).get("description"), (x or {}).get("updated_at")) for x in (env_before, env_after)]
+    same = seen[0] == seen[1] and seen[0][0] == "security suite"
+    R.check(same, C_ISOLATION, "apply an environment in project A with the name of an environment of project B",
+            "B's environment unchanged", "unchanged" if same else f"{seen[0]} -> {seen[1]}")
 
 
 # ------------------------------------------------------------ roles and secrets
