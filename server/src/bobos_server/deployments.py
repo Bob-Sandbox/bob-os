@@ -442,14 +442,17 @@ class Deployments:
         """The identity a firing starts its session as: the deployment's owner, if its key still works."""
         if row["owner"] == INSTALLATION:
             return installation(row["project"])
-        k = db.api_keys
+        k, a = db.api_keys, db.admin_keys
+        role = "member"
         with self.engine.connect() as conn:
             key = conn.execute(select(k).where(k.c.id == row["owner"], k.c.project == row["project"])).mappings().first()
+            if key is None:  # an admin key of the installation
+                key, role = conn.execute(select(a).where(a.c.id == row["owner"])).mappings().first(), "admin"
         if key is None or key["revoked_at"] is not None:
             raise ApiError(409, "owner_revoked",
                            f"The key of {row['owner_name']}, who owns this deployment, is revoked. "
                            "Apply the deployment again with a working key, then unpause it.")
-        return Identity(row["project"], key["role"], key["id"], key["name"], False)
+        return Identity(row["project"], role, key["id"], key["name"], False)
 
     def _begin(self, project: str, name: str, trigger: str,
                scheduled_at: datetime | None) -> tuple[dict[str, Any], dict[str, Any]] | None:

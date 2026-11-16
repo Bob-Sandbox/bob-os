@@ -2,7 +2,7 @@ import { createContext, useContext, useId, useRef, useState, type ReactNode } fr
 import { createPortal } from "react-dom";
 import { Link, NavLink } from "react-router";
 import type { Health } from "../lib/api";
-import { canManageKeys, canManageProjects, canSeePlatform, hasMembers, LEGACY_CALLER, type Caller } from "../lib/access";
+import { anyProject, canManageKeys, canManageProjects, canSeePlatform, hasMembers, LEGACY_CALLER, type Caller } from "../lib/access";
 import { useAction, useApi, useAsync } from "../lib/hooks";
 import logoUrl from "../assets/bob-logo.png";
 import { applyTheme, findTheme, savedTheme, themes } from "../theme/themes";
@@ -61,7 +61,7 @@ function ThemeSwitcher() {
 const NEW_PROJECT = "\u0000new";
 const PROJECT_NAME = /^[a-z0-9](?:-?[a-z0-9])*$/;
 
-/** The project list of the installation key: switches the project of the console. */
+/** The project list of the installation key and admin keys: switches the project of the console. */
 function ProjectSwitcher({ caller, onSwitch, inStatusBar = false }: { caller: Caller; onSwitch: (project: string) => void; inStatusBar?: boolean }) {
   const api = useApi();
   const projects = useAsync(() => api.projects(), [caller.project]);
@@ -174,10 +174,12 @@ function StatusBar({ onSignOut, onSwitchProject }: { onSignOut: () => void; onSw
         </BarItem>
       )}
       {hasMembers(caller) && (
-        <BarItem title={caller.installation ? "Installation key" : "Member"}
+        <BarItem title={caller.installation ? "Installation key" : anyProject(caller) ? "Admin" : "Member"}
           info={caller.installation
-            ? "You are signed in with the master key of this installation. It is an admin of every project, and only it creates projects."
-            : `You are signed in as ${caller.member.name}, ${caller.role === "admin" ? "an admin" : "a member"} of this project.`}>
+            ? "You are signed in with the master key of this installation. It can do everything an admin can do."
+            : anyProject(caller)
+              ? `You are signed in as ${caller.member.name}, an admin of this installation. You work in every project.`
+              : `You are signed in as ${caller.member.name}, ${caller.role === "admin" ? "an admin" : "a member"} of this project.`}>
           <BarIcon name={caller.installation ? "key" : "member"} />
           {caller.installation ? "installation key" : `${caller.member.name} · ${caller.role}`}
         </BarItem>

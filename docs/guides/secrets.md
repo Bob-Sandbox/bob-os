@@ -62,7 +62,7 @@ The vault of a [project](projects-and-members.md) has two kinds of secrets:
 
 | Kind | Who sets it | Which sessions use it |
 |---|---|---|
-| Project secret | An admin of the project, without `--mine` | Every session of the project. |
+| Project secret | An admin, without `--mine` | Every session of the project. |
 | Member secret | Each member for themselves, with `--mine` | Only the sessions that this member started. |
 
 Store your own secret with `--mine`. `secrets list --mine` and `secrets delete <NAME> --mine` work the same way:
@@ -76,7 +76,7 @@ At the start of each turn, Bob OS takes each name that the turn needs. It uses t
 A member sees the names of the project secrets, and cannot set or delete them:
 
 ```text
-Error: Only an admin of project payments can set project secrets (set your own with --mine); eve is a member
+Error: Only an admin can set project secrets (set your own with --mine); eve is a member of project payments
 ```
 
 ## Which secrets a sandbox gets

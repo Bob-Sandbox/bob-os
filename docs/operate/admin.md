@@ -24,7 +24,7 @@ Checks the configuration, the database and its schema version, that the vault ke
 
 ```text
 ok    configuration: stack bobos, backend native, sandbox image ghcr.io/bob-sandbox/bobos-sandbox:<version>
-ok    database: reachable, schema version 4, 2 projects, 3 active keys
+ok    database: reachable, schema version 10, 2 projects, 3 active keys, 1 active admin keys
 ok    vault: 2 secrets open with BOBOS_VAULT_KEY
 ok    engine: podman-remote answers
 ok    sandbox image: ghcr.io/bob-sandbox/bobos-sandbox:<version> present, version <version>
@@ -48,22 +48,22 @@ The container's health check. It asks `/v1/health` of the server in the same con
 
 ### `migrate [--wait <seconds>]`
 
-Creates or updates the database schema. It is safe to run again: `schema version 4 (already up to date)`. `--wait` retries while the database does not answer. The bundle's `migrate` service runs it before every server start, so an upgrade migrates the database by itself. Schema version 3 adds [projects and members](../guides/projects-and-members.md): the tables `projects` and `api_keys`, and a project on every secret, environment and session. The migration puts every existing row into the project `default` and loses nothing. Schema version 4 adds the table `deleted_usage`, which keeps the usage of deleted sessions.
+Creates or updates the database schema. It is safe to run again: `schema version 4 (already up to date)`. `--wait` retries while the database does not answer. The bundle's `migrate` service runs it before every server start, so an upgrade migrates the database by itself. Schema version 3 adds [projects and members](../guides/projects-and-members.md): the tables `projects` and `api_keys`, and a project on every secret, environment and session. The migration puts every existing row into the project `default` and loses nothing. Schema version 4 adds the table `deleted_usage`, which keeps the usage of deleted sessions. Schema version 10 adds the table `admin_keys`, and turns each project key with the role `admin` into a `member`: an admin is now a key of the whole installation. Create new admin keys for the people who need them.
 
 ### `token create`
 
 Prints a new API token, for example `bobos_<43 characters>`. It does not change the running server: you put the value in `.env`.
 
-### `key create --project <name> --name <name> --role <admin|member>`
+### `admin create --name <name>`
 
-Creates a key of a project and prints its token once, on stdout. Use it for the first admin of a project when no installation key is at hand. The project must exist and not be archived. The message goes to stderr:
+Creates an admin key of the installation and prints its token once, on stdout. Use it for the first admin. An admin works in every project, creates projects, and creates the keys of other admins and members. The message goes to stderr:
 
 ```text
-created key key_3f9a1c2b7d4e (admin) named dana in project payments; the token is shown only now:
+created admin key adm_9b1e0c4d2a7f named dana; the token is shown only now:
 bobos_...
 ```
 
-Give the token to the member, who logs in with `bobos login <url>`.
+Give the token to the admin, who logs in with `bobos login <url>`. An admin who is already logged in creates more admins with `bobos admins create <name>`.
 
 ### `vault create-key`
 
@@ -77,7 +77,7 @@ Encrypts every secret again with a new key, in one transaction. `-` reads the ke
 
 Write and read everything Bob OS keeps in the database: projects, keys, agents, environments, secrets, sessions and events (the Postgres schemas `bobos` and `agno`), in the `pg_dump` custom format. `-` means stdout or stdin. See [Back up and restore](#back-up-and-restore).
 
-`token create`, `key create` and `vault create-key` are the only commands that print a secret.
+`token create`, `admin create` and `vault create-key` are the only commands that print a secret.
 
 ## Upgrade
 

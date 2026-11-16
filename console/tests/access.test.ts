@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Api } from "../src/lib/api";
 import {
-  canManageKeys, canManageProjects, canSeePlatform, deleteBlock, deploymentBlock, environmentBlock, hasMembers, LEGACY_CALLER, loadCaller,
+  anyProject, canManageKeys, canManageProjects, canSeePlatform, deleteBlock, deploymentBlock, hasMembers, LEGACY_CALLER, loadCaller,
   messageBlock, projectSecretBlock, pushBlock, startedBy, steerBlock, type Caller,
 } from "../src/lib/access";
 
@@ -19,10 +19,13 @@ function server(answer: (project: string | undefined) => [number, unknown], call
 
 const err = (code: string, message = code) => ({ error: { code, message } });
 const dana: Caller = { project: "payments", role: "member", member: { id: "key_dana", name: "dana" }, installation: false, legacy: false };
-const lee: Caller = { ...dana, role: "admin", member: { id: "key_lee", name: "lee" } };
+/** An admin key: role admin in every project. */
+const lee: Caller = { ...dana, role: "admin", member: { id: "adm_lee", name: "lee" }, scope: "installation" };
+/** A project admin of an older server: no scope, bound to its project. */
+const oldAdmin: Caller = { ...dana, role: "admin", member: { id: "key_old", name: "old" } };
 const install: Caller = { ...dana, role: "admin", member: { id: "installation", name: "installation" }, installation: true };
+const byLee = { created_by: { id: "adm_lee", name: "lee" } };
 const byDana = { created_by: { id: "key_dana", name: "dana" } };
-const byLee = { created_by: { id: "key_lee", name: "lee" } };
 
 describe("loadCaller", () => {
   it("reads /v1/me and keeps the project header of the installation key", async () => {
@@ -44,6 +47,14 @@ describe("loadCaller", () => {
     expect(c.project).toBe("default");
     expect(api.project).toBeUndefined();
     expect(calls.map((c) => c.headers["X-Bobos-Project"])).toEqual(["gone", undefined]);
+  });
+
+  it("keeps the project header of an admin key", async () => {
+    const api = new Api("t", "", server((p) => [200, { ...lee, project: p ?? "default", legacy: undefined }]));
+    api.project = "payments";
+    const c = await loadCaller(api);
+    expect(c).toMatchObject({ project: "payments", role: "admin", installation: false, scope: "installation" });
+    expect(api.project).toBe("payments");
   });
 
   it("drops the header for a project key", async () => {
@@ -108,17 +119,17 @@ describe("what a caller may do", () => {
     expect(steerBlock(dana, {})).toBeUndefined();
   });
 
-  it("keeps environments and project secrets for admins", () => {
-    expect(environmentBlock(dana)).toBe("Only an admin can change environments.");
-    expect(environmentBlock(lee)).toBeUndefined();
+  it("keeps project secrets for admins", () => {
     expect(projectSecretBlock(dana)).toBe("An admin sets project secrets.");
+    expect(projectSecretBlock(lee)).toBeUndefined();
     expect(projectSecretBlock(install)).toBeUndefined();
   });
 
-  it("shows Members to admins, projects and Platform to the installation key, and nothing new on an older server", () => {
+  it("shows Members to admins, projects and Platform to admin keys and the installation key, and nothing new on an older server", () => {
     expect([canManageKeys(dana), canManageKeys(lee), canManageKeys(install)]).toEqual([false, true, true]);
-    expect([canManageProjects(lee), canManageProjects(install)]).toEqual([false, true]);
-    expect([canSeePlatform(lee), canSeePlatform(install)]).toEqual([false, true]);
+    expect([anyProject(dana), anyProject(lee), anyProject(oldAdmin), anyProject(install)]).toEqual([false, true, false, true]);
+    expect([canManageProjects(dana), canManageProjects(lee), canManageProjects(oldAdmin), canManageProjects(install)]).toEqual([false, true, false, true]);
+    expect([canSeePlatform(dana), canSeePlatform(lee), canSeePlatform(oldAdmin), canSeePlatform(install)]).toEqual([false, true, false, true]);
     expect(hasMembers(LEGACY_CALLER)).toBe(false);
     expect(canManageKeys(LEGACY_CALLER)).toBe(false);
     expect(canManageProjects(LEGACY_CALLER)).toBe(false);

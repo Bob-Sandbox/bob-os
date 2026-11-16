@@ -545,7 +545,20 @@ async def test_owner_roles_and_revoked_owner(database_url):
         # Applying it again makes the applier the owner.
         r = (await ada.post("/v1/deployments/apply", json=DEPLOYMENT)).json()
         assert r["action"] == "update" and r["changes"] == ["owner"]
-        assert (await ada.get("/v1/deployments/nightly-review")).json()["owner"]["name"] == "ada"
+        assert (await ada.get("/v1/deployments/nightly-review")).json()["owner"] == {"id": ada_key["id"], "name": "ada"}
+        # An admin key owns it: the firing starts the session as that admin.
+        await ada.put("/v1/me/secrets/BOB_API_KEY", json={"value": "ada-key-1234567"})
+        assert (await ada.post("/v1/deployments/nightly-review/unpause")).json()["state"] == "active"
+        due(client)
+        [run] = await fire(client)
+        assert run["error"] is None, run
+        session = await wait_idle(ada, run["session_id"])
+        assert session["created_by"] == {"id": ada_key["id"], "name": "ada"}
+        # The admin key is revoked: the next firing fails.
+        assert (await inst.delete(f"/v1/admins/{ada_key['id']}")).status_code == 204
+        due(client)
+        [run] = await fire(client)
+        assert run["error"]["code"] == "owner_revoked" and "ada" in run["error"]["message"]
 
 
 async def test_the_poller_fires_by_itself(database_url):
@@ -629,7 +642,8 @@ def test_migration_6_turns_json_null_into_sql_null(database_url, monkeypatch):
                           " 'a', 1, 'default', 'null', 'idle', '[]', 0, '{}', 0, 0, 'null', now(), now())"))
     monkeypatch.undo()
     assert migrations.migrate(engine) == ["6: SQL NULL for empty JSON values", "7: context of a deployment",
-                                       "8: memory stores", "9: source of a forked session"]
+                                       "8: memory stores", "9: source of a forked session",
+                                       "10: admin keys of the installation"]
     with engine.connect() as conn:
         for table, column in migrations.NULLABLE_JSON:
             assert conn.execute(text(f"SELECT count(*) FROM bobos.{table} WHERE jsonb_typeof({column}) = 'null'")).scalar() == 0

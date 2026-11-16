@@ -30,10 +30,10 @@ Contents: starting the stack, connecting, permissions, sessions, memory stores, 
 
 | Message | Cause and fix |
 |---|---|
-| `Only an admin of project <project> can <action>; <name> is a member` | The action needs `admin`: environments, project secrets or keys. Ask an admin. For your own secret, add `--mine`. |
+| `Only an admin can <action>; <name> is a member of project <project>` | The action needs `admin`: project secrets, keys or projects. Ask an admin. For your own secret, add `--mine`. |
 | `Only <name>, who started this session, can send messages to it` | Only the starter can send or push. Start your own session. |
 | `Only <name>, who started this session, or an admin can ...` | Interrupt, approvals and archive need the starter or an admin. |
-| `Only the installation key can create projects` | Ask the operator. |
+| `A project key is always a member` | `bobos keys create` makes member keys only. An admin creates an admin with `bobos admins create <name>`. |
 | `This key belongs to project '<project>', not '<other>'` | A project key named another project through `--project`, `BOBOS_PROJECT_NAME` or the server entry. Leave the project out. |
 | `Project '<name>' not found` | The project does not exist or is archived. `bobos projects list`. |
 | `bobos whoami` shows `installation` unexpectedly | `BOBOS_API_TOKEN` is set in the shell and replaces the stored key. The user unsets it. |

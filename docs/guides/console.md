@@ -16,9 +16,9 @@ Your browser opens the console, signed in with the API token of the current serv
 
 `bobos console --print` prints the URL instead. The URL contains the token: do not share it. You can load that URL in a tab where the console is already open: the console signs in with the new token. For another local stack add `--stack <name>`, and for another server `--server <name>`.
 
-Without the CLI, open `<server-url>/console/` and paste the token when the console asks for it: the installation key or your project key (see [Projects and members](projects-and-members.md)). **Sign out**, at the bottom right, removes the token from the tab.
+Without the CLI, open `<server-url>/console/` and paste the token when the console asks for it: the installation key, your admin key or your project key (see [Projects and members](projects-and-members.md)). **Sign out**, at the bottom right, removes the token from the tab.
 
-The status bar at the bottom shows, from left to right: the health of the server, its version, the project, who you are (your member name and role, or `installation key`), the stack, and the sandbox backend. Each item has an icon and a tooltip. With the installation key, a click on the project opens the list of projects, and you switch the project there.
+The status bar at the bottom shows, from left to right: the health of the server, its version, the project, who you are (your member name and role, or `installation key`), the stack, and the sandbox backend. Each item has an icon and a tooltip. With an admin key or the installation key, a click on the project opens the list of projects, and you switch the project there.
 
 ## Home
 
@@ -78,7 +78,7 @@ The two are views of the same agent: switch at any time, and the other view show
 
 ![The Environments page](../images/console-environments.png)
 
-**Create environment** opens the new-environment page, for an admin. As for agents, **Fill in a form** and **Template or file** are two views of the same environment:
+**Create environment** opens the new-environment page. As for agents, **Fill in a form** and **Template or file** are two views of the same environment:
 
 - The form has **General** (the name and a description), **Networking** (**Unrestricted**, or **Limited** with the allowed hosts, one per line), **Packages** (apt, pip and npm), **Variables and secrets**, and **Base image**.
 - **Template or file** starts from an example (`python-dev`, `node-gh`, or a short starter) or from your own `.yaml` file, and shows the YAML that `bobos apply` reads.
@@ -117,15 +117,15 @@ The page has two lists. **My secrets** are your member secrets: only the session
 
 ## Members
 
-**Members** is for an admin of the project. It lists the keys of the project with their role, prefix, last use and status. **New key** asks for a name and a role. The console shows the token once, with **Copy**, and the `bobos login` command for the member. **Revoke** stops a key at once; its sessions and secrets stay.
+**Members** is for an admin. It lists the keys of the project with their role, prefix, last use and status. **New key** asks for a name; the new key is a member of the project. Admin keys are made with `bobos admins create`. The console shows the token once, with **Copy**, and the `bobos login` command for the member. **Revoke** stops a key at once; its sessions and secrets stay.
 
 ## Projects
 
-With the installation key, the menu has a **Project** list. It switches the console to another project. The browser tab keeps the choice. **New project…** at the end of the list creates a project. With a project key, the console works in that key's project and has no list.
+With an admin key or the installation key, the menu has a **Project** list. It switches the console to another project. The browser tab keeps the choice. **New project…** at the end of the list creates a project. With a project key, the console works in that key's project and has no list.
 
 ## Platform
 
-**Platform** is shown only with the installation key. It shows the server's status: API address, health, database, engine, version, sandbox image and backend, as `bobos status` does.
+**Platform** is shown only with an admin key or the installation key. It shows the server's status: API address, health, database, engine, version, sandbox image and backend, as `bobos status` does.
 
 ## What the console cannot do
 

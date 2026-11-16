@@ -2,7 +2,7 @@
 
 Contents: keys, package rules, limits, the `default` environment, the image, statuses, network, custom base images, commands, errors.
 
-An environment is a YAML file. One environment serves many agents and repositories, because the repository belongs to the session. Applying, rebuilding and archiving environments needs the admin role.
+An environment is a YAML file. One environment serves many agents and repositories, because the repository belongs to the session. Every member of the project can apply, rebuild and archive environments.
 
 ## Keys
 

@@ -69,7 +69,7 @@ export function watchTokenHash(onToken: (token: string) => void): () => void {
 
 const PROJECT_KEY = "bobos.console.project";
 
-/** The project chosen in this tab with the installation key, kept like the token. */
+/** The project chosen in this tab with the installation key or an admin key, kept like the token. */
 export function readProject(): string | undefined {
   try {
     return sessionStorage.getItem(PROJECT_KEY) || undefined;

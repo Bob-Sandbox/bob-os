@@ -1,29 +1,54 @@
 # Projects and members
 
-One Bob OS installation can serve several teams. Each team works in its own project. This guide creates a project for a payments team, gives a key to its members `dana` and `eve`, and shows who can do what.
+One Bob OS installation can serve several teams. Each team works in its own project. This guide creates a project for a payments team, makes `dana` an admin, gives a key to the member `eve`, and shows who can do what.
 
-You need a running Bob OS, the `bobos` CLI, and the installation key: the token in the server setting `BOBOS_API_TOKEN`. `bobos local up` and `bobos login` with that token store it for the CLI.
+You need a running Bob OS, the `bobos` CLI, and an admin key or the installation key. The installation key is the token in the server setting `BOBOS_API_TOKEN`. `bobos local up` and `bobos login` with that token store it for the CLI.
 
-## Projects, members and keys
+## Projects, admins and members
 
 A **project** is a separate workspace inside an installation. It has its own agents, environments, secrets, sessions and usage. A key of one project cannot see anything of another project.
 
-A **member** is an API key of a project. The key has a name, for example `dana`, and a role: `admin` or `member`. There are no user accounts and no passwords. The key is the member.
+There are two roles, and each person has their own named key:
 
-The **installation key** manages the projects. It can act as an admin in any project. The project `default` always exists. With the installation key and no project chosen, you work in `default`.
+- An **admin** has a key of the whole installation. An admin creates and archives projects, creates and revokes keys, sets project secrets, and works in any project.
+- A **member** has a key of one project, for example `eve`. A member works only in that project.
+
+There are no user accounts and no passwords. The key is the person.
+
+The **installation key** can do everything an admin can do. The operator uses it to start, for example to create the first admin. The project `default` always exists. With an admin key or the installation key and no project chosen, you work in `default`.
 
 ```mermaid
 flowchart LR
-    I["Installation key"] -->|manages| P["Project payments"]
-    I -->|manages| D["Project default"]
-    P --> A["Agents, environments, secrets, sessions"]
-    P --> K1["Key dana (admin)"]
-    P --> K2["Key eve (member)"]
+    I["Installation key"] -->|creates| A["Admin dana"]
+    A -->|manages| P["Project payments"]
+    A -->|manages| D["Project default"]
+    P --> T["Agents, environments, secrets, sessions"]
+    P --> K["Key eve (member)"]
 ```
+
+## Create an admin
+
+With the installation key, create an admin key for `dana`:
+
+```bash
+bobos admins create dana
+```
+
+The command prints the token once, and the login command for the new admin:
+
+```text
+Success: Created admin key adm_9b1e0c4d2a7f for dana. The token is shown only this once:
+bobos_...
+
+Give it to dana. They log in with:
+  bobos login https://bobos.example.com --name team --token-stdin
+```
+
+An admin can also create other admins. Each admin has their own key, so you can revoke one admin alone, and the usage shows who did what. The operator can create the first admin without the API: see [bobos-admin](../operate/admin.md#admin-create---name-name).
 
 ## Create a project
 
-Create the project with the installation key:
+As an admin, create the project:
 
 ```bash
 bobos projects create payments --description "Payments team"
@@ -47,14 +72,13 @@ Success: Server "team" now works in the project payments.
 
 ## Create a key for each member
 
-Create a key for `dana` as an admin, and one for `eve` as a member:
+Create a key for `eve` in the project:
 
 ```bash
-bobos keys create dana --role admin
 bobos keys create eve
 ```
 
-The default role is `member`. Each command prints the token once, and the login command for the new member:
+A project key is always a member. The command prints the token once, and the login command for the new member:
 
 ```text
 Success: Created key key_9c38a2ac6e3d for eve (member) in the project payments. The token is shown only this once:
@@ -64,9 +88,9 @@ Give it to eve. They log in with:
   bobos login https://bobos.example.com --name team-payments --token-stdin
 ```
 
-Give each token to its member through a secure channel, for example a password manager. Bob OS keeps only a hash of the token, so nobody can show it again. If a token is lost, revoke the key and create a new one.
+Give each token to its person through a secure channel, for example a password manager. Bob OS keeps only a hash of the token, so nobody can show it again. If a token is lost, revoke the key and create a new one.
 
-In the console, the **Members** page does the same with **New key**.
+In the console, the **Members** page creates member keys with **New key**.
 
 ## The member logs in
 
@@ -82,15 +106,19 @@ Success: Logged in to https://bobos.example.com as server "team-payments" (versi
 
 The CLI stores the project of the key, so the member needs no `projects use`. A project key works only in its own project.
 
+An admin logs in the same way. The CLI stores no project for an admin key: the admin works in `default` and chooses another project with `bobos projects use`.
+
 ## The member stores their Bob API key
 
-A turn runs with the Bob API key of the member who started the session, so each member pays for their own sessions. The member stores their own key with `--mine`:
+A turn runs with the Bob API key of the person who started the session, so each person pays for their own sessions. The member stores their own key with `--mine`:
 
 ```bash
 bobos secrets set BOB_API_KEY --mine
 ```
 
-A secret set with `--mine` is a member secret. Only the sessions that this member starts use it. An admin can instead set one project `BOB_API_KEY` for every member, without `--mine`. When a name exists as both, the member secret wins. See [Secrets](secrets.md#project-secrets-and-member-secrets).
+A secret set with `--mine` is a member secret. Only the sessions that this person starts use it. An admin can instead set one project `BOB_API_KEY` for every member, without `--mine`. When a name exists as both, the member secret wins. See [Secrets](secrets.md#project-secrets-and-member-secrets).
+
+An admin's member secrets belong to one project: an admin who works in two projects stores `--mine` secrets in each.
 
 ## The member starts a session
 
@@ -112,18 +140,22 @@ bobos sessions start hello -m "Say hello"
 
 | Action | `member` | `admin` |
 |---|---|---|
-| See agents, environments, project secret names, usage and status | yes | yes |
+| See agents, environments, project secret names, usage and status | yes, in their project | yes, in every project |
 | See every session of the project, with its events and result | yes | yes |
 | Apply and archive agents | yes | yes |
-| Apply, rebuild and archive environments | no | yes |
+| Apply, rebuild and archive environments | yes | yes |
 | Set and delete project secrets | no | yes |
 | Set, list and delete their own member secrets | yes | yes |
 | Start a session | yes | yes |
 | Send a message to a session, or push its branch | only their own sessions | only their own sessions |
 | Interrupt a session, answer its approvals, archive it, stop its sandbox | only their own sessions | every session |
-| List, create and revoke the keys of the project | no | yes |
+| List, create and revoke the member keys of a project | no | yes |
+| Create and archive projects; see every project | no | yes |
+| List, create and revoke admin keys | no | yes |
 
-Only the member who started a session can send it a message, also when the other person is an admin or holds the installation key. A message starts a turn, and the turn would spend the starter's Bob credits. The refusal names the starter:
+The installation key can do everything that an admin can do.
+
+Only the person who started a session can send it a message, also when the other person is an admin or holds the installation key. A message starts a turn, and the turn would spend the starter's Bob credits. The refusal names the starter:
 
 ```text
 Error: Only eve, who started this session, can send messages to it: a turn uses that member's Bob API key.
@@ -131,19 +163,19 @@ Error: Only eve, who started this session, can send messages to it: a turn uses 
 
 ## See the cost of each member
 
-`bobos usage` shows the sessions, turns and cost of the project. The `MEMBER` table gives them for each member who started sessions:
+`bobos usage` shows the sessions, turns and cost of the project. The `MEMBER` table gives them for each person who started sessions, admins included:
 
 ```text
   MEMBER   SESSIONS   TURNS   COST
  ───────────────────────────────────
-  dana     1          2       $0.00
+  eve      1          2       $0.00
 ```
 
 In the console, the **Cost per member** card of the **Usage** page shows the same.
 
-## Remove a member
+## Remove a member or an admin
 
-List the keys of the project, then revoke the member's key by its id:
+As an admin, list the keys of the project, then revoke the member's key by its id:
 
 ```bash
 bobos keys list
@@ -158,11 +190,13 @@ The key stops working at once. An open event stream of that key ends within abou
 
 A new key with the same name is a new member. It does not get the old member's sessions or member secrets.
 
-To close a whole project, archive it with the installation key: `bobos projects archive payments`. Every key of the project stops working. Its data stays in the database. The project `default` cannot be archived.
+To remove an admin, use `bobos admins list` and `bobos admins revoke <id>`. The admin key stops working at once, in every project.
+
+To close a whole project, archive it as an admin: `bobos projects archive payments`. Every member key of the project stops working. Its data stays in the database. The project `default` cannot be archived.
 
 ## Check it works
 
-As dana, show who you are:
+As eve, show who you are:
 
 ```bash
 bobos whoami
@@ -171,18 +205,20 @@ bobos whoami
 ```text
 Server:   team-payments · https://bobos.example.com
 Project:  payments
-Role:     admin
-Member:   dana
-Key:      a key of the project (key_3f9a1c2b7d4e)
+Role:     member
+Member:   eve
+Key:      a key of the project (key_9c38a2ac6e3d)
 ```
+
+As dana, the same command shows `Role: admin` and `Key: an admin key (adm_9b1e0c4d2a7f)`.
 
 If `Member` shows `installation`, the variable `BOBOS_API_TOKEN` is set in your shell and replaces the stored key. Unset it.
 
-As the admin, `bobos keys list` shows a `LAST USED` time for each key that has made a call.
+As an admin, `bobos keys list` and `bobos admins list` show a `LAST USED` time for each key that has made a call.
 
 ## Next steps
 
 - [Secrets](secrets.md): project secrets, member secrets and redaction.
 - [The console](console.md): the Members page and the project list.
-- [Security](../security.md#the-installation-key-and-project-keys): what a project separates and what it does not.
-- [CLI reference](../reference/cli.md#projects-and-keys): every option of `projects` and `keys`.
+- [Security](../security.md#the-installation-key-admin-keys-and-project-keys): what a project separates and what it does not.
+- [CLI reference](../reference/cli.md#projects-and-keys): every option of `projects`, `keys` and `admins`.

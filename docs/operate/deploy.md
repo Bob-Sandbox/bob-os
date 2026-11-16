@@ -139,7 +139,7 @@ Back up the database from now on; see [bobos-admin](admin.md#back-up-and-restore
 
 ### Give a user access
 
-A user needs the server's URL and a token. The token in `BOBOS_API_TOKEN` of `.env` is the installation key: it manages the projects and can act in all of them. Keep it for the operators. Give each other person a key of their team's project, made with `bobos keys create`; see [Projects and members](../guides/projects-and-members.md). Give a token through a secure channel. On their own machine, with Node 22 or later, the user installs the CLI from the release, logs in, and stores their own Bob API key, which their sessions use:
+A user needs the server's URL and a token. The token in `BOBOS_API_TOKEN` of `.env` is the installation key: it can do everything an admin can do. Keep it for the operators. Give each admin their own admin key, made with `bobos admins create` (or `bobos-admin admin create` for the first one). Give each other person a key of their team's project, made with `bobos keys create`; see [Projects and members](../guides/projects-and-members.md). Give a token through a secure channel. On their own machine, with Node 22 or later, the user installs the CLI from the release, logs in, and stores their own Bob API key, which their sessions use:
 
 ```bash
 gh release download --repo Bob-Sandbox/bob-os --pattern 'bobos-*.tgz'
@@ -152,7 +152,7 @@ bobos secrets set BOB_API_KEY --mine
 
 Until you finish Part 2, the API listens only on `127.0.0.1` of the server. To test before that, install the CLI on the server too and run `bobos login http://127.0.0.1:7700`.
 
-Everyone with a key of a project sees every agent, session and secret name of that project. To remove one person, revoke their key with `bobos keys revoke`. To change the installation key, see [bobos-admin](admin.md#rotate-the-installation-key).
+Everyone with a key of a project sees every agent, session and secret name of that project. To remove one person, revoke their key with `bobos keys revoke`, or `bobos admins revoke` for an admin. To change the installation key, see [bobos-admin](admin.md#rotate-the-installation-key).
 
 ## Part 2: hardening
 

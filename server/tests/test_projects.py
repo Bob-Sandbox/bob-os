@@ -1,5 +1,5 @@
-"""Projects and members (docs/PROJECTS.md): who a call is from, the roles, the isolation of
-projects on every route, member secrets, and schema version 3. Postgres and the fake runner."""
+"""Projects, members and admins (docs/PROJECTS.md): who a call is from, the roles, the isolation
+of projects on every route, member secrets, and schema versions 3 and 9. Postgres and the fake runner."""
 
 from __future__ import annotations
 
@@ -27,12 +27,14 @@ def as_key(client, token: str, project: str | None = None) -> httpx.AsyncClient:
 
 
 async def make_project(client, name: str = "payments"):
-    """A project with an admin `ada` and a member `dana`: (installation client, ada, dana, ada key, dana key)."""
+    """A project with a member `dana`, and an admin `ada` (an admin key of the installation) who
+    works in it: (installation client, ada, dana, ada key, dana key). The clients of the
+    installation key and of ada send `X-Bobos-Project: <name>`."""
     assert (await client.post("/v1/projects", json={"name": name})).status_code == 200
     inst = as_key(client, TOKEN, name)
-    ada = (await inst.post("/v1/keys", json={"name": "ada", "role": "admin"})).json()
+    ada = (await client.post("/v1/admins", json={"name": "ada"})).json()
     dana = (await inst.post("/v1/keys", json={"name": "dana", "role": "member"})).json()
-    return inst, as_key(client, ada["token"]), as_key(client, dana["token"]), ada, dana
+    return inst, as_key(client, ada["token"], name), as_key(client, dana["token"]), ada, dana
 
 
 def error(response, status: int, code: str) -> str:
@@ -44,17 +46,25 @@ def error(response, status: int, code: str) -> str:
 # -- who a call is from ----------------------------------------------------------------
 
 
-async def test_identity_of_the_installation_key_and_of_project_keys(database_url):
+async def test_identity_of_the_installation_key_of_admin_keys_and_of_project_keys(database_url):
     async with running_app(make_settings(database_url)) as client:
         assert (await client.get("/v1/me")).json() == {
             "project": "default", "role": "admin", "member": {"id": "installation", "name": "installation"},
-            "installation": True}
+            "installation": True, "scope": "installation"}
         error(await as_key(client, TOKEN, "nope").get("/v1/me"), 404, "project_not_found")
         inst, ada, dana, ada_key, dana_key = await make_project(client)
         assert (await inst.get("/v1/me")).json()["project"] == "payments"
         me = (await dana.get("/v1/me")).json()
         assert me == {"project": "payments", "role": "member", "member": {"id": dana_key["id"], "name": "dana"},
-                      "installation": False}
+                      "installation": False, "scope": "project"}
+        # An admin key: role admin in the project of the header, else in default.
+        assert (await ada.get("/v1/me")).json() == {
+            "project": "payments", "role": "admin", "member": {"id": ada_key["id"], "name": "ada"},
+            "installation": False, "scope": "installation"}
+        assert (await as_key(client, ada_key["token"]).get("/v1/me")).json()["project"] == "default"
+        error(await as_key(client, ada_key["token"], "nope").get("/v1/me"), 404, "project_not_found")
+        assert ada_key["id"].startswith("adm_") and len(ada_key["id"]) == 16 and ada_key["role"] == "admin"
+        assert ada_key["token"].startswith("bobos_") and ada_key["prefix"] == ada_key["token"][:12]
         assert dana_key["id"].startswith("key_") and len(dana_key["id"]) == 16
         assert dana_key["token"].startswith("bobos_") and dana_key["prefix"] == dana_key["token"][:12]
         # The header of a project key must name its own project.
@@ -64,16 +74,27 @@ async def test_identity_of_the_installation_key_and_of_project_keys(database_url
         # Only the hash is stored, and the token is never returned again.
         with client.app.state.bobos.engine.connect() as conn:
             stored = conn.execute(text("SELECT * FROM bobos.api_keys")).mappings().all()
+            stored_admins = conn.execute(text("SELECT * FROM bobos.admin_keys")).mappings().all()
         assert dana_key["token"] not in json.dumps([dict(r) for r in stored], default=str)
         assert hashlib.sha256(dana_key["token"].encode()).hexdigest() in [r["token_hash"] for r in stored]
-        listed = (await ada.get("/v1/keys")).text
+        assert ada_key["token"] not in json.dumps([dict(r) for r in stored_admins], default=str)
+        assert hashlib.sha256(ada_key["token"].encode()).hexdigest() in [r["token_hash"] for r in stored_admins]
+        listed = (await ada.get("/v1/keys")).text + (await ada.get("/v1/admins")).text
         assert dana_key["token"] not in listed and ada_key["token"] not in listed and '"token"' not in listed
+        # A project key is a member, whatever its stored role says.
+        with client.app.state.bobos.engine.begin() as conn:
+            conn.execute(text("UPDATE bobos.api_keys SET role = 'admin'"))
+        assert (await dana.get("/v1/me")).json()["role"] == "member"
+        error(await as_key(client, dana_key["token"], "default").get("/v1/me"), 403, "wrong_project")
 
 
 async def test_last_used_at_is_written_at_most_once_a_minute(database_url):
     async with running_app(make_settings(database_url)) as client:
         inst, ada, dana, _, dana_key = await make_project(client)
-        assert [k["last_used_at"] for k in (await inst.get("/v1/keys")).json()["keys"]] == [None, None]
+        assert [k["last_used_at"] for k in (await inst.get("/v1/keys")).json()["keys"]] == [None]
+        assert [k["last_used_at"] for k in (await inst.get("/v1/admins")).json()["admins"]] == [None]
+        await ada.get("/v1/me")
+        assert (await inst.get("/v1/admins")).json()["admins"][0]["last_used_at"] is not None
         await dana.get("/v1/me")
         first = {k["name"]: k["last_used_at"] for k in (await inst.get("/v1/keys")).json()["keys"]}["dana"]
         assert first is not None
@@ -90,26 +111,30 @@ async def test_revoked_keys_and_keys_of_archived_projects_stop_at_once(database_
         assert (await ada.delete(f"/v1/keys/{dana_key['id']}")).status_code == 204  # again: still revoked
         error(await ada.delete("/v1/keys/key_000000000000"), 404, "not_found")
         keys = (await ada.get("/v1/keys")).json()["keys"]
-        assert [(k["name"], k["revoked_at"] is None) for k in keys] == [("ada", True), ("dana", False)]
+        assert [(k["name"], k["revoked_at"] is None) for k in keys] == [("dana", False)]
         # A revoked name can be used again.
-        assert (await ada.post("/v1/keys", json={"name": "dana", "role": "member"})).status_code == 200
-        assert (await client.get("/v1/projects/payments")).json()["members"] == 2
+        new_dana = (await ada.post("/v1/keys", json={"name": "dana", "role": "member"})).json()
+        assert (await client.get("/v1/projects/payments")).json()["members"] == 1
         archived = (await client.post("/v1/projects/payments/archive")).json()
         assert archived["archived"] is True and archived["name"] == "payments"
         assert archived["members"] == 0  # its keys do not work any more
-        error(await ada.get("/v1/me"), 401, "unauthorized")
+        error(await as_key(client, new_dana["token"]).get("/v1/me"), 401, "unauthorized")
+        # An admin works in other projects, but not in an archived one.
+        error(await ada.get("/v1/me"), 404, "project_not_found")
+        assert (await as_key(client, ada_key["token"]).get("/v1/me")).status_code == 200
         error(await inst.get("/v1/me"), 404, "project_not_found")
         # The data stays.
         with client.app.state.bobos.engine.connect() as conn:
-            assert conn.execute(text("SELECT count(*) FROM bobos.api_keys WHERE project = 'payments'")).scalar() == 3
+            assert conn.execute(text("SELECT count(*) FROM bobos.api_keys WHERE project = 'payments'")).scalar() == 2
 
 
-async def test_agentos_routes_are_for_the_installation_key_only(database_url):
+async def test_agentos_routes_are_for_admins_only(database_url):
     async with running_app(make_settings(database_url)) as client:
         _, ada, dana, _, _ = await make_project(client)
         assert (await client.get("/agents")).status_code == 200
+        assert (await ada.get("/agents")).status_code == 200
         for path in ("/agents", "/components", "/config", "/info", "/agents/x"):
-            assert (await ada.get(path)).status_code == 404, path
+            assert (await dana.get(path)).status_code == 404, path
         for path in ("/health", "/openapi.json", "/docs"):
             assert (await dana.get(path)).status_code == 200, path
 
@@ -128,11 +153,17 @@ async def test_projects_api(database_url):
         assert [p["name"] for p in (await client.get("/v1/projects")).json()["projects"]] == [
             "a" * 40, "default", "payments"]
         assert [p["name"] for p in (await dana.get("/v1/projects")).json()["projects"]] == ["payments"]
-        assert (await dana.get("/v1/projects/payments")).json()["members"] == 2
+        assert (await dana.get("/v1/projects/payments")).json()["members"] == 1
         error(await dana.get("/v1/projects/default"), 404, "project_not_found")
         error(await client.get("/v1/projects/nope"), 404, "project_not_found")
-        assert "installation key" in error(await ada.post("/v1/projects", json={"name": "x"}), 403, "forbidden")
-        error(await ada.post("/v1/projects/payments/archive"), 403, "forbidden")
+        assert error(await dana.post("/v1/projects", json={"name": "x"}), 403, "forbidden") == (
+            "Only an admin can create projects; dana is a member of project payments")
+        error(await dana.post("/v1/projects/payments/archive"), 403, "forbidden")
+        # An admin key manages projects as the installation key does.
+        assert (await ada.post("/v1/projects", json={"name": "x"})).status_code == 200
+        assert len((await ada.get("/v1/projects")).json()["projects"]) == 4
+        assert (await ada.get("/v1/projects/default")).status_code == 200
+        assert (await ada.post("/v1/projects/x/archive")).json()["archived"] is True
         error(await client.post("/v1/projects/default/archive"), 409, "default_project")
         error(await client.post("/v1/projects/nope/archive"), 404, "project_not_found")
         # Every project has its default environment.
@@ -156,19 +187,77 @@ async def test_keys_api_rules(database_url):
         for name in ("installation", "bobos", "Installation", "", "a b", "x" * 41, "a/b"):
             error(await ada.post("/v1/keys", json={"name": name, "role": "member"}), 422, "invalid_name")
         error(await ada.post("/v1/keys", json={"name": "eve", "role": "owner"}), 422, "invalid_request")
+        # A project key is always a member: an admin is a key of the installation.
+        for who in (ada, inst):
+            message = error(await who.post("/v1/keys", json={"name": "eve", "role": "admin"}), 422, "invalid_request")
+            assert "bobos admins create" in message
         error(await ada.post("/v1/keys", json={"name": "dana", "role": "member"}), 409, "key_exists")
         eve = (await ada.post("/v1/keys", json={"name": "eve.2_x-y"})).json()
         assert eve["role"] == "member" and set(eve) == {"id", "name", "role", "prefix", "created_at", "last_used_at",
                                                         "revoked_at", "token"}
-        for call in (dana.get("/v1/keys"), dana.post("/v1/keys", json={"name": "z", "role": "admin"}),
+        for call in (dana.get("/v1/keys"), dana.post("/v1/keys", json={"name": "z", "role": "member"}),
                      dana.delete(f"/v1/keys/{eve['id']}")):
             message = error(await call, 403, "forbidden")
-            assert "admin" in message and "dana" in message
+            assert message.startswith("Only an admin can") and "dana is a member of project payments" in message
         # A default key is not visible or revocable from payments.
-        bob = (await client.post("/v1/keys", json={"name": "bob", "role": "admin"})).json()
+        bob = (await client.post("/v1/keys", json={"name": "bob", "role": "member"})).json()
         assert bob["id"] not in (await ada.get("/v1/keys")).text
         error(await ada.delete(f"/v1/keys/{bob['id']}"), 404, "not_found")
         assert [k["name"] for k in (await client.get("/v1/keys")).json()["keys"]] == ["bob"]
+
+
+async def test_admins_api_rules(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        inst, ada, dana, ada_key, _ = await make_project(client)
+        for name in ("installation", "bobos", "Installation", "", "a b", "x" * 41, "a/b", None):
+            error(await ada.post("/v1/admins", json={"name": name}), 422, "invalid_name")
+        error(await ada.post("/v1/admins", json={"name": "ada"}), 409, "key_exists")
+        # An admin creates and revokes other admins; a member cannot.
+        zoe = (await ada.post("/v1/admins", json={"name": "zoe"})).json()
+        assert set(zoe) == {"id", "name", "role", "prefix", "created_at", "last_used_at", "revoked_at", "token"}
+        for call in (dana.get("/v1/admins"), dana.post("/v1/admins", json={"name": "z"}),
+                     dana.delete(f"/v1/admins/{zoe['id']}")):
+            message = error(await call, 403, "forbidden")
+            assert message.startswith("Only an admin can") and "dana is a member of project payments" in message
+        zoe_client = as_key(client, zoe["token"])
+        assert (await zoe_client.get("/v1/me")).json()["member"] == {"id": zoe["id"], "name": "zoe"}
+        assert (await ada.delete(f"/v1/admins/{zoe['id']}")).status_code == 204
+        assert (await ada.delete(f"/v1/admins/{zoe['id']}")).status_code == 204  # again: still revoked
+        error(await ada.delete("/v1/admins/adm_000000000000"), 404, "not_found")
+        error(await zoe_client.get("/v1/me"), 401, "unauthorized")
+        listed = (await client.get("/v1/admins")).json()["admins"]
+        assert [(a["name"], a["role"], a["revoked_at"] is None) for a in listed] == [
+            ("ada", "admin", True), ("zoe", "admin", False)]
+        # A revoked name can be used again; admin keys are not members of a project.
+        assert (await client.post("/v1/admins", json={"name": "zoe"})).status_code == 200
+        assert ada_key["id"] not in (await inst.get("/v1/keys")).text
+
+
+async def test_an_admin_key_creates_a_project_and_works_in_two_projects(database_url):
+    async with running_app(make_settings(database_url), runner=FakeRunner()) as client:
+        ada_key = (await client.post("/v1/admins", json={"name": "ada"})).json()
+        root = as_key(client, ada_key["token"])
+        assert (await root.post("/v1/projects", json={"name": "billing"})).status_code == 200
+        assert (await root.post("/v1/projects", json={"name": "payments"})).status_code == 200
+        sessions = {}
+        for project in ("billing", "payments"):
+            ada = as_key(client, ada_key["token"], project)
+            await setup_agent(ada)
+            assert (await ada.post("/v1/environments/apply", json={"name": "py"})).status_code == 200
+            member = (await ada.post("/v1/keys", json={"name": f"m-{project}"})).json()
+            assert member["role"] == "member"
+            s = (await ada.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one"})).json()
+            assert s["project"] == project and s["created_by"] == {"id": ada_key["id"], "name": "ada"}
+            sessions[project] = (await wait_idle(ada, s["id"]))["id"]
+            usage = (await ada.get("/v1/usage")).json()
+            assert [(m["member"], m["sessions"]) for m in usage["by_member"]] == [("ada", 1)]
+        # Each project sees only its own session and key.
+        billing, payments = as_key(client, ada_key["token"], "billing"), as_key(client, ada_key["token"], "payments")
+        assert [s["id"] for s in (await billing.get("/v1/sessions")).json()["sessions"]] == [sessions["billing"]]
+        error(await billing.get(f"/v1/sessions/{sessions['payments']}"), 404, "not_found")
+        assert [k["name"] for k in (await payments.get("/v1/keys")).json()["keys"]] == ["m-payments"]
+        # The default project, without the header.
+        assert (await root.get("/v1/sessions")).json() == {"sessions": []}
 
 
 # -- isolation of projects -------------------------------------------------------------------
@@ -263,14 +352,18 @@ async def test_what_a_member_may_not_do(database_url):
         inst, ada, dana, _, _ = await make_project(client)
         assert (await dana.post("/v1/agents/apply", json=AGENT)).status_code == 200
         assert (await dana.post("/v1/agents/pr-reviewer/archive")).status_code == 200
-        assert (await ada.post("/v1/environments/apply", json={"name": "py"})).status_code == 200
-        for call in (dana.post("/v1/environments/apply", json={"name": "py2"}),
-                     dana.post("/v1/environments/py/rebuild"), dana.post("/v1/environments/py/archive"),
-                     dana.put("/v1/secrets/BOB_API_KEY", json={"value": "dana-key-123"}),
-                     dana.delete("/v1/secrets/BOB_API_KEY")):
+        # A member applies, rebuilds and archives environments.
+        assert (await dana.post("/v1/environments/apply", json={"name": "py"})).status_code == 200
+        error(await dana.post("/v1/environments/py/rebuild"), 409, "nothing_to_build")  # allowed, nothing to do
+        assert (await dana.post("/v1/environments/py/archive")).json()["archived"] is True
+        assert (await ada.post("/v1/environments/apply", json={"name": "py2"})).status_code == 200
+        # A member does not set project secrets or manage keys or projects.
+        for call in (dana.put("/v1/secrets/BOB_API_KEY", json={"value": "dana-key-123"}),
+                     dana.delete("/v1/secrets/BOB_API_KEY"), dana.post("/v1/keys", json={"name": "z"}),
+                     dana.post("/v1/projects", json={"name": "z"})):
             message = error(await call, 403, "forbidden")
-            assert "Only an admin of project payments" in message and "dana is a member" in message
-        assert (await dana.get("/v1/environments/py")).status_code == 200
+            assert message.startswith("Only an admin can") and "dana is a member of project payments" in message
+        assert (await dana.get("/v1/environments/py2")).status_code == 200
         assert (await dana.put("/v1/me/secrets/BOB_API_KEY", json={"value": "dana-key-123"})).status_code == 200
         assert [s["name"] for s in (await dana.get("/v1/me/secrets")).json()["secrets"]] == ["BOB_API_KEY"]
         assert (await dana.get("/v1/secrets")).json() == {"secrets": []}
@@ -494,18 +587,23 @@ async def test_restart_with_several_projects(database_url):
 # -- schema version 3 ---------------------------------------------------------------------------
 
 
-def _version_2(monkeypatch, url: str) -> None:
-    """A database as `bobos-admin migrate` of 0.4 left it (schema version 2)."""
-    monkeypatch.setattr(migrations, "STEPS", migrations.STEPS[:2])
-    monkeypatch.setattr(migrations, "LATEST", 2)
+def _version(monkeypatch, url: str, version: int) -> None:
+    """A database as an older `bobos-admin migrate` left it (2: as 0.4 did)."""
+    monkeypatch.setattr(migrations, "STEPS", migrations.STEPS[:version])
+    monkeypatch.setattr(migrations, "LATEST", version)
     engine = create_engine(url)
     migrations.migrate(engine)
     engine.dispose()
     monkeypatch.undo()
 
 
+STEPS_3_TO_10 = ["3: projects and members", "4: usage of deleted sessions", "5: scheduled deployments and their runs",
+                "6: SQL NULL for empty JSON values", "7: context of a deployment", "8: memory stores",
+                "9: source of a forked session", "10: admin keys of the installation"]
+
+
 def test_migration_to_version_3_moves_everything_into_default(database_url, monkeypatch):
-    _version_2(monkeypatch, database_url)
+    _version(monkeypatch, database_url, 2)
     engine = create_engine(database_url)
     now = db.now()
     with engine.begin() as conn:
@@ -517,10 +615,7 @@ def test_migration_to_version_3_moves_everything_into_default(database_url, monk
                           " VALUES ('sesn_old', 'a', 1, 'default', 'idle', '[]', 1, '{}', 1, 0, :t, :t)"), {"t": now})
         conn.execute(text("INSERT INTO bobos.events VALUES ('sesn_old', 1, 'user.message', '{}', :t)"), {"t": now})
     assert migrations.status(engine) == 2
-    assert migrations.migrate(engine) == [
-        "3: projects and members", "4: usage of deleted sessions", "5: scheduled deployments and their runs",
-        "6: SQL NULL for empty JSON values",
-        "7: context of a deployment", "8: memory stores", "9: source of a forked session"]
+    assert migrations.migrate(engine) == STEPS_3_TO_10
     migrations.require_latest(engine)
     with engine.connect() as conn:
         assert conn.execute(select(db.secrets.c.project, db.secrets.c.owner, db.secrets.c.name)).all() == [
@@ -534,13 +629,10 @@ def test_migration_to_version_3_moves_everything_into_default(database_url, monk
         with pytest.raises(Exception):
             conn.execute(text("INSERT INTO bobos.secrets (name, ciphertext, updated_at, owner)"
                               " VALUES ('X', 'x', now(), '')"))
-    # Steps 3 to 5 again on a database that has them: nothing lost, nothing broken.
+    # Steps 3 to 9 again on a database that has them: nothing lost, nothing broken.
     with engine.begin() as conn:
         conn.execute(text("DELETE FROM bobos.schema_version WHERE version >= 3"))
-    assert migrations.migrate(engine) == [
-        "3: projects and members", "4: usage of deleted sessions", "5: scheduled deployments and their runs",
-        "6: SQL NULL for empty JSON values",
-        "7: context of a deployment", "8: memory stores", "9: source of a forked session"]
+    assert migrations.migrate(engine) == STEPS_3_TO_10
     assert migrations.migrate(engine) == []
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM bobos.secrets")).scalar() == 1
@@ -559,14 +651,26 @@ def test_a_pre_0_2_database_with_data_is_adopted_and_moved_to_default(database_u
                           " pending_approvals, turns, usage, last_seq, run_events_seen, created_at, updated_at)"
                           " VALUES ('sesn_old', 'a', 1, 'default', 'idle', '[]', 1, '{}', 0, 0, now(), now())"))
     done = migrations.migrate(engine)
-    assert done[0].startswith("1: adopted") and done[-7:] == [
-        "3: projects and members", "4: usage of deleted sessions", "5: scheduled deployments and their runs",
-        "6: SQL NULL for empty JSON values",
-        "7: context of a deployment", "8: memory stores", "9: source of a forked session"]
+    assert done[0].startswith("1: adopted") and done[-8:] == STEPS_3_TO_10
     with engine.connect() as conn:
         assert conn.execute(select(db.secrets.c.project, db.secrets.c.name)).all() == [("default", "KEEP")]
         assert conn.execute(select(db.sessions.c.project, db.sessions.c.created_by)).all() == [
             ("default", "installation")]
+    engine.dispose()
+
+
+def test_migration_to_version_10_makes_project_admins_members(database_url, monkeypatch):
+    _version(monkeypatch, database_url, 8)
+    engine = create_engine(database_url)
+    with engine.begin() as conn:  # keys as a 0.5 server made them
+        for key_id, name, role in (("key_000000000001", "ada", "admin"), ("key_000000000002", "dana", "member")):
+            conn.execute(text("INSERT INTO bobos.api_keys VALUES (:id, 'default', :n, :r, :h, 'bobos_xxxxxx',"
+                              " now(), NULL, NULL)"), {"id": key_id, "n": name, "r": role, "h": key_id * 4})
+    assert migrations.migrate(engine) == ["9: source of a forked session", "10: admin keys of the installation"]
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT name, role FROM bobos.api_keys ORDER BY name")).all() == [
+            ("ada", "member"), ("dana", "member")]
+        assert conn.execute(text("SELECT count(*) FROM bobos.admin_keys")).scalar() == 0
     engine.dispose()
 
 
@@ -584,31 +688,31 @@ def admin_env(database_url, monkeypatch):
     return database_url
 
 
-def test_admin_key_create(admin_env, capsys):
+def test_admin_create(admin_env, capsys):
     from bobos_server.projects import Projects
 
-    assert admin(["key", "create", "--project", "default", "--name", "ops", "--role", "admin"]) == 1
+    assert admin(["admin", "create", "--name", "ops"]) == 1
     assert "migrate" in capsys.readouterr().err
     assert admin(["migrate"]) == 0
-    assert "schema version 9" in capsys.readouterr().out
-    assert admin(["key", "create", "--project", "default", "--name", "ops", "--role", "admin"]) == 0
+    assert "schema version 10" in capsys.readouterr().out
+    assert admin(["admin", "create", "--name", "ops"]) == 0
     out = capsys.readouterr()
     token = out.out.strip()
-    assert token.startswith("bobos_") and token not in out.err and "project default" in out.err
+    assert token.startswith("bobos_") and token not in out.err and "admin key adm_" in out.err
     engine = create_engine(admin_env)
     who = Projects(engine).identify(token)
-    assert (who.project, who.role, who.member_name) == ("default", "admin", "ops")
+    assert (who.project, who.role, who.member_name, who.installation) == ("default", "admin", "ops", False)
     engine.dispose()
-    assert admin(["key", "create", "--project", "default", "--name", "ops", "--role", "admin"]) == 1
-    assert "active key named 'ops'" in capsys.readouterr().err
-    assert admin(["key", "create", "--project", "nope", "--name", "x", "--role", "member"]) == 1
-    assert "does not exist" in capsys.readouterr().err
+    assert admin(["admin", "create", "--name", "ops"]) == 1
+    assert "active admin key is named 'ops'" in capsys.readouterr().err
+    assert admin(["admin", "create", "--name", "bobos"]) == 1
+    assert "reserved" in capsys.readouterr().err
     with pytest.raises(SystemExit):
-        admin(["key", "create", "--project", "default", "--name", "x", "--role", "owner"])
+        admin(["key", "create", "--project", "default", "--name", "x", "--role", "member"])
     assert admin(["doctor"]) == 0
-    assert "schema version 9, 1 projects, 1 active keys" in capsys.readouterr().out
+    assert "schema version 10, 1 projects, 0 active keys, 1 active admin keys" in capsys.readouterr().out
     assert admin(["version"]) == 0
-    assert "schema in database: 9" in capsys.readouterr().out
+    assert "schema in database: 10" in capsys.readouterr().out
 
 
 # -- review fixes ---------------------------------------------------------------------------
@@ -636,12 +740,21 @@ async def test_an_open_stream_ends_when_its_key_is_revoked_or_its_project_archiv
         assert not reader.done()
         await ada.delete(f"/v1/keys/{dana_key['id']}")
         await asyncio.wait_for(reader, 3)
-        # The installation key, when the project of the call is archived.
+        # An admin key, revoked while its stream is open.
+        zoe = (await client.post("/v1/admins", json={"name": "zoe"})).json()
+        reader = asyncio.create_task(_stream_ends(as_key(client, zoe["token"], "payments"), s["id"]))
+        await asyncio.sleep(0.5)
+        assert not reader.done()
+        await ada.delete(f"/v1/admins/{zoe['id']}")
+        await asyncio.wait_for(reader, 3)
+        # An admin key and the installation key, when the project of the call is archived.
+        reader_ada = asyncio.create_task(_stream_ends(ada, s["id"]))
         reader = asyncio.create_task(_stream_ends(inst, s["id"]))
         await asyncio.sleep(0.5)
         assert not reader.done()
         await client.post("/v1/projects/payments/archive")
         await asyncio.wait_for(reader, 3)
+        await asyncio.wait_for(reader_ada, 3)
 
 
 async def test_no_session_starts_in_an_archived_project(database_url):

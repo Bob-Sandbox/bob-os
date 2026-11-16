@@ -87,7 +87,7 @@ describe("Api", () => {
     const api = new Api("t", "", fake(200, { secrets: [], keys: [] }, calls));
     await api.setMySecret("BOB_API_KEY", "v");
     await api.keys();
-    await api.createKey("dana", "member");
+    await api.createKey("dana");
     expect(calls.map((c) => `${c.init?.method} ${c.url}`)).toEqual(["PUT /v1/me/secrets/BOB_API_KEY", "GET /v1/keys", "POST /v1/keys"]);
     expect(calls[2].init?.body).toBe('{"name":"dana","role":"member"}');
   });

@@ -1,12 +1,12 @@
 """`bobos-admin`: the operator's tool (docs/DISTRIBUTION.md section 4).
 
 It works on the database and the configuration directly, without the API, so it also works
-when the server does not start. Only `token create`, `key create` and `vault create-key` print a
-secret, once.
+when the server does not start. Only `token create`, `admin create` and `vault create-key` print
+a secret, once.
 
     bobos-admin migrate
     bobos-admin token create
-    bobos-admin key create --project <name> --name <name> --role <role>
+    bobos-admin admin create --name <name>
     bobos-admin vault create-key
     bobos-admin vault rotate-key --new-key-file <file>
     bobos-admin doctor
@@ -94,15 +94,12 @@ def cmd_token_create(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_key_create(args: argparse.Namespace) -> int:
-    """The first key of a project, when no installation key is at hand (docs/PROJECTS.md section 5)."""
+def cmd_admin_create(args: argparse.Namespace) -> int:
+    """An admin key of the installation, for example the first one (docs/PROJECTS.md section 5)."""
     engine = _engine(_settings(need_secrets=False))
     try:
         migrations.require_latest(engine)
-        store = projects.Projects(engine)
-        if not store.is_open(args.project):
-            raise Failure(f"Project {args.project!r} does not exist or is archived")
-        key = store.create_key(args.project, args.name, args.role)
+        key = projects.Projects(engine).create_admin(args.name)
     except OperationalError as error:
         raise _db_error(error) from None
     except migrations.SchemaError as error:
@@ -111,8 +108,7 @@ def cmd_key_create(args: argparse.Namespace) -> int:
         raise Failure(error.message) from None
     finally:
         engine.dispose()
-    print(f"created key {key['id']} ({key['role']}) named {key['name']} in project {args.project}; "
-          "the token is shown only now:", file=sys.stderr)
+    print(f"created admin key {key['id']} named {key['name']}; the token is shown only now:", file=sys.stderr)
     print(key["token"])
     return 0
 
@@ -188,9 +184,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             except OperationalError as error:
                 raise _db_error(error) from None
             migrations.require_latest(engine)
-            found = projects.Projects(engine).list()
+            store = projects.Projects(engine)
+            found = store.list()
             keys = sum(p["members"] for p in found)
-            return f"reachable, schema version {version}, {len(found)} projects, {keys} active keys"
+            admins = sum(1 for a in store.admins() if a["revoked_at"] is None)
+            return (f"reachable, schema version {version}, {len(found)} projects, {keys} active keys, "
+                    f"{admins} active admin keys")
 
         def secrets() -> str:
             if not settings.vault_key:
@@ -345,12 +344,10 @@ def parser() -> argparse.ArgumentParser:
     migrate.set_defaults(fn=cmd_migrate)
     token = sub.add_parser("token", help="API tokens").add_subparsers(dest="action", required=True)
     token.add_parser("create", help="print a new API token").set_defaults(fn=cmd_token_create)
-    key = sub.add_parser("key", help="project keys").add_subparsers(dest="action", required=True)
-    key_create = key.add_parser("create", help="create a key of a project and print its token once")
-    key_create.add_argument("--project", required=True, help="the project, which must exist")
-    key_create.add_argument("--name", required=True, help="the member's name")
-    key_create.add_argument("--role", required=True, choices=projects.ROLES)
-    key_create.set_defaults(fn=cmd_key_create)
+    admin = sub.add_parser("admin", help="admin keys of the installation").add_subparsers(dest="action", required=True)
+    admin_create = admin.add_parser("create", help="create an admin key and print its token once")
+    admin_create.add_argument("--name", required=True, help="the admin's name")
+    admin_create.set_defaults(fn=cmd_admin_create)
     vault_p = sub.add_parser("vault", help="the vault key").add_subparsers(dest="action", required=True)
     vault_p.add_parser("create-key", help="print a new vault key").set_defaults(fn=cmd_vault_create_key)
     rotate = vault_p.add_parser("rotate-key", help="encrypt every secret again with a new key")

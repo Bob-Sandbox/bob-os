@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { useCaller, useHealth } from "../components/Layout";
+import { useHealth } from "../components/Layout";
 import { useUnsavedGuard } from "../components/UnsavedGuard";
 import { Segmented, useDryRun } from "../components/form";
 import { Badge, Button, Chips, Confirm, Empty, EnvStatus, ErrorBox, Facts, Loading, Notice, PageHeader, RawJson, Token } from "../components/ui";
-import { environmentBlock } from "../lib/access";
 import { ago, dateTime } from "../lib/format";
 import {
   blankEnvironment, envFieldOf, environmentChecks, environmentYaml, parseEnvironmentYaml, specFromEnvironment, specYaml, validEnvName,
@@ -17,7 +16,6 @@ export function Environments() {
   const api = useApi();
   const navigate = useNavigate();
   const envs = useAsync(() => api.environments(), [], { pollMs: 3000 });
-  const block = environmentBlock(useCaller());
   const [showArchived, setShowArchived] = useState(false);
   const all = envs.data ?? [];
   const rows = all.filter((e) => showArchived || !e.archived);
@@ -27,9 +25,8 @@ export function Environments() {
       <PageHeader
         title="Environments"
         subtitle="Configure the sandboxes that sessions run in"
-        actions={<><Button onClick={() => navigate("/apply")}>Apply from files</Button><Button variant="primary" onClick={() => navigate("/environments/new")} disabled={!!block} title={block}>Create environment</Button></>}
+        actions={<><Button onClick={() => navigate("/apply")}>Apply from files</Button><Button variant="primary" onClick={() => navigate("/environments/new")}>Create environment</Button></>}
       />
-      {block && <div className="muted small">{block}</div>}
       {archived > 0 && (
         <div className="toolbar">
           <label className="check"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived environments ({archived})</label>
@@ -65,7 +62,6 @@ export function EnvironmentDetail() {
   const { name = "" } = useParams();
   const api = useApi();
   const navigate = useNavigate();
-  const block = environmentBlock(useCaller());
   const [archiving, setArchiving] = useState(false);
   const [building, setBuilding] = useState(false);
   const env = useAsync(() => api.environment(name), [name], { pollMs: 3000, poll: building });
@@ -83,12 +79,12 @@ export function EnvironmentDetail() {
         subtitle={e.description || <span className="muted">No description</span>}
         actions={
           <>
-            <Button variant="primary" onClick={() => navigate(`/environments/${encodeURIComponent(e.name)}/edit`)} disabled={e.name === "default" || !!block} title={e.name === "default" ? "The default environment cannot be changed" : block}>Edit</Button>
-            <Button variant="danger" onClick={() => setArchiving(true)} disabled={e.archived || e.name === "default" || !!block} title={block}>Archive</Button>
+            <Button variant="primary" onClick={() => navigate(`/environments/${encodeURIComponent(e.name)}/edit`)} disabled={e.name === "default"} title={e.name === "default" ? "The default environment cannot be changed" : undefined}>Edit</Button>
+            <Button variant="danger" onClick={() => setArchiving(true)} disabled={e.archived || e.name === "default"}>Archive</Button>
           </>
         }
       />
-      <div className="meta-row"><EnvStatus status={e.status} />{e.archived && <Badge>archived</Badge>}<span className="muted">Updated {dateTime(e.updated_at)}</span>{block && e.name !== "default" && <span className="muted small">{block}</span>}</div>
+      <div className="meta-row"><EnvStatus status={e.status} />{e.archived && <Badge>archived</Badge>}<span className="muted">Updated {dateTime(e.updated_at)}</span></div>
       {e.status === "building" && <Notice tone="info">The image is building. This page refreshes every 3 seconds. Sessions can use the environment when it is ready.</Notice>}
       {e.warnings?.map((w) => <Notice key={w} tone="warning">{w}</Notice>)}
       <div className="grid-2">
@@ -142,7 +138,6 @@ export function EnvironmentEditor() {
   const [params] = useSearchParams();
   const api = useApi();
   const navigate = useNavigate();
-  const block = environmentBlock(useCaller());
   const { health, error: healthError } = useHealth();
   const editing = !!name;
   const [view, setView] = useState<"form" | "file">(params.get("view") === "file" ? "file" : "form");
@@ -196,7 +191,7 @@ export function EnvironmentEditor() {
   const current = view === "form" ? spec : parsed.body;
   const checks = current ? environmentChecks(current) : {};
   const fixed = editing && name === "default" ? "The default environment cannot be changed." : undefined;
-  const previewBody = current && validEnvName(current) && !Object.keys(checks).length && !block && !fixed ? current : undefined;
+  const previewBody = current && validEnvName(current) && !Object.keys(checks).length && !fixed ? current : undefined;
   const dry = useDryRun(previewBody, (b) => api.applyEnvironment(b, true));
 
   const dirty = (() => {
@@ -221,7 +216,7 @@ export function EnvironmentEditor() {
   const errorField = serverError ? envFieldOf(serverError.message) : undefined;
   const errors: EnvErrors = { ...checks, ...(errorField ? { [errorField]: serverError!.message } : {}) };
   const general = serverError && !errorField ? serverError : undefined;
-  const stop = block ?? fixed;
+  const stop = fixed;
   // Save follows the dry run: an archived environment, or one whose build failed, can be applied
   // again with no edit; "unchanged" or an error keeps it off until the next edit.
   const canSave = !!current && validEnvName(current) && !Object.keys(checks).length && !stop && !apply.busy

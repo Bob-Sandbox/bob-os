@@ -40,7 +40,7 @@ const lastProjectHeader = (m: MockServer) => m.requests.at(-1)?.project;
 
 describe("the project of a call", () => {
   it("sends X-Bobos-Project from the entry, from --project and from BOBOS_PROJECT_NAME, and none by default", async () => {
-    mock.addKey("p-header", "x", "member");
+    mock.addKey("p-header", "x");
     const none = setup();
     expect((await none.cli(["agents", "list"])).code).toBe(0);
     expect(lastProjectHeader(mock)).toBeUndefined();
@@ -66,7 +66,7 @@ describe("the project of a call", () => {
   });
 
   it("keeps BOBOS_PROJECT as the stack: no header, and the server of that stack", async () => {
-    mock.addKey("payments", "x", "member");
+    mock.addKey("payments", "x");
     const home = tempHome();
     writeFileSync(join(home, "config.json"), JSON.stringify({
       servers: [{ name: "local", url: "http://127.0.0.1:1", token: "x" }, { name: "local-dev", url: mock.url, token: mock.token }],
@@ -87,7 +87,7 @@ describe("the project of a call", () => {
     expect(nf.code).toBe(1);
     expect(nf.stderr).toContain('Error: There is no project "nope".');
 
-    const token = mock.addKey("p-wrong", "erin", "member");
+    const token = mock.addKey("p-wrong", "erin");
     const k = setup({ token, project: "p-wrong" });
     const wp = await k.cli(["--project", "default", "agents", "list"]);
     expect(wp.code).toBe(1);
@@ -107,7 +107,7 @@ describe("login and whoami", () => {
   });
 
   it("logs in with the installation key and --project, and stores that project", async () => {
-    mock.addKey("p-login", "x", "member");
+    mock.addKey("p-login", "x");
     const { cli, config } = fresh();
     const r = await cli(["login", mock.url, "--name", "m", "--project", "p-login", "--token-stdin"], { input: mock.token });
     expect(r.code).toBe(0);
@@ -122,7 +122,7 @@ describe("login and whoami", () => {
   });
 
   it("logs in with a project key and stores its project", async () => {
-    const token = mock.addKey("payments", "dana", "member");
+    const token = mock.addKey("payments", "dana");
     const { cli, config } = fresh();
     const r = await cli(["login", mock.url, "--name", "pay", "--token-stdin", "-o", "table"], { input: `${token}\n` });
     expect(r.code).toBe(0);
@@ -132,6 +132,23 @@ describe("login and whoami", () => {
     // Later calls name the project.
     expect((await cli(["agents", "list"])).code).toBe(0);
     expect(lastProjectHeader(mock)).toBe("payments");
+  });
+
+  it("logs in with an admin key as with the installation key: no project stored, the admin's name shown", async () => {
+    const token = mock.addAdmin("ada-login");
+    const { cli, config } = fresh();
+    const r = await cli(["login", mock.url, "--name", "m", "--token-stdin", "-o", "table"], { input: token });
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain("Project default, role admin, member ada-login.");
+    expect(config().servers[0].project).toBeUndefined();
+    mock.addKey("p-adm-login", "x");
+    const p = await cli(["login", mock.url, "--name", "m", "--project", "p-adm-login", "--token-stdin"], { input: token });
+    expect(JSON.parse(p.stdout)).toMatchObject({ project: "p-adm-login", role: "admin", member: "ada-login" });
+    expect(config().servers[0].project).toBe("p-adm-login");
+    const w = await cli(["whoami", "-o", "table"]);
+    expect(w.stdout).toMatch(/Role: +admin/);
+    expect(w.stdout).toMatch(/Member: +ada-login/);
+    expect(w.stdout).toMatch(/Key: +an admin key \(adm_[0-9a-f]{12}\)/);
   });
 
   it("logs in to a server without /v1/me as before", async () => {
@@ -146,12 +163,12 @@ describe("login and whoami", () => {
   });
 
   it("whoami shows the server, the project, the role and the member", async () => {
-    const token = mock.addKey("payments", "dana-who", "member");
+    const token = mock.addKey("payments", "dana-who");
     const { cli } = setup({ token, project: "payments" });
     const j = await cli(["whoami"]);
     expect(j.code).toBe(0);
     const me = JSON.parse(j.stdout);
-    expect(me).toMatchObject({ project: "payments", role: "member", member: { name: "dana-who" }, installation: false });
+    expect(me).toMatchObject({ project: "payments", role: "member", member: { name: "dana-who" }, installation: false, scope: "project" });
     const t = await cli(["whoami", "-o", "table"]);
     expect(t.stdout).toMatch(new RegExp(`Server: +m · ${mock.url}`));
     expect(t.stdout).toMatch(/Project: +payments/);
@@ -169,7 +186,7 @@ describe("login and whoami", () => {
   });
 
   it("status shows the project in the table, and keeps the JSON as /v1/status", async () => {
-    mock.addKey("p-status", "x", "member");
+    mock.addKey("p-status", "x");
     const { cli } = setup({ project: "p-status" });
     const t = await cli(["status", "-o", "table"]);
     expect(t.code).toBe(0);
@@ -216,16 +233,27 @@ describe("projects", () => {
   });
 
   it("a project key sees only its project and cannot create one", async () => {
-    const token = mock.addKey("p-own", "fay", "admin");
+    const token = mock.addKey("p-own", "fay");
     const { cli } = setup({ token, project: "p-own" });
     expect(JSON.parse((await cli(["projects", "list", "--json", "name"])).stdout)).toEqual([{ name: "p-own" }]);
     const c = await cli(["projects", "create", "x"]);
     expect(c.code).toBe(1);
-    expect(c.stderr).toContain("Error: Only the installation key can create projects.");
+    expect(c.stderr).toContain("Error: Only an admin can create projects.");
+  });
+
+  it("an admin key creates projects and switches between them", async () => {
+    const token = mock.addAdmin("ada-proj");
+    const { cli, config } = setup({ token });
+    expect((await cli(["projects", "create", "p-ada"])).code).toBe(0);
+    expect(JSON.parse((await cli(["projects", "list", "--json", "name"])).stdout)).toEqual(expect.arrayContaining([{ name: "default" }, { name: "p-ada" }]));
+    expect((await cli(["projects", "use", "p-ada"])).code).toBe(0);
+    expect(config().servers[0].project).toBe("p-ada");
+    expect((await cli(["agents", "list"])).code).toBe(0);
+    expect(lastProjectHeader(mock)).toBe("p-ada");
   });
 
   it("projects use stores the project on the current server entry", async () => {
-    mock.addKey("p-use", "x", "member");
+    mock.addKey("p-use", "x");
     const { cli, config } = setup();
     const r = await cli(["projects", "use", "p-use", "-o", "table"]);
     expect(r.code).toBe(0);
@@ -256,7 +284,7 @@ describe("projects", () => {
   });
 
   it("projects use with a project key says that the key belongs to one project", async () => {
-    const token = mock.addKey("p-key", "gus", "admin");
+    const token = mock.addKey("p-key", "gus");
     const { cli, config } = setup({ token, project: "p-key" });
     const r = await cli(["projects", "use", "default"]);
     expect(r.code).toBe(1);
@@ -267,7 +295,7 @@ describe("projects", () => {
 
 describe("keys", () => {
   it("creates a key, prints the token once with the login command, lists and revokes it", async () => {
-    mock.addKey("p-keys", "owner", "admin");
+    mock.addKey("p-keys", "owner");
     const { cli } = setup({ project: "p-keys" });
     const t = await cli(["keys", "create", "hana", "-o", "table"]);
     expect(t.code).toBe(0);
@@ -278,17 +306,22 @@ describe("keys", () => {
     expect(t.stderr).toContain(`Give it to hana. They log in with:\n  bobos login ${mock.url} --name m-p-keys --token-stdin`);
     expect(t.stderr).not.toContain(token);
 
-    const j = await cli(["keys", "create", "ivan", "--role", "admin"]);
+    // A project key is always a member: the server's refusal names the admin command.
+    const ad = await cli(["keys", "create", "ivan", "--role", "admin"]);
+    expect(ad.code).toBe(1);
+    expect(ad.stderr).toContain("create one with `bobos admins create <name>`");
+    expect((await cli(["keys", "create", "x", "--role", "owner"])).stderr).toContain("role must be 'member'");
+    expect((await cli(["keys", "create", "--help"])).stdout).not.toContain("--role");
+    const j = await cli(["keys", "create", "ivan"]);
     const key = JSON.parse(j.stdout);
-    expect(key).toMatchObject({ name: "ivan", role: "admin", revoked_at: null });
+    expect(key).toMatchObject({ name: "ivan", role: "member", revoked_at: null });
     expect(key.token.slice(0, 12)).toBe(key.prefix);
-    expect((await cli(["keys", "create", "x", "--role", "owner"])).stderr).toMatch(/Allowed choices are admin, member/);
     const dup = await cli(["keys", "create", "ivan"]);
     expect(dup.code).toBe(1);
     expect(dup.stderr).toContain('The project has a key named "ivan".');
 
     const l = await cli(["keys", "list", "--json", "name,role"]);
-    expect(JSON.parse(l.stdout)).toEqual(expect.arrayContaining([{ name: "hana", role: "member" }, { name: "ivan", role: "admin" }]));
+    expect(JSON.parse(l.stdout)).toEqual(expect.arrayContaining([{ name: "hana", role: "member" }, { name: "ivan", role: "member" }]));
     const lt = await cli(["keys", "list", "-o", "table"]);
     expect(lt.stdout).toMatch(/ID +NAME +ROLE +PREFIX +CREATED +LAST USED +REVOKED/);
     expect(lt.stdout).not.toContain(key.token);
@@ -315,17 +348,59 @@ describe("keys", () => {
   });
 
   it("refuses a member with the server's message", async () => {
-    const token = mock.addKey("p-keys2", "kim", "member");
+    const token = mock.addKey("p-keys2", "kim");
     const { cli } = setup({ token, project: "p-keys2" });
     const r = await cli(["keys", "list"]);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain("Error: Only an admin of the project can manage its keys.");
+    expect(r.stderr).toContain("Error: Only an admin can manage keys.");
+  });
+});
+
+describe("admins", () => {
+  it("creates an admin key, prints the token once with the login command, lists and revokes it", async () => {
+    const { cli } = setup();
+    const t = await cli(["admins", "create", "olga", "-o", "table"]);
+    expect(t.code).toBe(0);
+    const token = t.stdout.trim();
+    expect(token).toMatch(/^bobos_[A-Za-z0-9_-]{43}$/);
+    expect(mock.requests.at(-1)).toMatchObject({ method: "POST", path: "/v1/admins", body: { name: "olga" } });
+    expect(t.stderr).toMatch(/Success: Created admin key adm_[0-9a-f]{12} for olga\. The token is shown only this once:/);
+    expect(t.stderr).toContain(`Give it to olga. They log in with:\n  bobos login ${mock.url} --name m --token-stdin`);
+    expect(t.stderr).not.toContain(token);
+    const dup = await cli(["admins", "create", "olga"]);
+    expect(dup.code).toBe(1);
+    expect(dup.stderr).toContain('An admin key is named "olga".');
+
+    const l = await cli(["admins", "list", "--json", "name,role"]);
+    expect(JSON.parse(l.stdout)).toEqual(expect.arrayContaining([{ name: "olga", role: "admin" }]));
+    const lt = await cli(["admins", "list", "-o", "table"]);
+    expect(lt.stdout).toMatch(/ID +NAME +PREFIX +CREATED +LAST USED +REVOKED/);
+    expect(lt.stdout).not.toContain(token);
+
+    const id = [...mock.keys.values()].find((k) => k.token === token)!.id;
+    const no = await cli(["admins", "revoke", id]);
+    expect(no.code).toBe(1);
+    expect(no.stderr).toMatch(/Add --yes to confirm/);
+    const rv = await cli(["admins", "revoke", id, "--yes"]);
+    expect(JSON.parse(rv.stdout)).toEqual({ id, revoked: true });
+    expect(mock.requests.at(-1)).toMatchObject({ method: "DELETE", path: `/v1/admins/${id}` });
+    const gone = await runCli(["agents", "list"], { env: { BOBOS_HOME: tempHome(), BOBOS_API_URL: mock.url, BOBOS_API_TOKEN: token } });
+    expect(gone.code).toBe(1);
+    expect(gone.stderr).toContain("Missing or wrong API token.");
+  });
+
+  it("refuses a member with the server's message", async () => {
+    const token = mock.addKey("p-adm", "kai");
+    const { cli } = setup({ token, project: "p-adm" });
+    const r = await cli(["admins", "create", "x"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("Error: Only an admin can manage admins.");
   });
 });
 
 describe("member secrets and sessions of members", () => {
   it("sets, lists and deletes member secrets with --mine; a member cannot change project secrets", async () => {
-    const token = mock.addKey("p-sec", "lee", "member");
+    const token = mock.addKey("p-sec", "lee");
     const { cli } = setup({ token, project: "p-sec" });
     const s = await cli(["secrets", "set", "BOB_API_KEY", "--mine", "-o", "table"], { input: "my-key\n" });
     expect(s.code).toBe(0);
@@ -349,9 +424,9 @@ describe("member secrets and sessions of members", () => {
 
   it("lists who started each session, filters with --mine, and refuses messages from another member", async () => {
     const admin = setup({ project: "p-sess" });
-    mock.addKey("p-sess", "x", "member");
+    mock.addKey("p-sess", "x");
     expect((await admin.cli(["apply", join(EXAMPLES, "hello"), "--yes"])).code).toBe(0);
-    const token = mock.addKey("p-sess", "mona", "member");
+    const token = mock.addKey("p-sess", "mona");
     const mona = setup({ token, project: "p-sess" });
     await mona.cli(["secrets", "set", "BOB_API_KEY", "--mine"], { input: "k" });
     const started = await mona.cli(["sessions", "start", "hello", "-m", "hi"]);

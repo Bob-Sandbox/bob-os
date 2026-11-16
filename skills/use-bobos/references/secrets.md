@@ -27,12 +27,12 @@ Setting a name again replaces the value. Each turn reads the vault when it start
 
 | Kind | Who sets it | Used by |
 |---|---|---|
-| Project secret (no `--mine`) | An admin of the project | Every session of the project |
+| Project secret (no `--mine`) | An admin | Every session of the project |
 | Member secret (`--mine`) | Each member for themselves | Only the sessions that this member started |
 
 For each name, a session uses the member secret of the member who started it, else the project secret. It never uses another member's secret. `bobos secrets list` lists project secret names; `bobos secrets list --mine` lists your own. `bobos secrets delete <NAME>` and `bobos secrets delete <NAME> --mine` delete without a prompt: confirm with the user first.
 
-A member who tries to set a project secret gets `Only an admin of project <project> can set project secrets (set your own with --mine)`.
+A member who tries to set a project secret gets `Only an admin can set project secrets (set your own with --mine); <name> is a member of project <project>`.
 
 ## Which secrets a sandbox gets
 

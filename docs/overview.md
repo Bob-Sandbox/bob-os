@@ -58,7 +58,7 @@ Every part runs on your infrastructure: the server, the database, the sandboxes 
 |---|---|---|
 | Deployment bundle | An operator | Container images, compose files and one `.env` file. Started with `podman compose` or `docker compose`. |
 | `bobos-admin` | An operator | A command inside the server image: database migration, keys, health checks, backups. |
-| `bobos` CLI | Every user | A client that holds a server URL and a token: the installation key or a project key. `bobos local` also runs the bundle on your own machine. |
+| `bobos` CLI | Every user | A client that holds a server URL and a token: the installation key, an admin key or a project key. `bobos local` also runs the bundle on your own machine. |
 
 ## Next steps
 
