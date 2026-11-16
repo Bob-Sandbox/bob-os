@@ -197,6 +197,11 @@ def _json_nulls(conn: Connection) -> None:
         conn.execute(text(f"UPDATE {db.SCHEMA}.{table} SET {column} = NULL WHERE jsonb_typeof({column}) = 'null'"))
 
 
+def _deployment_context(conn: Connection) -> None:
+    """The key-value context of a deployment, added to the first message of each run."""
+    conn.execute(text(f"ALTER TABLE {db.SCHEMA}.deployments ADD COLUMN IF NOT EXISTS context jsonb"))
+
+
 STEPS: tuple[Step, ...] = (
     Step(1, "tables of Bob OS 0.1", _baseline),
     Step(2, "index on events (type, created_at)", _events_by_type),
@@ -204,6 +209,7 @@ STEPS: tuple[Step, ...] = (
     Step(4, "usage of deleted sessions", _deleted_usage),
     Step(5, "scheduled deployments and their runs", _deployments),
     Step(6, "SQL NULL for empty JSON values", _json_nulls),
+    Step(7, "context of a deployment", _deployment_context),
 )
 LATEST = STEPS[-1].version
 

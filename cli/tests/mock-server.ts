@@ -559,11 +559,16 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       if (typeof cron !== "string" || cron.trim().split(/\s+/).length !== 5) {
         return err(res, 422, "invalid_schedule", "schedule.cron must be a five-field cron expression");
       }
+      const pin = body?.agent_version;
+      if (pin != null && a && !a.versions.some((v) => v.version === pin)) {
+        return err(res, 404, "not_found", `Agent '${body.agent}' has no version ${pin}`);
+      }
       const prev = deployments.get(name);
       if (prev?.state === "archived") return err(res, 409, "deployment_archived", `Deployment '${name}' is archived`);
       const next: Json = {
-        name, description: body.description ?? "", agent: body.agent, agent_version: a?.versions.at(-1)!.version ?? null,
+        name, description: body.description ?? "", agent: body.agent, agent_version: pin ?? a?.versions.at(-1)!.version ?? null,
         environment: body.environment ?? "default", repository: body.repository ?? null, message: body.message,
+        context: body.context ?? null,
         schedule: { cron, timezone: body.schedule.timezone ?? "UTC" }, state: prev?.state ?? "active",
         paused_reason: prev?.paused_reason ?? null, owner: { ...who.member }, next_run_at: "2030-01-01T02:00:00Z",
         created_at: prev?.created_at ?? now(), updated_at: now(),

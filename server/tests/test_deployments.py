@@ -44,6 +44,8 @@ async def test_apply_checks_and_dry_run(database_url):
         # A dry run before the agent exists warns, so a folder can apply both together.
         r = (await client.post("/v1/deployments/apply?dry_run=true", json=DEPLOYMENT)).json()
         assert r["action"] == "create" and r["dry_run"] and "agent pr-reviewer does not exist" in r["warnings"][0]
+        # 02:00 in Chicago is 07:00 or 08:00 UTC, depending on daylight saving time.
+        assert len(r["upcoming_runs_at"]) == 5 and all(t[11:16] in ("07:00", "08:00") for t in r["upcoming_runs_at"])
         assert (await client.get("/v1/deployments")).json()["deployments"] == []
         error(await client.post("/v1/deployments/apply", json=DEPLOYMENT), 422, "unknown_agent")
         await setup_agent(client)
@@ -288,6 +290,103 @@ async def test_the_message_is_redacted_as_in_sessions(database_url):
         assert "tok-very-secret-123" not in json.dumps(session)
 
 
+async def test_the_context_goes_with_each_run(database_url):
+    async with running_app(settings(database_url)) as client:
+        await setup_agent(client)
+        context = {"team": "web", "labels": ["bug", "p1"], "limit": 5}
+        r = (await client.post("/v1/deployments/apply?dry_run=true", json={**DEPLOYMENT, "context": context})).json()
+        assert r["action"] == "create"
+        await client.post("/v1/deployments/apply", json={**DEPLOYMENT, "context": context})
+        assert (await client.get("/v1/deployments/nightly-review")).json()["context"] == context
+        due(client)
+        runs = await fire(client)
+        events = (await client.get(f"/v1/sessions/{runs[0]['session_id']}/events")).json()["events"]
+        text_ = events[0]["data"]["text"]
+        assert text_.startswith(DEPLOYMENT["message"] + "\n\nContext for this run (from deployment nightly-review):\n```json\n")
+        assert json.loads(text_.split("```json\n")[1].split("\n```")[0]) == context
+        # A manual run sends the same message.
+        run = (await client.post("/v1/deployments/nightly-review/run")).json()
+        events = (await client.get(f"/v1/sessions/{run['session_id']}/events")).json()["events"]
+        assert events[0]["data"]["text"] == text_
+        # A re-apply replaces the context, and the dry run names it as a change; none removes it.
+        r = (await client.post("/v1/deployments/apply?dry_run=true", json={**DEPLOYMENT, "context": {"team": "api"}})).json()
+        assert r["changes"] == ["context"]
+        await client.post("/v1/deployments/apply", json={**DEPLOYMENT, "context": {"team": "api"}})
+        assert (await client.get("/v1/deployments/nightly-review")).json()["context"] == {"team": "api"}
+        r = (await client.post("/v1/deployments/apply", json=DEPLOYMENT)).json()
+        assert r["changes"] == ["context"]
+        assert (await client.get("/v1/deployments/nightly-review")).json()["context"] is None
+        # Not an object, or too large, is refused.
+        for bad in ([1, 2], "team=web", 3, {"big": "x" * (16 * 1024)}):
+            error(await client.post("/v1/deployments/apply", json={**DEPLOYMENT, "context": bad}), 422, "invalid_request")
+
+
+async def test_the_context_is_redacted(database_url):
+    async with running_app(settings(database_url)) as client:
+        await setup_agent(client)
+        await client.put("/v1/secrets/DEPLOY_TOKEN", json={"value": "tok-very-secret-123"})
+        await client.post("/v1/deployments/apply", json={**DEPLOYMENT, "context": {
+            "token": "tok-very-secret-123", "nested": [{"tok-very-secret-123": "a tok-very-secret-123 b"}]}})
+        got = (await client.get("/v1/deployments/nightly-review")).text
+        listed = (await client.get("/v1/deployments")).text
+        for body in (got, listed):
+            assert "tok-very-secret-123" not in body and "[secret:DEPLOY_TOKEN]" in body
+
+
+async def test_an_edit_keeps_the_hidden_secrets(database_url):
+    # The console edits what get shows: secrets as [secret:NAME]. Sent back unchanged, they stay.
+    async with running_app(settings(database_url)) as client:
+        await setup_agent(client)
+        await client.put("/v1/secrets/DEPLOY_TOKEN", json={"value": "tok-very-secret-123"})
+        await client.post("/v1/deployments/apply", json={
+            **DEPLOYMENT, "message": "Use tok-very-secret-123 here.", "description": "with tok-very-secret-123",
+            "context": {"token": "tok-very-secret-123"}})
+        shown = (await client.get("/v1/deployments/nightly-review")).json()
+        assert shown["message"] == "Use [secret:DEPLOY_TOKEN] here."
+        edit = {key: shown[key] for key in ("name", "description", "agent", "environment", "message", "context")}
+        edit["schedule"] = {"cron": "*/5 * * * *", "timezone": "UTC"}
+        r = (await client.post("/v1/deployments/apply?dry_run=true", json=edit)).json()
+        assert r["changes"] == ["schedule"]
+        r = (await client.post("/v1/deployments/apply", json=edit)).json()
+        assert r["action"] == "update" and r["changes"] == ["schedule"]
+        with client.app.state.bobos.engine.connect() as conn:
+            row = conn.execute(text("SELECT message, description, context FROM bobos.deployments")).one()
+        assert row == ("Use tok-very-secret-123 here.", "with tok-very-secret-123", {"token": "tok-very-secret-123"})
+        # The run starts its session with the real values (the session's own events are redacted).
+        sessions, sent = client.app.state.bobos.deployments.sessions, []
+        create = sessions.create
+
+        async def spy(who, body):
+            sent.append(body["message"])
+            return await create(who, body)
+
+        sessions.create = spy
+        await client.post("/v1/deployments/nightly-review/run")
+        sessions.create = create
+        assert sent[0].startswith("Use tok-very-secret-123 here.") and '"token": "tok-very-secret-123"' in sent[0]
+        # Text typed around a mark cannot be applied: the mark would replace the secret.
+        for key, value in (("message", "Use [secret:DEPLOY_TOKEN] there."), ("description", "x [secret:DEPLOY_TOKEN]"),
+                           ("context", {"token": "[secret:DEPLOY_TOKEN]", "more": 1})):
+            message = error(await client.post("/v1/deployments/apply", json={**edit, key: value}), 422, "redacted_secret")
+            assert f"The {key} contains a hidden secret ([secret:DEPLOY_TOKEN])" in message
+
+
+async def test_a_context_that_is_not_plain_json_or_has_backticks(database_url):
+    async with running_app(settings(database_url)) as client:
+        await setup_agent(client)
+        for number in ("NaN", "Infinity", "-Infinity"):
+            body = ('{"name": "x", "agent": "pr-reviewer", "message": "m", "schedule": {"cron": "* * * * *"},'
+                    ' "context": {"n": %s}}' % number)
+            r = await client.post("/v1/deployments/apply", content=body, headers={"content-type": "application/json"})
+            error(r, 422, "invalid_request")
+        # 16 KB is measured in UTF-8 bytes of the compact JSON: 6000 "é" are 12000 bytes, not 36000.
+        r = await client.post("/v1/deployments/apply", json={**DEPLOYMENT, "context": {"t": "\u00e9" * 6000}})
+        assert r.status_code == 200, r.text
+    from bobos_server.deployments import first_message
+    text_ = first_message("d", "m", {"code": "a ``` b ```` c"})
+    assert "\n`````json\n" in text_ and text_.endswith("\n`````")
+
+
 async def test_pause_unpause_without_backfill_and_run_now_while_paused(database_url):
     async with running_app(settings(database_url)) as client:
         await setup_agent(client)
@@ -380,6 +479,39 @@ async def test_reapply_moves_to_the_latest_agent_version(database_url):
         assert (await wait_idle(client, run["session_id"]))["agent_version"] == 2
 
 
+async def test_a_deployment_runs_the_agent_version_it_names(database_url):
+    async with running_app(settings(database_url)) as client:
+        await setup_agent(client)
+        changed = json.loads(json.dumps(AGENT))
+        changed["instructions"] = "You review code carefully."
+        assert (await client.post("/v1/agents/apply", json=changed)).json()["version"] == 2
+        pinned = {**DEPLOYMENT, "agent_version": 1}
+        r = (await client.post("/v1/deployments/apply?dry_run=true", json=pinned)).json()
+        assert r["action"] == "create" and r["agent_version"] == 1 and r["warnings"] == []
+        assert (await client.post("/v1/deployments/apply", json=pinned)).json()["agent_version"] == 1
+        assert (await client.post("/v1/deployments/apply", json=pinned)).json()["action"] == "unchanged"
+        due(client)
+        runs = await fire(client)
+        assert len(runs) == 1 and runs[0]["agent_version"] == 1
+        assert (await wait_idle(client, runs[0]["session_id"]))["agent_version"] == 1
+        # A version that does not exist, or that is not a positive integer, is refused.
+        for bad in (3, 0, "1", True):
+            body = {**DEPLOYMENT, "agent_version": bad}
+            if bad == 3:
+                message = error(await client.post("/v1/deployments/apply", json=body), 404, "not_found")
+                assert "no version 3" in message
+                r = (await client.post("/v1/deployments/apply?dry_run=true", json=body)).json()
+                assert r["agent_version"] == 3 and "has no version 3" in r["warnings"][0]
+            else:
+                error(await client.post("/v1/deployments/apply", json=body), 422, "invalid_request")
+        assert (await client.get("/v1/deployments/nightly-review")).json()["agent_version"] == 1
+        # Applied again without a version, it moves to the latest version.
+        r = (await client.post("/v1/deployments/apply?dry_run=true", json=DEPLOYMENT)).json()
+        assert r["changes"] == ["agent_version"] and r["agent_version"] == 2
+        r = (await client.post("/v1/deployments/apply", json=DEPLOYMENT)).json()
+        assert r["action"] == "update" and r["agent_version"] == 2
+
+
 async def test_owner_roles_and_revoked_owner(database_url):
     async with running_app(settings(database_url)) as client:
         inst, ada, dana, ada_key, dana_key = await make_project(client)
@@ -445,7 +577,7 @@ def test_every_nullable_json_column_stores_none_as_sql_null():
                 for kind in (column.type, column.type.dialect_impl(postgresql.dialect())):
                     assert kind.none_as_null, f"{table.name}.{column.name}"
                 checked += 1
-    assert checked == 5
+    assert checked == 6
 
 
 async def test_failed_runs_and_stale_runs_use_sql_null(database_url):
@@ -496,7 +628,7 @@ def test_migration_6_turns_json_null_into_sql_null(database_url, monkeypatch):
                           " workspace, created_at, updated_at) VALUES ('sesn_x', 'default', 'installation', 'installation',"
                           " 'a', 1, 'default', 'null', 'idle', '[]', 0, '{}', 0, 0, 'null', now(), now())"))
     monkeypatch.undo()
-    assert migrations.migrate(engine) == ["6: SQL NULL for empty JSON values"]
+    assert migrations.migrate(engine) == ["6: SQL NULL for empty JSON values", "7: context of a deployment"]
     with engine.connect() as conn:
         for table, column in migrations.NULLABLE_JSON:
             assert conn.execute(text(f"SELECT count(*) FROM bobos.{table} WHERE jsonb_typeof({column}) = 'null'")).scalar() == 0

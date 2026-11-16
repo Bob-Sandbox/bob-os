@@ -13,6 +13,7 @@ interface Deployment {
   environment: string;
   repository?: { url: string; ref?: string; push?: string } | null;
   message: string;
+  context?: Record<string, unknown> | null;
   schedule: { cron: string; timezone: string };
   state: string;
   paused_reason?: { type: string; error?: { code: string; message: string } } | null;
@@ -110,6 +111,11 @@ export function registerDeployments(program: Command): void {
           print("");
           print(chalk.dim("message:"));
           print(d.message);
+          if (d.context) {
+            print("");
+            print(chalk.dim("context (added to each run's first message):"));
+            print(JSON.stringify(d.context, null, 2));
+          }
         }
       }),
     );

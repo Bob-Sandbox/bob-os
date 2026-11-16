@@ -155,6 +155,7 @@ deployments = Table(
     Column("environment", String(64), nullable=False),
     Column("repository", Json),
     Column("message", Text, nullable=False),
+    Column("context", Json),
     Column("cron", String(120), nullable=False),
     Column("timezone", String(64), nullable=False),
     Column("state", String(16), nullable=False),

@@ -348,10 +348,13 @@ agent: hello
 environment: default
 repository: {url: https://github.com/org/repo, push: branches}
 schedule: {cron: "0 2 * * *", timezone: America/Chicago}
+context: {labels: [bug, p1], team: web}
 ---
 
 Triage the open issues and write a summary.
 ```
+
+The optional `context` is a set of keys and values, as the JSON payload of a scheduled run. Each run adds it to the first message, after the message, as a block of JSON.
 
 ### Runs
 
@@ -360,10 +363,12 @@ Each firing writes a **deployment run**. It records whether the firing was sched
 ### Rules
 
 - **The owner.** The member who applies a deployment owns it. Its sessions start as that member, use that member's secrets, and are billed to them. Applying the file again makes the person who applies it the owner.
-- **The agent version.** A deployment uses the agent version that is current when it is applied. Applying the file again moves it to the latest version.
+- **The agent version.** A deployment runs the agent version it names in `agent_version`, or the latest version when it names none. Without `agent_version`, the version is the one that is current when the file is applied, and applying the file again moves it to the latest version.
 - **Pause, unpause, run now, archive.** Pause stops the firings, and running sessions continue. Run now starts a session at once, also while the deployment is paused. Archive is final: an archived deployment cannot change again. The owner and every admin can do these four.
 - **No backfill.** A firing that was missed while the deployment was paused or the server was down is not made up. After unpause, the schedule continues at its next time.
 - **Failures.** An error that can pass, such as a full server, fails the run, and the schedule fires again at its next time. An error that the next firing cannot fix, such as an archived agent or environment or a revoked owner key, fails the run and pauses the deployment, with the reason. The user fixes the cause and unpauses it.
+- **Context.** The context is a JSON object of at most 16 KB. Applying the file again replaces it. The API hides secret values in it, as in the message.
+- **Hidden secrets.** An edit that sends back the message, the description or the context as the API shows them, with secrets hidden, keeps the stored text. Text that keeps a hidden secret's mark but changes around it is refused: the mark would replace the secret.
 - **Approvals.** A scheduled session of an agent with `approval: ask` waits idle for a person, as any session does. The console and the CLI show it as waiting.
 - **Time.** The schedule is a five-field cron expression with minute resolution, in an IANA time zone, by the wall clock of that zone. On the day the clocks move forward, a time that does not exist fires at the next valid time: 02:30 fires at 03:00. On the day the clocks move back, a time that occurs twice fires twice. A schedule that never fires, such as 30 February, is refused.
 
@@ -442,7 +447,7 @@ The console is the web UI of Bob OS. It follows two models: the Omnara dashboard
 | **Agents** | Sees the configured agents. Opens one to see its definition, its versions, and its sessions. Creates or changes an agent in a form or in a manifest editor. |
 | **Sessions** | Sees all sessions and their states. Opens one to chat with it, read its event log, stop it, and answer approval requests. |
 | **Environments** | Sees and manages environments. |
-| **Deployments** | Sees each deployment's state, schedule and next run, pauses, runs and archives it, and follows its runs to their sessions. |
+| **Deployments** | Sees each deployment's state, schedule and next run. Creates and edits one in a side panel that previews its next runs and what will change. Pauses and unpauses it from the table, runs and archives it, and follows its runs to their sessions. |
 | **Secrets** | Adds and removes secrets in the vault. A value cannot be read back. |
 | **Usage** | Sees the cost and the activity of agents and sessions. |
 

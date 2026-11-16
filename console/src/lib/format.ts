@@ -24,6 +24,13 @@ export function dateTime(iso?: string | null): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
+/** A date and time without the year and the seconds, such as "Nov 16, 09:00". */
+export function shortDateTime(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
 export function time(iso?: string | null): string {
   if (!iso) return "";
   const d = new Date(iso);

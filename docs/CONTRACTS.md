@@ -210,7 +210,7 @@ A deployment is a saved session start plus a schedule (SPEC.md, "Deployments"). 
 
 | Call | Body | Result |
 |---|---|---|
-| `POST /v1/deployments/apply?dry_run=bool` | `{"name", "description"?, "agent", "environment"?, "repository"?: {"url", "ref"?, "push"?}, "schedule": {"cron", "timezone"?}, "message"}` | `{"name", "action": "create\|update\|unchanged", "changes": ["agent_version", "schedule", "owner", ...], "agent_version", "warnings": []}`. Pins the agent's current version; the caller becomes the owner. `cron` has five fields, at most 120 characters, and must fire at some time (`0 0 30 2 *` is refused); `timezone` is an IANA zone (default `UTC`). 422 `invalid_schedule`, `unknown_agent`, `unknown_environment`, `unknown_key`; 409 `agent_archived`, `environment_archived`, `deployment_archived`. A dry run reports a missing agent or environment as a warning. |
+| `POST /v1/deployments/apply?dry_run=bool` | `{"name", "description"?, "agent", "agent_version"?, "environment"?, "repository"?: {"url", "ref"?, "push"?}, "schedule": {"cron", "timezone"?}, "message", "context"?: {...}}` | `{"name", "action": "create\|update\|unchanged", "changes": ["agent_version", "schedule", "owner", ...], "agent_version", "warnings": []}`. Pins `agent_version` (a positive integer; 404 `not_found` when the agent has no such version), or the agent's current version when it is left out; the caller becomes the owner. `context` is a JSON object of at most 16 KB as compact UTF-8 JSON, without NaN or Infinity (422 `invalid_request` otherwise); each run's first message is the message, a blank line, `Context for this run (from deployment <name>):` and the context as an indented JSON code block, fenced with more backticks than the context contains. On an update, a `message`, `description` or `context` equal to what get shows (secrets as `[secret:NAME]`) keeps the stored value and is not a change; any other value with a `[secret:NAME]` mark is refused with 422 `redacted_secret`. `cron` has five fields, at most 120 characters, and must fire at some time (`0 0 30 2 *` is refused); `timezone` is an IANA zone (default `UTC`). 422 `invalid_schedule`, `unknown_agent`, `unknown_environment`, `unknown_key`; 409 `agent_archived`, `environment_archived`, `deployment_archived`. A dry run reports a missing agent or environment as a warning, and adds `upcoming_runs_at`: the next 5 fire times. |
 | `GET /v1/deployments` | | `{"deployments": [...]}` |
 | `GET /v1/deployments/{name}` | | the deployment object, with `upcoming_runs_at`: the next 5 fire times (empty unless `active`) |
 | `POST /v1/deployments/{name}/pause` | | the deployment, `state: paused`, `paused_reason: {"type": "manual"}` |
@@ -225,6 +225,7 @@ Pause, unpause, run and archive need the owner or an admin (403 `forbidden`). Th
 {
   "name": "nightly-triage", "project": "default", "description": "", "agent": "hello", "agent_version": 3,
   "environment": "default", "repository": {"url": "...", "push": "branches"}, "message": "...",
+  "context": null | {"team": "web"},
   "schedule": {"cron": "0 2 * * *", "timezone": "America/Chicago"},
   "state": "active|paused|archived",
   "paused_reason": null | {"type": "manual"} | {"type": "error", "error": {"code", "message"}, "run_id"},

@@ -15,5 +15,5 @@ export default defineConfig({
     proxy: Object.fromEntries(proxied.map((p) => [p, { target: api, changeOrigin: false }])),
   },
   build: { outDir: "dist", sourcemap: false, chunkSizeWarningLimit: 900 },
-  test: { environment: "node", include: ["tests/**/*.test.ts"] },
+  test: { environment: "node", include: ["tests/**/*.test.ts", "tests/**/*.test.tsx"] },
 });

@@ -39,11 +39,13 @@ Read the README of the repository and summarize what the project is in three sen
 |---|---|---|
 | `name` | yes | The deployment's name in the project: 1 to 63 lowercase letters, digits and dashes, starting and ending with a letter or a digit. |
 | `description` | no | A line for `deployments get` and the console. |
-| `agent` | yes | An agent of the project. The deployment uses the agent version that is current when you apply it. |
+| `agent` | yes | An agent of the project. |
+| `agent_version` | no | The agent version that each session runs. Without it, the deployment uses the version that is current when you apply it. |
 | `environment` | no | The environment of each session. Default: `default`. |
 | `repository` | no | `{url, ref, push}`, as `--repo`, `--ref` and `--push` of `bobos sessions start`. `url` is an HTTPS git URL without a user name or password. `push` is `branches` (default), `session`, `all` or `off`. A private repository needs a `GIT_TOKEN` secret of the owner or the project. |
 | `schedule.cron` | yes | Five fields: minute, hour, day of month, month, day of week. `0 9 * * 1-5` is 9:00 from Monday to Friday. At most 120 characters. |
 | `schedule.timezone` | no | An IANA time zone, such as `America/Chicago` or `Europe/Berlin`. Default: `UTC`. |
+| `context` | no | Keys and values for each run, such as `{team: web, labels: [bug]}`. Each run adds them to the first message as a JSON block. At most 16 KB. |
 | The body | yes | The first message: the task. It must not be empty. Do not put a `message` key in the header. |
 
 Any other key is refused. A schedule that never fires, such as `0 0 30 2 *` (30 February), is refused too:
@@ -106,7 +108,7 @@ Success: Updated agent hello version 2
 Success: Updated deployment weekday-hello (agent version 2)
 ```
 
-**A deployment stays on its agent version until you apply the deployment again.** `bobos apply team/hello` alone creates a new agent version, but the deployment keeps running the old one.
+**A deployment stays on its agent version until you apply the deployment again.** `bobos apply team/hello` alone creates a new agent version, but the deployment keeps running the old one. A deployment with `agent_version` stays on that version, also when the same apply changes its agent.
 
 ## Check the next fire times
 
@@ -281,7 +283,7 @@ A firing that fell due while the server was stopped is not made up. When the ser
 
 ## The console
 
-The console's **Deployments** page lists the deployments with their state, schedule, next run and owner. A deployment's page shows the schedule and the next runs in your browser's time, what each session gets (agent version, environment, repository, and the owner it runs as), the first message, and the runs with a link to each session. **Run now**, **Pause**, **Unpause** and **Archive** do what the commands do; they are turned off for a member who is not the owner or an admin. Create and change deployments with `bobos apply`. See [The console](console.md).
+The console's **Deployments** page lists the deployments with an **Enabled** switch that pauses and unpauses them, the schedule, the agent version and the next run. **Create deployment** opens a panel that creates a deployment from a form and shows its next runs as you type. **Edit** opens the same panel for an existing deployment. A deployment's page shows the schedule and the next runs in your browser's time, what each session gets (agent version, environment, repository, and the owner it runs as), the first message, and the runs with a link to each session. **Run now**, **Pause**, **Unpause** and **Archive** do what the commands do; they are turned off for a member who is not the owner or an admin. See [The console](console.md).
 
 ## Next steps
 

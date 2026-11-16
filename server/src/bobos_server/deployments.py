@@ -1,6 +1,7 @@
 """Scheduled deployments: a saved session start plus a cron schedule (SPEC.md, "Deployments").
 
-A deployment names an agent (pinned to the version that was current when it was applied), an
+A deployment names an agent (pinned to the version it names, or to the version that was
+current when it was applied when it names none), an
 environment, an optional repository and the first message. Each firing starts an ordinary
 session through `SessionManager.create`, as the member who applied the deployment (its owner),
 and writes a deployment run: the session id, or the error that stopped it.
@@ -24,7 +25,9 @@ call with one server-wide token).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 import secrets as pysecrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -43,7 +46,8 @@ from bobos_server.vault import Redactor
 
 log = logging.getLogger("bobos.deployments")
 
-KEYS = ("name", "description", "agent", "environment", "repository", "schedule", "message")
+KEYS = ("name", "description", "agent", "agent_version", "environment", "repository", "schedule", "message",
+        "context")
 STATES = ("active", "paused", "archived")
 TRIGGERS = ("schedule", "manual")
 # Errors that the next firing cannot fix by itself: the run fails and the deployment pauses.
@@ -51,7 +55,8 @@ TRIGGERS = ("schedule", "manual")
 # the run only, and the schedule fires again at its next time.
 UNFIXABLE = ("agent_archived", "environment_archived", "not_found", "project_not_found", "owner_revoked")
 # The parts an apply reports as changed, in this order.
-CHANGES = ("description", "agent", "agent_version", "environment", "repository", "message", "schedule", "owner")
+CHANGES = ("description", "agent", "agent_version", "environment", "repository", "message", "context", "schedule",
+           "owner")
 UPCOMING = 5
 # An occurrence that fell due more than this before the server started is skipped, not fired late.
 MISSED_AFTER = timedelta(seconds=60)
@@ -62,6 +67,11 @@ RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0, 8.0)
 # An incomplete run older than this that no task of this server holds is completed as failed.
 STALE_RUN = timedelta(seconds=120)
 CRON_MAX = 120
+# The largest context, as compact JSON in UTF-8.
+CONTEXT_MAX = 16 * 1024
+# The text fields that get and list show redacted, with the mark that stands for a secret.
+REDACTED = ("message", "description", "context")
+SECRET_MARK = re.compile(r"\[secret:[A-Za-z0-9_]+\]")
 
 
 def check_cron(expr: Any) -> str:
@@ -104,6 +114,42 @@ def upcoming(cron: str, tz: str, after: datetime, count: int = UPCOMING) -> list
     return times
 
 
+def check_context(value: Any) -> dict[str, Any] | None:
+    """The optional context: a JSON object of at most CONTEXT_MAX bytes. An empty one is none."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ApiError(422, "invalid_request", "context must be a JSON object, such as {\"team\": \"web\"}")
+    try:
+        size = len(json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode())
+    except ValueError:
+        raise ApiError(422, "invalid_request", "context must be JSON: NaN and Infinity are not JSON numbers") from None
+    if size > CONTEXT_MAX:
+        raise ApiError(422, "invalid_request", f"context must be at most {CONTEXT_MAX // 1024} KB as JSON")
+    return value or None
+
+
+def first_message(name: str, message: str, context: dict[str, Any] | None) -> str:
+    """The first message of a run: the deployment's message, then its context as a JSON block."""
+    if not context:
+        return message
+    block = json.dumps(context, indent=2, ensure_ascii=False)
+    # A fence longer than any run of backticks in the block, so a string cannot close it.
+    fence = "`" * max(3, max((len(run) for run in re.findall(r"`+", block)), default=0) + 1)
+    return f"{message}\n\nContext for this run (from deployment {name}):\n{fence}json\n{block}\n{fence}"
+
+
+def _redact_json(value: Any, text: Any) -> Any:
+    """Every string of a JSON value (keys too) with `text` applied."""
+    if isinstance(value, str):
+        return text(value)
+    if isinstance(value, list):
+        return [_redact_json(v, text) for v in value]
+    if isinstance(value, dict):
+        return {text(k): _redact_json(v, text) for k, v in value.items()}
+    return value
+
+
 def public(row: dict[str, Any], redact: Redactor | None = None) -> dict[str, Any]:
     """The deployment as the API shows it. `redact` removes secret values from the text, as a
     session's title and messages are."""
@@ -112,6 +158,7 @@ def public(row: dict[str, Any], redact: Redactor | None = None) -> dict[str, Any
         "name": row["name"], "project": row["project"], "description": text(row["description"]),
         "agent": row["agent"], "agent_version": row["agent_version"], "environment": row["environment"],
         "repository": row["repository"], "message": text(row["message"]),
+        "context": _redact_json(row["context"], text) if row["context"] else None,
         "schedule": {"cron": row["cron"], "timezone": row["timezone"]},
         "state": row["state"], "paused_reason": row["paused_reason"],
         "owner": {"id": row["owner"], "name": row["owner_name"]},
@@ -141,6 +188,9 @@ def _check(body: dict[str, Any]) -> dict[str, Any]:
     agent = body.get("agent")
     if not isinstance(agent, str) or not agent:
         raise ApiError(422, "invalid_request", "agent is required: the name of an agent of the project")
+    agent_version = body.get("agent_version")
+    if agent_version is not None and (type(agent_version) is not int or agent_version < 1):
+        raise ApiError(422, "invalid_request", "agent_version must be a positive integer")
     environment = body.get("environment") or DEFAULT_ENVIRONMENT
     if not isinstance(environment, str):
         raise ApiError(422, "invalid_request", "environment must be the name of an environment")
@@ -154,8 +204,10 @@ def _check(body: dict[str, Any]) -> dict[str, Any]:
     if extra:
         raise ApiError(422, "unknown_key", f"unknown schedule key: {extra[0]!r} (allowed: cron, timezone)")
     cron, tz = check_schedule(schedule.get("cron"), schedule.get("timezone") or "UTC")
-    return {"name": name, "description": description, "agent": agent, "environment": environment,
+    return {"name": name, "description": description, "agent": agent, "agent_version": agent_version,
+            "environment": environment,
             "repository": check_repository(body.get("repository")), "message": message.strip(),
+            "context": check_context(body.get("context")),
             "cron": cron, "timezone": tz}
 
 
@@ -188,8 +240,8 @@ class Deployments:
         return row
 
     def apply(self, who: Identity, body: dict[str, Any], dry_run: bool = False) -> dict[str, Any]:
-        """Create or update a deployment. It pins the agent's current version, and the applier
-        becomes its owner. A dry run reports a missing agent or environment as a warning, so that
+        """Create or update a deployment. It pins the agent version it names, or the agent's
+        current version when it names none, and the applier becomes its owner. A dry run reports a missing agent or environment as a warning, so that
         a folder can apply an agent and its deployment together."""
         fields = _check(body)
         project, warnings = who.project, []
@@ -206,6 +258,14 @@ class Deployments:
             if not dry_run:
                 raise ApiError(409, "agent_archived", f"Agent {fields['agent']!r} is archived; apply it again first")
             warnings.append(f"agent {fields['agent']} is archived")
+        version = fields["agent_version"] or (agent["version"] if agent is not None else None)
+        if agent is not None and fields["agent_version"] is not None:
+            try:
+                self.agents.get(project, fields["agent"], version)
+            except ApiError as error:
+                if error.status != 404 or not dry_run:
+                    raise
+                warnings.append(f"agent {fields['agent']} has no version {version} yet")
         try:
             env = self.environments.get(project, fields["environment"])
         except ApiError as error:
@@ -220,7 +280,6 @@ class Deployments:
             if not dry_run:
                 raise ApiError(409, "environment_archived", f"Environment {fields['environment']!r} is archived")
             warnings.append(f"environment {fields['environment']} is archived")
-        version = agent["version"] if agent is not None else None
         values = {**fields, "agent_version": version, "owner": who.member_id, "owner_name": who.member_name}
 
         with self.engine.begin() as conn:
@@ -228,6 +287,14 @@ class Deployments:
             if current is not None and current["state"] == "archived":
                 raise ApiError(409, "deployment_archived",
                                f"Deployment {fields['name']!r} is archived; an archived deployment cannot change")
+            if current is not None:
+                self._keep_hidden_secrets(project, current, values)
+            for key in REDACTED:
+                mark = SECRET_MARK.search(json.dumps(values[key], ensure_ascii=False) if key == "context" else values[key])
+                if mark:
+                    raise ApiError(422, "redacted_secret",
+                                   f"The {key} contains a hidden secret ({mark.group(0)}). Retype the text without it, "
+                                   "or apply the file from the CLI.")
             if current is None:
                 action, changes = "create", []
             else:
@@ -240,7 +307,9 @@ class Deployments:
             result = {"name": fields["name"], "action": action, "changes": changes,
                       "agent_version": version, "warnings": warnings}
             if dry_run:
-                return {**result, "dry_run": True}
+                # The next fire times from now, so a form can show when the schedule fires.
+                times = upcoming(values["cron"], values["timezone"], db.now())
+                return {**result, "dry_run": True, "upcoming_runs_at": [db.iso(t) for t in times]}
             if action == "unchanged":
                 return result
             stamp = db.now()
@@ -263,6 +332,16 @@ class Deployments:
 
     def _public(self, row: dict[str, Any]) -> dict[str, Any]:
         return public(row, self._redactor(row["project"], row["owner"]))
+
+    def _keep_hidden_secrets(self, project: str, current: dict[str, Any], values: dict[str, Any]) -> None:
+        """A field sent back exactly as get shows it, with its secrets hidden, is unchanged: keep the
+        stored value, so that an edit of other fields does not store `[secret:NAME]` marks."""
+        redact = self._redactor(project, current["owner"])
+        for key in REDACTED:
+            stored = current[key]
+            shown = (_redact_json(stored, redact.text) if stored else None) if key == "context" else redact.text(stored)
+            if values[key] != stored and values[key] == shown:
+                values[key] = stored
 
     def list(self, project: str) -> list[dict[str, Any]]:
         d = db.deployments
@@ -430,7 +509,8 @@ class Deployments:
         if agent["archived"]:
             raise ApiError(409, "agent_archived", f"Agent {row['agent']!r} is archived")
         body = {"agent": row["agent"], "agent_version": row["agent_version"],
-                "environment": row["environment"], "message": row["message"]}
+                "environment": row["environment"],
+                "message": first_message(row["name"], row["message"], row["context"])}
         if row["repository"]:
             body["repository"] = row["repository"]
         return (await self.sessions.create(who, body))["id"]

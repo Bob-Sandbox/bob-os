@@ -107,16 +107,17 @@ export async function apply(
 
   const plan: (PlanItem & { result: ApplyResult })[] = [];
   for (const def of defs) plan.push(await applyOne(client, def, true));
-  // A deployment pins the agent's current version. Its dry run comes before the agent is
-  // applied, so it reports the agent as it is now. When the same apply creates or changes the
-  // agent: the deployment moves to the agent's new version if there is one (a restore of an
-  // archived agent keeps its version), and the warnings about the agent's present state go.
+  // A deployment without `agent_version` pins the agent's current version. Its dry run comes
+  // before the agent is applied, so it reports the agent as it is now. When the same apply
+  // creates or changes the agent: such a deployment moves to the agent's new version if there
+  // is one (a restore of an archived agent keeps its version), and the warnings about the
+  // agent's present state go. A deployment with `agent_version` keeps that version.
   const agents = new Map(plan.filter((p) => p.kind === "agent" && p.action !== "unchanged").map((p) => [p.name, p]));
   for (const [i, def] of defs.entries()) {
     const agent = def.kind === "deployment" ? agents.get(String(def.payload.agent)) : undefined;
     if (!agent) continue;
     let item = { ...plan[i], warnings: (plan[i].warnings ?? []).filter((w) => !w.startsWith(`agent ${agent.name} `)) };
-    if (item.action === "unchanged" && agent.version !== plan[i].result.agent_version) {
+    if (item.action === "unchanged" && def.kind === "deployment" && def.payload.agent_version == null && agent.version !== plan[i].result.agent_version) {
       item = { ...item, action: "update", changes: ["agent_version"] };
     }
     plan[i] = item;
