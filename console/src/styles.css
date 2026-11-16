@@ -653,3 +653,18 @@ a.tile:hover { text-decoration: none; border-color: var(--border-strong); backgr
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
 }
+
+/* -- projects ----------------------------------------------------------------------------------- */
+.project-switch { display: flex; flex-direction: column; gap: 4px; padding: 0 2px; }
+.project-switch .select-trigger { width: 100%; }
+.sidebar-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); padding: 0 2px; }
+@media (min-width: 761px) {
+  .shell.nav-closed .project-switch { display: none; }
+}
+@media (max-width: 760px) {
+  .project-switch { flex: none; padding: 0; }
+  .project-switch .sidebar-label { display: none; }
+}
+.copy-row { display: flex; align-items: flex-start; gap: 8px; }
+.copy-row .code-block { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.composer-notice { align-items: center; justify-content: space-between; min-height: 36px; }

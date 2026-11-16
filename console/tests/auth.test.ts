@@ -19,8 +19,11 @@ function loadHash(hash: string) {
 beforeEach(() => {
   sessionStorage.clear();
   window.history.replaceState(null, "", "/console/sessions");
-  // No server in these tests: every API call fails at once.
-  vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("no server in this test"); }));
+  // No server in these tests: every API call fails at once, except the caller (an older server).
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/v1/me") return new Response('{"detail":"Not Found"}', { status: 404 });
+    throw new TypeError("no server in this test");
+  }));
 });
 
 afterEach(() => {
