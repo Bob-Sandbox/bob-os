@@ -562,3 +562,88 @@ async def archive_deployment(request: Request, name: str) -> dict:
 async def run_deployment(request: Request, name: str) -> dict:
     who = await deployment_of(request, name, "run it")
     return await _state(request).deployments.run_now(who.project, name)
+
+
+# -- memory stores ------------------------------------------------------------------
+# Any member of the project reads and writes memories and applies stores. The creator of a store
+# or an admin archives it; only an admin deletes a store or redacts a version.
+
+
+def _memory_path(path: str) -> str:
+    """The route carries the path without its leading `/`."""
+    return "/" + path
+
+
+@router.post("/memory_stores/apply")
+async def apply_memory_store(request: Request, body: Any = Body(...), dry_run: bool = False) -> dict:
+    return await db.off_loop(_state(request).memory.apply, caller(request), _object(body), dry_run)
+
+
+@router.get("/memory_stores")
+async def list_memory_stores(request: Request, include_archived: bool = False) -> dict:
+    stores = await db.off_loop(_state(request).memory.list, caller(request).project, include_archived)
+    return {"memory_stores": stores}
+
+
+@router.get("/memory_stores/{name}")
+async def get_memory_store(request: Request, name: str) -> dict:
+    return await db.off_loop(_state(request).memory.get, caller(request).project, name)
+
+
+@router.post("/memory_stores/{name}/archive")
+async def archive_memory_store(request: Request, name: str) -> dict:
+    return await db.off_loop(_state(request).memory.archive, caller(request), name)
+
+
+@router.delete("/memory_stores/{name}", status_code=204)
+async def delete_memory_store(request: Request, name: str) -> Response:
+    who = admin(request, "delete memory stores")
+    await db.off_loop(_state(request).memory.delete, who.project, name)
+    return Response(status_code=204)
+
+
+@router.get("/memory_stores/{name}/memories")
+async def list_memories(request: Request, name: str, path_prefix: str = "/", depth: int = 0) -> dict:
+    found = await db.off_loop(_state(request).memory.memories, caller(request).project, name, path_prefix, depth)
+    return {"memories": found}
+
+
+@router.get("/memory_stores/{name}/memories/{path:path}")
+async def get_memory(request: Request, name: str, path: str) -> dict:
+    return await db.off_loop(_state(request).memory.memory, caller(request).project, name, _memory_path(path))
+
+
+@router.put("/memory_stores/{name}/memories/{path:path}")
+async def put_memory(request: Request, name: str, path: str, body: Any = Body(...)) -> JSONResponse:
+    memory, created = await db.off_loop(_state(request).memory.put, caller(request), name, _memory_path(path),
+                                        _object(body))
+    return JSONResponse(memory, status_code=201 if created else 200)
+
+
+@router.delete("/memory_stores/{name}/memories/{path:path}", status_code=204)
+async def delete_memory(request: Request, name: str, path: str) -> Response:
+    await db.off_loop(_state(request).memory.remove, caller(request), name, _memory_path(path))
+    return Response(status_code=204)
+
+
+@router.get("/memory_stores/{name}/versions")
+async def memory_versions(request: Request, name: str, path: str | None = None,
+                          limit: int = Query(50, ge=1, le=500)) -> dict:
+    found = await db.off_loop(_state(request).memory.versions, caller(request).project, name, path or None, limit)
+    return {"versions": found}
+
+
+@router.get("/memory_stores/{name}/versions/{version_id}")
+async def memory_version(request: Request, name: str, version_id: str) -> dict:
+    return await db.off_loop(_state(request).memory.version, caller(request).project, name, version_id)
+
+
+@router.post("/memory_stores/{name}/versions/{version_id}/restore")
+async def restore_memory_version(request: Request, name: str, version_id: str) -> dict:
+    return await db.off_loop(_state(request).memory.restore, caller(request), name, version_id)
+
+
+@router.post("/memory_stores/{name}/versions/{version_id}/redact")
+async def redact_memory_version(request: Request, name: str, version_id: str) -> dict:
+    who = admin(request, "redact memory versions")
+    return await db.off_loop(_state(request).memory.redact, who.project, name, version_id)

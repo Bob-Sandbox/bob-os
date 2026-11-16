@@ -22,6 +22,7 @@ from bobos_server.config import ConfigError, Settings
 from bobos_server.db import make_engine
 from bobos_server.deployments import Deployments
 from bobos_server.environments import EnvironmentStore
+from bobos_server.memory import MemoryStores
 from bobos_server.projects import Projects
 from bobos_server.runner import FakeRunner, NativeRunner, SandboxRunner, TurnRunner
 from bobos_server.sessions import SessionManager
@@ -61,6 +62,7 @@ class State:
     projects: Projects
     deployments: Deployments
     guard: ImageGuard | None = None
+    memory: MemoryStores | None = None
 
 
 def build_state(settings: Settings, runner: TurnRunner | None = None) -> State:
@@ -78,7 +80,9 @@ def build_state(settings: Settings, runner: TurnRunner | None = None) -> State:
             runner = SandboxRunner(settings, agno_db, binary)
         else:
             runner = NativeRunner(settings, agno_db, binary)
-    sessions = SessionManager(engine, agents, environments, vault, runner, agno_db)
+    memory = MemoryStores(engine)
+    sessions = SessionManager(engine, agents, environments, vault, runner, agno_db, memory)
+    sessions.backend = settings.sandbox_backend
     extra = dict(settings.extra_sandbox_env)
     if settings.fake_bob:
         extra["BOBOS_FAKE_BOB"] = "1"
@@ -91,7 +95,7 @@ def build_state(settings: Settings, runner: TurnRunner | None = None) -> State:
         sessions.guard = guard
     deployments = Deployments(engine, agents, environments, sessions)
     return State(settings, engine, agno_db, vault, agents, environments, runner, sessions, Projects(engine),
-                 deployments, guard)
+                 deployments, guard, memory)
 
 
 def create_app(settings: Settings | None = None, runner: TurnRunner | None = None) -> FastAPI:

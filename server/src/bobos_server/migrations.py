@@ -190,7 +190,6 @@ def _deployments(conn: Connection) -> None:
 NULLABLE_JSON = (("sessions", "repository"), ("sessions", "workspace"), ("deployments", "repository"),
                  ("deployments", "paused_reason"), ("deployment_runs", "error"))
 
-
 def _json_nulls(conn: Connection) -> None:
     """Turn the JSON value `null` into SQL NULL in every nullable JSON column."""
     for table, column in NULLABLE_JSON:
@@ -202,6 +201,47 @@ def _deployment_context(conn: Connection) -> None:
     conn.execute(text(f"ALTER TABLE {db.SCHEMA}.deployments ADD COLUMN IF NOT EXISTS context jsonb"))
 
 
+def _memory_stores(conn: Connection) -> None:
+    """Memory stores (CONTRACTS section 6): stores, their memories, each memory's versions, and what
+    each session got of each attached store (`given`, path to sha256). A session keeps its list of
+    stores in `sessions.memory_stores`; a deployment in `deployments.memory_stores`."""
+    s = db.SCHEMA
+    statements = [
+        f"CREATE TABLE IF NOT EXISTS {s}.memory_stores ("
+        " id varchar(40) PRIMARY KEY,"
+        f" project varchar(40) NOT NULL REFERENCES {s}.projects (name), name varchar(63) NOT NULL,"
+        " description text NOT NULL, created_by varchar(32) NOT NULL, created_by_name varchar(40) NOT NULL,"
+        " created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, archived_at timestamptz,"
+        " UNIQUE (project, name))",
+        # One row per path of a store. A deleted memory keeps its row (deleted_at) and its versions.
+        f"CREATE TABLE IF NOT EXISTS {s}.memories ("
+        " id varchar(40) PRIMARY KEY,"
+        f" store_id varchar(40) NOT NULL REFERENCES {s}.memory_stores (id) ON DELETE CASCADE,"
+        " path varchar(512) NOT NULL, content text, sha256 varchar(64), size integer NOT NULL,"
+        " head_version varchar(40) NOT NULL, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL,"
+        " deleted_at timestamptz, UNIQUE (store_id, path))",
+        f"CREATE TABLE IF NOT EXISTS {s}.memory_versions ("
+        " id varchar(40) PRIMARY KEY,"
+        f" store_id varchar(40) NOT NULL REFERENCES {s}.memory_stores (id) ON DELETE CASCADE,"
+        f" memory_id varchar(40) NOT NULL REFERENCES {s}.memories (id) ON DELETE CASCADE,"
+        " path varchar(512) NOT NULL, operation varchar(8) NOT NULL, content text, sha256 varchar(64),"
+        " size integer NOT NULL, session_id varchar(64), member varchar(40),"
+        " created_at timestamptz NOT NULL, redacted_at timestamptz)",
+        f"CREATE INDEX IF NOT EXISTS memory_versions_by_store ON {s}.memory_versions (store_id, created_at)",
+        f"CREATE INDEX IF NOT EXISTS memory_versions_by_memory ON {s}.memory_versions (memory_id, created_at)",
+        # No foreign key to the store: a store is deleted only when no session that is not ended
+        # has it, and an ended session keeps its rows.
+        f"CREATE TABLE IF NOT EXISTS {s}.session_memory ("
+        " session_id varchar(64) NOT NULL, store_id varchar(40) NOT NULL, given jsonb NOT NULL,"
+        " PRIMARY KEY (session_id, store_id))",
+        f"CREATE INDEX IF NOT EXISTS session_memory_by_store ON {s}.session_memory (store_id)",
+        f"ALTER TABLE {s}.sessions ADD COLUMN IF NOT EXISTS memory_stores jsonb",
+        f"ALTER TABLE {s}.deployments ADD COLUMN IF NOT EXISTS memory_stores jsonb",
+    ]
+    for statement in statements:
+        conn.execute(text(statement))
+
+
 STEPS: tuple[Step, ...] = (
     Step(1, "tables of Bob OS 0.1", _baseline),
     Step(2, "index on events (type, created_at)", _events_by_type),
@@ -210,6 +250,7 @@ STEPS: tuple[Step, ...] = (
     Step(5, "scheduled deployments and their runs", _deployments),
     Step(6, "SQL NULL for empty JSON values", _json_nulls),
     Step(7, "context of a deployment", _deployment_context),
+    Step(8, "memory stores", _memory_stores),
 )
 LATEST = STEPS[-1].version
 

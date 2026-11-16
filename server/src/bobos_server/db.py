@@ -111,6 +111,9 @@ sessions = Table(
     Column("run_events_seen", Integer, nullable=False, default=0),
     Column("answer", Text),
     Column("workspace", Json),
+    # The attached memory stores, fixed for the life of the session:
+    # [{"store_id", "store", "access", "instructions"}]. NULL for a session before step 8.
+    Column("memory_stores", Json),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
@@ -156,6 +159,7 @@ deployments = Table(
     Column("repository", Json),
     Column("message", Text, nullable=False),
     Column("context", Json),
+    Column("memory_stores", Json),
     Column("cron", String(120), nullable=False),
     Column("timezone", String(64), nullable=False),
     Column("state", String(16), nullable=False),
@@ -180,6 +184,65 @@ deployment_runs = Table(
     Column("session_id", String(64)),
     Column("error", Json),
     Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+
+# Memory stores (CONTRACTS section 6, migration step 8).
+memory_stores = Table(
+    "memory_stores",
+    metadata,
+    Column("id", String(40), primary_key=True),
+    Column("project", String(40), nullable=False),
+    Column("name", String(63), nullable=False),
+    Column("description", Text, nullable=False),
+    Column("created_by", String(32), nullable=False),
+    Column("created_by_name", String(40), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("archived_at", DateTime(timezone=True)),
+)
+
+# One row per path of a store; a deleted memory keeps its row (`deleted_at`) and its versions.
+# `head_version` is the id of its newest version.
+memories = Table(
+    "memories",
+    metadata,
+    Column("id", String(40), primary_key=True),
+    Column("store_id", String(40), nullable=False),
+    Column("path", String(512), nullable=False),
+    Column("content", Text),
+    Column("sha256", String(64)),
+    Column("size", Integer, nullable=False),
+    Column("head_version", String(40), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("deleted_at", DateTime(timezone=True)),
+)
+
+memory_versions = Table(
+    "memory_versions",
+    metadata,
+    Column("id", String(40), primary_key=True),
+    Column("store_id", String(40), nullable=False),
+    Column("memory_id", String(40), nullable=False),
+    Column("path", String(512), nullable=False),
+    Column("operation", String(8), nullable=False),
+    Column("content", Text),
+    Column("sha256", String(64)),
+    Column("size", Integer, nullable=False),
+    Column("session_id", String(64)),
+    Column("member", String(40)),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("redacted_at", DateTime(timezone=True)),
+)
+
+# What a session got of each attached store at its last turn start: {path: sha256}.
+session_memory = Table(
+    "session_memory",
+    metadata,
+    Column("session_id", String(64), primary_key=True),
+    Column("store_id", String(40), primary_key=True),
+    Column("given", Json, nullable=False),
 )
 
 

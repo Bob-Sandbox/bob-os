@@ -382,6 +382,8 @@ Objects:
 
 A write through the API is stored as given; it is not redacted. A write from a session is redacted (below).
 
+Details: `version` in a memory is the id of its newest version. A PUT or restore with the current content makes no new version. Every store route answers 404 `store_not_found` for a missing store; a missing memory or version is 404 `not_found`. Other errors: 422 `invalid_path` (a bad path or `path_prefix`), 422 `invalid_content` (not a string, or with a NUL or a lone surrogate), 409 `version_deleted` (restore of a delete). A dry run that creates a store returns it with `"id": null` and `"dry_run": true`. In the session object, `instructions` is null when none.
+
 ### Sessions and deployments
 
 `POST /v1/sessions` takes `"memory_stores": [{"store", "access"?: "read_write|read_only", "instructions"?}]`. The default access is `read_write`. Errors: 422 `invalid_memory_stores` (shape, more than 8, a store twice), 404 `store_not_found`, 409 `store_archived`, 422 `memory_unsupported` on the `agno` backend. The session object gets `"memory_stores": [{"store", "access", "instructions"}]` (always a list). The list is fixed for the life of the session.
