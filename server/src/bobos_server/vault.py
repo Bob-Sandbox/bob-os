@@ -19,6 +19,8 @@ MAX_VALUE = 64 * 1024
 MIN_REDACT = 4
 # The shortest value `set` accepts: a short value would be replaced inside ordinary words and ids.
 MIN_VALUE = 8
+# The owner of a project secret; a member secret's owner is the member id.
+PROJECT_SECRET = ""
 
 
 def check_name(name: str) -> None:
@@ -34,7 +36,8 @@ class Vault:
             raise RuntimeError("BOBOS_VAULT_KEY is not a valid Fernet key") from error
         self.engine = engine
 
-    def set(self, name: str, value: str) -> dict:
+    def set(self, project: str, owner: str, name: str, value: str) -> dict:
+        """Store a secret: a project secret with owner "", else the member secret of member `owner`."""
         check_name(name)
         if not isinstance(value, str) or not value:
             raise ApiError(422, "invalid_value", "Secret value must be a nonempty string")
@@ -45,41 +48,68 @@ class Vault:
         if len(value.encode()) > MAX_VALUE:
             raise ApiError(422, "invalid_value", "Secret value is larger than 64 KB")
         updated = db.now()
-        stmt = insert(db.secrets).values(name=name, ciphertext=self._fernet.encrypt(value.encode()), updated_at=updated)
+        stmt = insert(db.secrets).values(project=project, owner=owner, name=name,
+                                         ciphertext=self._fernet.encrypt(value.encode()), updated_at=updated)
         stmt = stmt.on_conflict_do_update(
-            index_elements=["name"], set_={"ciphertext": stmt.excluded.ciphertext, "updated_at": updated}
+            index_elements=["project", "owner", "name"],
+            set_={"ciphertext": stmt.excluded.ciphertext, "updated_at": updated},
         )
         with self.engine.begin() as conn:
             conn.execute(stmt)
         return {"name": name, "updated_at": db.iso(updated)}
 
-    def list(self) -> list[dict]:
+    def list(self, project: str, owner: str) -> list[dict]:
+        s = db.secrets
         with self.engine.connect() as conn:
-            rows = conn.execute(select(db.secrets.c.name, db.secrets.c.updated_at).order_by(db.secrets.c.name))
+            rows = conn.execute(select(s.c.name, s.c.updated_at).where(s.c.project == project, s.c.owner == owner)
+                                .order_by(s.c.name))
             return [{"name": r.name, "updated_at": db.iso(r.updated_at)} for r in rows]
 
-    def delete(self, name: str) -> bool:
+    def delete(self, project: str, owner: str, name: str) -> bool:
         check_name(name)
+        s = db.secrets
         with self.engine.begin() as conn:
-            return conn.execute(delete(db.secrets).where(db.secrets.c.name == name)).rowcount > 0
+            return conn.execute(delete(s).where(s.c.project == project, s.c.owner == owner, s.c.name == name)
+                                ).rowcount > 0
 
-    def exists(self, name: str) -> bool:
-        with self.engine.connect() as conn:
-            return conn.execute(select(db.secrets.c.name).where(db.secrets.c.name == name)).first() is not None
-
-    def values(self, names: Iterable[str] | None = None) -> dict[str, str]:
-        """Decrypted values, for building a sandbox's environment and the redactor. Server-internal."""
-        query = select(db.secrets.c.name, db.secrets.c.ciphertext)
+    def _open(self, project: str, member: str | None, names: Iterable[str] | None) -> list[tuple[str, str, str]]:
+        """(owner, name, value) of the project secrets and of the member's own secrets."""
+        s = db.secrets
+        owners = [PROJECT_SECRET] + ([member] if member else [])
+        query = select(s.c.owner, s.c.name, s.c.ciphertext).where(s.c.project == project, s.c.owner.in_(owners))
         if names is not None:
-            query = query.where(db.secrets.c.name.in_(list(names)))
-        result: dict[str, str] = {}
+            query = query.where(s.c.name.in_(list(names)))
+        result = []
         with self.engine.connect() as conn:
             for row in conn.execute(query):
-                try:
-                    result[row.name] = self._fernet.decrypt(row.ciphertext).decode()
-                except InvalidToken as error:
-                    raise ApiError(500, "vault_key_mismatch", f"Secret {row.name} cannot be decrypted with BOBOS_VAULT_KEY") from error
+                result.append((row.owner, row.name, self._decrypt(row)))
         return result
+
+    def _decrypt(self, row: Any) -> str:
+        try:
+            return self._fernet.decrypt(row.ciphertext).decode()
+        except InvalidToken as error:
+            raise ApiError(500, "vault_key_mismatch", f"Secret {row.name} cannot be decrypted with BOBOS_VAULT_KEY") from error
+
+    def values(self, project: str, member: str | None, names: Iterable[str] | None = None) -> dict[str, str]:
+        """The values a turn of `member`'s session gets: the member's own secret of a name, else the
+        project secret. Server-internal."""
+        found = self._open(project, member, names)
+        result = {name: value for owner, name, value in found if owner == PROJECT_SECRET}
+        result.update({name: value for owner, name, value in found if owner != PROJECT_SECRET})
+        return result
+
+    def pairs(self, project: str, member: str | None) -> list[tuple[str, str]]:
+        """Every value that redaction of `member`'s session replaces: both values when a name has two."""
+        return [(name, value) for _, name, value in self._open(project, member, None)]
+
+    def open_all(self) -> int:
+        """The number of stored secrets, all of which must decrypt (`bobos-admin doctor`)."""
+        with self.engine.connect() as conn:
+            rows = conn.execute(select(db.secrets.c.name, db.secrets.c.ciphertext)).all()
+        for row in rows:
+            self._decrypt(row)
+        return len(rows)
 
 
 def rotate(engine: Engine, old_key: str, new_key: str) -> tuple[int, int]:
@@ -95,7 +125,8 @@ def rotate(engine: Engine, old_key: str, new_key: str) -> tuple[int, int]:
         raise RuntimeError("A vault key is not valid (32 url-safe base64 bytes)") from error
     rotated = already = 0
     with engine.begin() as conn:
-        rows = conn.execute(select(db.secrets.c.name, db.secrets.c.ciphertext).with_for_update()).all()
+        s = db.secrets
+        rows = conn.execute(select(s.c.project, s.c.owner, s.c.name, s.c.ciphertext).with_for_update()).all()
         for row in rows:
             try:
                 plain = old.decrypt(row.ciphertext)
@@ -107,19 +138,22 @@ def rotate(engine: Engine, old_key: str, new_key: str) -> tuple[int, int]:
                                        "nothing was changed") from None
                 already += 1
                 continue
-            conn.execute(db.secrets.update().where(db.secrets.c.name == row.name)
+            conn.execute(s.update().where(s.c.project == row.project, s.c.owner == row.owner, s.c.name == row.name)
                          .values(ciphertext=new.encrypt(plain), updated_at=db.now()))
             rotated += 1
     return rotated, already
 
 
 class Redactor:
-    """Replaces every secret value in text and JSON with `[secret:NAME]`."""
+    """Replaces every secret value in text and JSON with `[secret:NAME]`.
 
-    def __init__(self, values: dict[str, str]) -> None:
+    `values` is {name: value}, or (name, value) pairs when a name has more than one value."""
+
+    def __init__(self, values: dict[str, str] | Iterable[tuple[str, str]]) -> None:
+        items = values.items() if isinstance(values, dict) else values
         # Longest first, so a value that contains another is replaced whole.
         self._pairs = sorted(
-            ((v, f"[secret:{k}]") for k, v in values.items() if v and len(v) >= MIN_REDACT),
+            ((v, f"[secret:{k}]") for k, v in items if v and len(v) >= MIN_REDACT),
             key=lambda pair: -len(pair[0]),
         )
 

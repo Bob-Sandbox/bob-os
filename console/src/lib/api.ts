@@ -31,6 +31,8 @@ export const enc = encodeURIComponent;
 export class Api {
   /** Called when the server answers 401: the token is missing or wrong. */
   onUnauthorized?: () => void;
+  /** The project to act in, sent as `X-Bobos-Project`. Only for the installation key. */
+  project?: string;
 
   constructor(
     public token: string | undefined,
@@ -50,6 +52,7 @@ export class Api {
   headers(extra: Record<string, string> = {}): Record<string, string> {
     const h: Record<string, string> = { ...extra };
     if (this.token) h.Authorization = `Bearer ${this.token}`;
+    if (this.project) h["X-Bobos-Project"] = this.project;
     return h;
   }
 
@@ -106,6 +109,14 @@ export class Api {
   // -- the /v1 calls -------------------------------------------------------
 
   health = () => this.get<Health>("/v1/health");
+  me = () => this.get<Me>("/v1/me");
+
+  projects = () => this.get<{ projects: Project[] }>("/v1/projects").then((r) => r.projects);
+  createProject = (name: string, description?: string) => this.post<Project>("/v1/projects", description ? { name, description } : { name });
+
+  keys = () => this.get<{ keys: ApiKey[] }>("/v1/keys").then((r) => r.keys);
+  createKey = (name: string, role: Role) => this.post<ApiKey & { token: string }>("/v1/keys", { name, role });
+  revokeKey = (id: string) => this.del<void>(`/v1/keys/${enc(id)}`);
 
   agents = () => this.get<{ agents: AgentSummary[] }>("/v1/agents").then((r) => r.agents);
   agent = (id: string, version?: number) => this.get<AgentRecord>(`/v1/agents/${enc(id)}`, { version });
@@ -121,8 +132,14 @@ export class Api {
   secrets = () => this.get<{ secrets: Secret[] }>("/v1/secrets").then((r) => r.secrets);
   setSecret = (name: string, value: string) => this.put<Secret>(`/v1/secrets/${enc(name)}`, { value });
   deleteSecret = (name: string) => this.del<void>(`/v1/secrets/${enc(name)}`);
+  mySecrets = () => this.get<{ secrets: Secret[] }>("/v1/me/secrets").then((r) => r.secrets);
+  setMySecret = (name: string, value: string) => this.put<Secret>(`/v1/me/secrets/${enc(name)}`, { value });
+  deleteMySecret = (name: string) => this.del<void>(`/v1/me/secrets/${enc(name)}`);
+  /** The names a new session of the caller can use: the project's and the caller's own (none on an older server). */
+  usableSecrets = () =>
+    Promise.all([this.secrets(), this.mySecrets().catch((e) => (e instanceof ApiError && e.status === 404 ? [] : Promise.reject(e)))]).then(([p, m]) => [...p, ...m]);
 
-  sessions = (q: { agent?: string; state?: string; limit?: number } = {}) =>
+  sessions = (q: { agent?: string; state?: string; limit?: number; mine?: boolean } = {}) =>
     this.get<{ sessions: Session[] }>("/v1/sessions", q).then((r) => r.sessions);
   session = (id: string) => this.get<Session>(`/v1/sessions/${enc(id)}`);
   startSession = (body: NewSession) => this.post<Session>("/v1/sessions", body);
@@ -134,6 +151,8 @@ export class Api {
   result = (id: string, patch = true) => this.get<SessionResult>(`/v1/sessions/${enc(id)}/result`, { patch: patch ? undefined : "false" });
   push = (id: string) => this.post<Session>(`/v1/sessions/${enc(id)}/push`);
   archiveSession = (id: string) => this.post<Session>(`/v1/sessions/${enc(id)}/archive`);
+
+  usage = (days: number) => this.get<UsageReport>("/v1/usage", { days });
 }
 
 // -- types (CONTRACTS section 3) ----------------------------------------------
@@ -147,6 +166,47 @@ export interface Health {
   runner?: string;
   backend?: string;
   project?: string;
+}
+
+export type Role = "admin" | "member";
+
+/** `GET /v1/me` (PROJECTS section 2). */
+export interface Me {
+  project: string;
+  role: Role;
+  member: { id: string; name: string };
+  installation: boolean;
+}
+
+export interface Project {
+  name: string;
+  description: string;
+  archived: boolean;
+  created_at: string;
+  /** The number of active keys. */
+  members: number;
+}
+
+/** A key of a project: a member (PROJECTS section 5). */
+export interface ApiKey {
+  id: string;
+  name: string;
+  role: Role;
+  prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
+export interface UsageRow {
+  sessions: number;
+  turns: number;
+  cost: number;
+}
+
+/** `GET /v1/usage`. Only the part that the console reads. */
+export interface UsageReport {
+  by_member?: (UsageRow & { member: string })[];
 }
 
 export interface AgentSummary {
@@ -278,6 +338,9 @@ export interface Session {
   created_at: string;
   updated_at: string;
   last_seq: number;
+  /** Absent on a server before projects. */
+  project?: string;
+  created_by?: { id: string; name: string };
 }
 
 export interface NewSession {

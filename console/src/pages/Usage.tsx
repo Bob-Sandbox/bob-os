@@ -1,6 +1,8 @@
 import { Link } from "react-router";
+import { useCaller } from "../components/Layout";
 import { Empty, ErrorBox, Loading, PageHeader } from "../components/ui";
 import { BarList, ColumnChart, ColumnLabels } from "../components/views";
+import { hasMembers } from "../lib/access";
 import { money } from "../lib/format";
 import { useApi, useAsync } from "../lib/hooks";
 import { summarize } from "../lib/usage";
@@ -11,6 +13,9 @@ const DAYS = 14;
 export function Usage() {
   const api = useApi();
   const sessions = useAsync(() => api.sessions({ limit: LIMIT }), [], { pollMs: 15000 });
+  const members = hasMembers(useCaller());
+  const report = useAsync(() => (members ? api.usage(DAYS) : Promise.resolve(undefined)), [], { pollMs: 15000 });
+  const byMember = report.data?.by_member ?? [];
   if (sessions.error && !sessions.data) return <div className="page"><PageHeader title="Usage" /><ErrorBox error={sessions.error} title="Cannot load the sessions" onRetry={sessions.reload} /></div>;
   if (!sessions.data) return <div className="page"><PageHeader title="Usage" /><Loading /></div>;
   const u = summarize(sessions.data, DAYS);
@@ -42,6 +47,12 @@ export function Usage() {
             <div className="card-title">Cost per agent</div>
             <BarList bars={u.byAgent.map((a) => ({ label: a.key, value: a.cost }))} format={money} />
           </div>
+          {byMember.length > 0 && (
+            <div className="card">
+              <div className="card-title">Cost per member, last {DAYS} days</div>
+              <BarList bars={byMember.map((m) => ({ label: m.member, value: m.cost }))} format={money} />
+            </div>
+          )}
           <div className="table-wrap">
             <table className="table">
               <thead><tr><th>Agent</th><th className="num">Sessions</th><th className="num">Turns</th><th className="num">Cost</th><th className="num">Per session</th></tr></thead>

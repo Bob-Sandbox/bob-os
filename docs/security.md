@@ -46,6 +46,7 @@ Each push, refused push and new pull request is a session event (`repository.pus
 - The server encrypts each value with the vault key before it stores it. The key is a server setting (`BOBOS_VAULT_KEY`); no client holds it.
 - A value can be set and deleted, never read back, by any surface.
 - A sandbox gets only `BOB_API_KEY` and the secrets that its agent and its environment name. `GIT_TOKEN` and `GIT_USERNAME` go to the turn's git proxy only (see [The repository](#the-repository)).
+- For each name, a session uses the member secret of the member who started it, else the project secret. It never gets the member secrets of another member, or a secret of another project.
 - Every stored value is replaced with `[secret:NAME]` in the event log, titles and approval requests. Values shorter than 8 characters are refused, so that redaction does not hit ordinary words.
 - Redaction matches the exact value only. A changed form of the value, for example in base64, reversed or split by other text, is not replaced.
 - Redaction protects the log only. It does not stop Bob from using or sending a value.
@@ -76,13 +77,33 @@ A session keeps its workspace volume and its home volume. Bob can change both. A
 
 The repository files and the rest of the home folder carry over: they are the session's work.
 
-## The API token
+## The installation key and project keys
 
-- One token per installation. Every API call except `GET /v1/health` and the console's static files needs it.
-- Everyone with the token can do everything: see every session, start sessions, set and delete secrets.
-- The CLI stores it in `~/.bobos/config.json` with mode 0600. It never takes it as an argument and never prints it.
+Every API call except `GET /v1/health` and the console's static files needs a token. There are two kinds:
+
+| Token | What it can do |
+|---|---|
+| The installation key (`BOBOS_API_TOKEN`) | Create and archive projects, and act as an admin in every project. Read the AgentOS routes (`/agents`, `/components`, `/config`, `/info`), which show the data of every project. |
+| A project key | Act in its own project only, with its role: `admin` or `member`. See [Projects and members](guides/projects-and-members.md#who-can-do-what). |
+
+- The server compares the installation key in constant time. It stores a project key only as a SHA-256 hash. The token is shown once, when the key is made.
+- A revoked key, and every key of an archived project, gets `401` at once.
+- The CLI stores the token in `~/.bobos/config.json` with mode 0600. It never takes it as an argument and never prints it, except the new token of `bobos keys create`.
 - `bobos login` refuses plain `http` to another host unless you add `--insecure`.
-- Rotate it with `bobos-admin token create`; see [bobos-admin](operate/admin.md#rotate-the-api-token).
+- Rotate the installation key with `bobos-admin token create`; see [bobos-admin](operate/admin.md#rotate-the-installation-key).
+
+## What a project separates
+
+A key of one project cannot read, list, change or start anything of another project: agents, environments, secrets, sessions, events, sandboxes, usage and keys. A thing of another project answers `404`, as if it did not exist.
+
+A project does not separate these:
+
+| Not separated | What it means |
+|---|---|
+| Members of one project | Members trust each other. Every member sees every session of the project, with its events and result. A member cannot set project secrets, but can use and read every one: an agent that names a project secret gets its value in the sandbox, and every member can apply agents. |
+| The host | All projects run their sandboxes on one host and one container engine. Anyone who can run `podman inspect` there sees the secret values of every running turn, of every project. |
+| The sandbox limit | `BOBOS_MAX_SANDBOXES` is one limit for the whole installation. One project can use all of it. |
+| The operator | The installation key and the vault key open every project. |
 
 ## The console
 
@@ -121,7 +142,8 @@ See [Environment reference](reference/environment.md#network) for the exact rule
 - [ ] Keep `BOBOS_BIND=127.0.0.1` and put a reverse proxy with TLS in front. See [Deploy](operate/deploy.md#tls-with-a-reverse-proxy).
 - [ ] Open only the proxy's port in the firewall.
 - [ ] Keep `.env` at mode 0600, and keep a copy of `BOBOS_VAULT_KEY` apart from the server and the backups.
-- [ ] Give the API token only to people who may see every session and secret name.
+- [ ] Give the installation key only to the operators. Give each other person their own key of their team's project, and revoke it when they leave.
+- [ ] Put teams that must not see each other's sessions and secrets in separate projects. Give a person the `admin` role only if they may change the project's environments, secrets and keys.
 - [ ] Use a fine-grained `GIT_TOKEN` that reaches only the repositories you give to agents, and keep the default push rule `branches` (or `--read-only`) unless a session must push more.
 - [ ] Set `BOBOS_EGRESS_BLOCK` to the server's public and VPN addresses and to the internal networks that are not in a private range.
 - [ ] Set `BOBOS_ENV_REGISTRIES` to the registries you trust, and leave `BOBOS_ENV_ALLOW_URL_PACKAGES` off.

@@ -205,6 +205,27 @@ async def test_archive_removes_session_volumes(settings, backend):
         assert not any(s["id"] in v for v in _engine_list("volume"))
 
 
+async def test_a_session_of_a_project_labels_its_volumes(settings, backend):
+    if backend != "native":
+        pytest.skip("only the native backend labels its resources with the project")
+    from conftest import TOKEN
+    from test_projects import as_key
+
+    async with running_app(settings) as client:
+        assert (await client.post("/v1/projects", json={"name": "payments"})).status_code == 200
+        payments = as_key(client, TOKEN, "payments")
+        s = await start(payments, "first")
+        s = await wait_idle(payments, s["id"], timeout=120)
+        assert s["reason"] == "end_turn", s
+        volumes = [v for v in _engine_list("volume") if s["id"] in v]
+        assert len(volumes) == 2
+        for name in volumes:
+            out = subprocess.run([ENGINE, "volume", "inspect", name, "--format", "{{json .Labels}}"],
+                                 capture_output=True, text=True).stdout
+            assert '"io.bobos.project":"payments"' in out.replace(" ", ""), out
+        await payments.post(f"/v1/sessions/{s['id']}/archive")
+
+
 async def test_repository_clone_and_patch(settings):
     async with running_app(settings) as client:
         s = await start(client, "work on the repo", repository={"url": REPO})

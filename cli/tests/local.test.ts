@@ -37,6 +37,7 @@ function setup(extra: Record<string, string> = {}) {
     BOBOS_SERVER: undefined,
     BOBOS_STACK: undefined,
     BOBOS_PROJECT: undefined,
+    BOBOS_PROJECT_NAME: undefined,
     BOBOS_SANDBOX_BACKEND: undefined,
     BOBOS_IMAGE_TAG: undefined,
     ...extra,
@@ -133,12 +134,25 @@ describe("bobos local up --dry-run", () => {
     expect(plan.files.find((f: any) => f.path.endsWith(".env")).content).toContain("BOBOS_ENGINE_SOCKET=/var/run/docker.sock");
   });
 
-  it("`bobos up --project` is an alias of `bobos local up --stack`, with a note", async () => {
-    const { cli, dir } = setup();
-    const r = await cli(["up", "-p", STACK, "--dry-run"]);
+  it("--project is no longer an alias of --stack", async () => {
+    const { cli } = setup();
+    expect((await cli(["up", "-p", STACK, "--dry-run"])).stderr).toMatch(/unknown option '-p'/);
+    const r = await cli(["up", "--project", STACK, "--dry-run"]);
     expect(r.code).toBe(0);
-    expect(r.stderr).toContain("Note: --project is now --stack.");
-    expect(JSON.parse(r.stdout)).toMatchObject({ stack: STACK, dir });
+    expect(r.stderr).not.toContain("--stack");
+    expect(JSON.parse(r.stdout)).toMatchObject({ stack: "bobos" });
+  });
+
+  it("the environment variable BOBOS_PROJECT still names the stack, as in e2e/run.sh", async () => {
+    const { cli, home } = setup();
+    for (const args of [["local", "up", "--dry-run"], ["up", "--dry-run"]]) {
+      const r = await cli(args, { BOBOS_PROJECT: STACK });
+      expect(r.code).toBe(0);
+      expect(JSON.parse(r.stdout)).toMatchObject({ stack: STACK, dir: join(home, "local", STACK) });
+    }
+    // BOBOS_PROJECT_NAME is the project of a call, not a stack.
+    const n = await cli(["local", "up", "--dry-run"], { BOBOS_PROJECT_NAME: STACK });
+    expect(JSON.parse(n.stdout)).toMatchObject({ stack: "bobos" });
   });
 });
 

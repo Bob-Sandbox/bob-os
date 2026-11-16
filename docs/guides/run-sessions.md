@@ -2,7 +2,7 @@
 
 A session gives an agent one task. This guide starts a review session with the `pr-reviewer` example, follows it, answers an approval, reads the result and pushes the branch. Every option is in the [CLI reference](../reference/cli.md).
 
-You need a running Bob OS, the `bobos` CLI, `BOB_API_KEY` in the vault, and the `pr-reviewer` agent: `bobos apply examples/pr-reviewer --yes`.
+You need a running Bob OS, the `bobos` CLI, a `BOB_API_KEY` in the vault, and the `pr-reviewer` agent: `bobos apply examples/pr-reviewer --yes`. In a [project](projects-and-members.md) with several members, store your own key with `bobos secrets set BOB_API_KEY --mine`: your sessions then run with it.
 
 ## Start a session
 
@@ -71,6 +71,18 @@ If the connection drops, `connect` connects again from the last event it saw. Wi
 ## Send a message without connecting
 
 `bobos sessions send <session-id> "<text>"` sends one message to an idle session. Bob keeps the earlier turns. While a turn runs, the message is refused with `The session is working on a turn`.
+
+## Who can send messages
+
+A turn runs with the Bob API key of the member who started the session. For this reason only that member can send a message to the session or push its branch. Another member, an admin and the installation key are refused:
+
+```text
+Error: Only eve, who started this session, can send messages to it: a turn uses that member's Bob API key.
+```
+
+Every member of the project can see the session, its events and its result. The starter and every admin can interrupt it, answer its approvals and archive it. See [Projects and members](projects-and-members.md#who-can-do-what).
+
+`bobos sessions list` shows who started each session in the column `BY`. `bobos sessions list --mine` shows only the sessions that you started.
 
 ## Approvals
 
@@ -204,5 +216,6 @@ Put tools that Bob needs in every turn into the [environment](configure-an-envir
 ## Next steps
 
 - [Secrets](secrets.md): `BOB_API_KEY`, `GIT_TOKEN` and redaction.
+- [Projects and members](projects-and-members.md): give a team its own project, and a key to each member.
 - [The console](console.md): follow sessions and answer approvals in the browser.
 - [CLI reference](../reference/cli.md): every command and option.

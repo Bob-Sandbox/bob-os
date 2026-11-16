@@ -99,25 +99,38 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 .sidebar-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; min-height: 48px; border-bottom: 1px solid var(--border); }
 .nav-toggle { display: flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; margin-top: 2px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); cursor: pointer; }
 .nav-toggle:hover { background: var(--bg-hover); color: var(--text-strong); }
+.brand-expand { display: none; align-items: center; justify-content: center; padding: 2px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; }
+.brand-expand:hover { background: var(--bg-hover); }
 /* The collapsed menu: icons only. A narrow window has its own menu row (below). */
 @media (min-width: 761px) {
-  .shell.nav-closed { grid-template-columns: 68px minmax(0, 1fr); }
+  .shell.nav-closed { grid-template-columns: 54px minmax(0, 1fr); }
   .shell.nav-closed .sidebar { padding: 14px 8px; }
   .shell.nav-closed .nav-link span, .shell.nav-closed .theme-switch { display: none; }
   .shell.nav-closed .nav-link { justify-content: center; padding: 7px 0; }
-  /* A small logo beside the button: the button keeps its height and only moves to the left. */
-  .shell.nav-closed .sidebar-head { gap: 2px; }
-  .shell.nav-closed .brand { padding: 8px 0 0 1px; }
-  .shell.nav-closed .brand-text { display: none; }
+  /* Only the logo, as a button that expands the menu. */
+  .shell.nav-closed .sidebar-head { justify-content: center; }
+  .shell.nav-closed .brand { display: none; }
+  .shell.nav-closed .brand-expand { display: flex; }
 }
 .theme-switch .select-trigger { width: 100%; font-size: 12px; }
 
 .statusbar { grid-area: status; display: flex; align-items: center; gap: 2px; background: var(--status-bar); color: var(--status-bar-text); font-size: 12px; min-height: 24px; padding: 0 6px; overflow-x: auto; white-space: nowrap; }
 .statusbar-item { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; }
+.statusbar-icon { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.statusbar-switch { display: inline-flex; }
+.bar-tip { position: fixed; z-index: 60; width: 280px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg-raised); color: var(--text); font-size: 12px; line-height: 1.45; box-shadow: 0 4px 10px var(--shadow), 0 12px 28px color-mix(in srgb, var(--shadow) 60%, transparent); pointer-events: none; white-space: normal; }
+.bar-tip-title { color: var(--text-strong); font-weight: 600; margin-bottom: 2px; }
 .statusbar-accent { background: var(--accent); border-radius: 2px; }
 .statusbar-spacer { flex: 1; }
 .statusbar-button { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; border-radius: 2px; }
 .statusbar-button:hover { background: var(--status-bar-hover); }
+/* The project list in the status bar: the trigger looks like the other items of the bar. */
+.statusbar-project .select-trigger { height: 20px; min-height: 0; padding: 0 4px; box-shadow: none; border: 0; border-radius: 2px; background: transparent; color: inherit; font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12px; gap: 4px; }
+.statusbar-project .select-trigger:hover { background: var(--status-bar-hover); }
+/* In the bar the trigger is as wide as the project name, not as the longest option. */
+.statusbar-project .select-ghost { display: none; }
+.statusbar-project .select-chevron { stroke: currentColor; width: 12px; height: 12px; }
+.statusbar-project { gap: 4px; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
 .status-dot.good { background: var(--status-good); }
 .status-dot.warn { background: var(--status-warn); }
@@ -455,6 +468,10 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
   .nav-link.active::before { left: 6px; right: 6px; top: auto; bottom: 0; width: auto; height: 2px; }
   .sidebar-foot { margin: 0 0 0 auto; flex: none; }
   .nav-toggle { display: none; }
+  /* The menu is a row here: the header is only the logo, in line with the icons and with no divider. */
+  .sidebar-head { min-height: 0; border-bottom: 0; align-items: center; flex: none; }
+  /* One logo size here, whatever the saved state of the wide menu is (the size is set inline). */
+  .sidebar .bob-mark { width: 26px !important; height: 26px !important; }
   .page { padding: 14px 16px 30px; }
   .files-view { grid-template-columns: minmax(0, 1fr); }
   .fact { grid-template-columns: 90px minmax(0, 1fr); }
@@ -653,3 +670,18 @@ a.tile:hover { text-decoration: none; border-color: var(--border-strong); backgr
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
 }
+
+/* -- projects ----------------------------------------------------------------------------------- */
+.project-switch { display: flex; flex-direction: column; gap: 4px; padding: 0 2px; }
+.project-switch .select-trigger { width: 100%; }
+.sidebar-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); padding: 0 2px; }
+@media (min-width: 761px) {
+  .shell.nav-closed .project-switch { display: none; }
+}
+@media (max-width: 760px) {
+  .project-switch { flex: none; padding: 0; }
+  .project-switch .sidebar-label { display: none; }
+}
+.copy-row { display: flex; align-items: flex-start; gap: 8px; }
+.copy-row .code-block { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.composer-notice { align-items: center; justify-content: space-between; min-height: 36px; }

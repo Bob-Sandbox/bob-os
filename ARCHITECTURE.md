@@ -6,7 +6,7 @@ Technical white paper. Bob OS 0.4.0, November 2026.
 
 IBM Bob is a coding agent that a person drives from an IDE or from Bob Shell, its command-line program. A team that wants Bob to work without a person at the keyboard must build the surrounding system itself: a place for the agent to run, a way to follow and stop it, a record of what it did, and controls on what it can reach. Bob OS is that system. A user describes an agent in a folder of text files, and Bob OS runs each task of that agent in a container on infrastructure that the customer hosts.
 
-This paper describes the architecture of Bob OS. Bob OS has no agent loop of its own. It starts Bob Shell through the Agent Client Protocol (ACP), with the `bob-agent-sdk` library as the client. Bob runs inside the sandbox, next to the files it works on, and the server only instructs the sandbox and records what occurs. Because Bob holds its model credential and runs shell commands, the paper treats every command in the sandbox as possibly hostile. It describes the controls that follow from that assumption: a hardened container for each turn, a firewall inside the turn's network namespace, a git proxy that keeps the git token out of the sandbox, and redaction of secrets before anything is stored. The paper ends with the test evidence and the known limits.
+This paper describes the architecture of Bob OS. Bob OS has no agent loop of its own. It starts Bob Shell through the Agent Client Protocol (ACP), with the `bob-agent-sdk` library as the client. Bob runs inside the sandbox, next to the files it works on, and the server only instructs the sandbox and records what occurs. Because Bob holds its model credential and runs shell commands, the paper treats every command in the sandbox as possibly hostile. It describes the controls that follow from that assumption: a hardened container for each turn, a firewall inside the turn's network namespace, a git proxy that keeps the git token out of the sandbox, and redaction of secrets before anything is stored. It then describes projects and members, which let several people with their own Bob API keys share one installation without seeing the work of other teams. The paper ends with the test evidence and the known limits.
 
 ## Contents
 
@@ -22,12 +22,13 @@ This paper describes the architecture of Bob OS. Bob OS has no agent loop of its
 10. [Network control](#10-network-control)
 11. [Repository access](#11-repository-access)
 12. [Secrets](#12-secrets)
-13. [Security analysis](#13-security-analysis)
-14. [Clients](#14-clients)
-15. [Deployment and release](#15-deployment-and-release)
-16. [Evaluation](#16-evaluation)
-17. [Limitations and future work](#17-limitations-and-future-work)
-18. [Conclusion](#18-conclusion)
+13. [Projects and members](#13-projects-and-members)
+14. [Security analysis](#14-security-analysis)
+15. [Clients](#15-clients)
+16. [Deployment and release](#16-deployment-and-release)
+17. [Evaluation](#17-evaluation)
+18. [Limitations and future work](#18-limitations-and-future-work)
+19. [Conclusion](#19-conclusion)
 
 [Appendix A: limits and defaults](#appendix-a-limits-and-defaults) · [Appendix B: source documents](#appendix-b-source-documents)
 
@@ -56,7 +57,7 @@ Bob OS differs from those platforms in one structural way. Their agent loop runs
 
 ### 1.3 Scope of this paper
 
-Sections 2 and 3 give the background and the design goals. Sections 4 to 8 describe the system and follow one turn through it. Sections 9 to 13 describe the sandbox and the security model. Sections 14 and 15 cover the clients and the delivery. Section 16 reports how the design was tested, and section 17 states what it does not do.
+Sections 2 and 3 give the background and the design goals. Sections 4 to 8 describe the system and follow one turn through it. Sections 9 to 12 describe the sandbox and its controls. Section 13 describes projects and members, which let several people share one installation, and section 14 analyses the security of the whole. Sections 15 and 16 cover the clients and the delivery. Section 17 reports how the design was tested, and section 18 states what it does not do.
 
 The paper describes the code of release 0.4.0. Code excerpts are from that release and are shortened where marked.
 
@@ -98,7 +99,7 @@ The fifth is that the agent works alone and the user stays in control. A session
 
 Bob runs commands on its own, on code from a repository, with a model credential in its environment. The design assumes that any command in the sandbox can be hostile. The cause can be a prompt injection in the repository, a bad dependency, or a mistake by Bob. The design also assumes that such a command has everything that Bob has: the same user, the same files, the same environment and the same network.
 
-The design does not defend against a client that holds the API token. One token gives full access to one installation. It also does not defend against the operator, who controls the host, the configuration and the vault key.
+The design does not defend against a client that holds the installation key, which gives full access to one installation. Inside a project, it does not defend one member against another: the members of a project share its agents and its project secrets, and see each other's sessions. It also does not defend against the operator, who controls the host, the configuration and the vault key.
 
 ### 3.3 Consequences
 
@@ -424,7 +425,7 @@ async for item in agent.arun(text, session_id=sid, run_id=rid, stream=True,
 
 ### 7.2 Storage
 
-Postgres is the only database, and it has two schemas. Agno creates and manages the tables of the schema `agno`, which holds the agents and their versions, the sessions, the runs and the approvals. Bob OS owns the schema `bobos`, which holds the secrets, the environments, the sessions, the events and a schema version.
+Postgres is the only database, and it has two schemas. Agno creates and manages the tables of the schema `agno`, which holds the agents and their versions, the sessions, the runs and the approvals. Bob OS owns the schema `bobos`, which holds the projects, the keys of their members, the secrets, the environments, the sessions, the events and a schema version.
 
 The server never creates or changes tables. The operator command `bobos-admin migrate` does that. At start, the server checks the schema version and stops with a message when the version is not the one that it needs.
 
@@ -480,7 +481,7 @@ A client reads the log in pages, or follows it as server-sent events. The stream
 
 ### 7.5 The API
 
-Every call except `GET /v1/health` carries the API token as a bearer token. An error has the form `{"error": {"code": "...", "message": "..."}}`.
+Every call except `GET /v1/health` carries a bearer token: the installation key or a project key (section 13). An error has the form `{"error": {"code": "...", "message": "..."}}`.
 
 | Area | Calls |
 |---|---|
@@ -489,6 +490,7 @@ Every call except `GET /v1/health` carries the API token as a bearer token. An e
 | Secrets | `PUT /v1/secrets/{name}`, `GET /v1/secrets` (names only), `DELETE /v1/secrets/{name}` |
 | Sessions | `POST /v1/sessions`, list, get, `messages`, `interrupt`, `approvals/{id}`, `events`, `events/stream`, `result`, `push`, `archive` |
 | Platform | `GET /v1/status`, `GET /v1/usage`, `GET /v1/sandboxes`, `POST /v1/sandboxes/{id}/stop` |
+| Projects and keys | `GET /v1/me`, `GET /v1/projects`, `POST /v1/projects`, archive, `GET /v1/keys`, `POST /v1/keys`, `DELETE /v1/keys/{id}`, and the caller's own secrets under `/v1/me/secrets` |
 
 ### 7.6 Environments
 
@@ -716,7 +718,7 @@ The runner, Bob and the commands that Bob runs all have uid 1000. Without protec
 
 ### 10.1 A firewall inside the namespace
 
-The first design gave each turn its own engine network and relied on the engine's isolation options. A stress test showed that this was not reliable on Podman: when any isolated network on the machine was torn down, the network layer of the engine (netavark 1.12) removed a global rule, and isolation was off for every network until the next set-up. Section 16.2 gives the numbers.
+The first design gave each turn its own engine network and relied on the engine's isolation options. A stress test showed that this was not reliable on Podman: when any isolated network on the machine was torn down, the network layer of the engine (netavark 1.12) removed a global rule, and isolation was off for every network until the next set-up. Section 17.2 gives the numbers.
 
 The current design does not depend on the engine's network options. All sandboxes join one plain bridge network that is never torn down. Each turn gets its own nftables rules in its own network namespace. The turn container has no capabilities, so it cannot change those rules.
 
@@ -874,19 +876,135 @@ flowchart LR
 
 *Figure 9. Which secrets reach which container.*
 
-The server reads the vault at the start of each turn, so a new value applies at the next turn. A turn container gets the Bob API key, the secrets that its agent names and the secrets that its environment names, and no others. The git token goes to the git proxy only. It enters the turn container only when the agent or the environment names it itself.
+The server reads the vault at the start of each turn, so a new value applies at the next turn. A turn container gets the Bob API key, the secrets that its agent names and the secrets that its environment names, and no others. Each name is the member secret of the member who started the session if there is one, else the secret of the project. The git token goes to the git proxy only. It enters the turn container only when the agent or the environment names it itself.
 
 The Bob API key and the named secrets must be in the turn container, because Bob calls the model and the MCP servers itself. Every command that Bob runs can read them. The network rules of the environment are therefore the main control on where a secret can go, and that is the purpose of `restricted` mode.
 
 ### 12.3 Redaction
 
-Before the server stores or streams anything from a turn, it replaces every stored secret value with `[secret:NAME]`. Redaction covers message text, including a value that is split across two chunks, and also tool names, inputs and outputs, plan entries, approval requests, the patch, error messages and git events. If redaction fails, the turn fails: the server does not store text that it did not redact.
+Before the server stores or streams anything from a turn, it replaces every secret value of the session's project, and every member secret of the session's starter, with `[secret:NAME]`. Redaction covers message text, including a value that is split across two chunks, and also tool names, inputs and outputs, plan entries, approval requests, the patch, error messages and git events. If redaction fails, the turn fails: the server does not store text that it did not redact.
 
 Redaction matches the exact value only. A changed form of the value, for example in base64, is not replaced. Redaction protects the log and does not stop Bob from using or sending a value. A value must have at least 8 characters, so that redaction does not replace ordinary words.
 
-## 13. Security analysis
+## 13. Projects and members
 
-### 13.1 Trust zones
+### 13.1 The model
+
+The sections before this one describe one workspace with one token. That is enough for one person, and it stays the starting point: a new installation needs no extra step. A team needs more. Several people work on the same installation, each with their own Bob API key, and one team must not see the work of another. Bob OS adds two concepts for this, the project and the member.
+
+A project is a separate workspace inside one installation. Every agent, environment, secret, session and event belongs to exactly one project. A project named `default` always exists, and everything that an installation held before it had projects belongs to it.
+
+A member is an API key of a project, with a name and one of two roles, `admin` or `member`. There are no user accounts and there is no sign-in. A person who works in two projects holds two keys.
+
+The token of the server's settings, which was the only token before, is now the installation key. It creates and archives projects, and it acts as an admin of any project.
+
+```mermaid
+flowchart TB
+    subgraph inst["One installation: one server, one database"]
+        IK["Installation key<br/>creates projects, admin of each"]
+        subgraph p1["Project: default"]
+            A1["Agents"]
+            E1["Environments"]
+            S1["Sessions and events"]
+            V1["Project secrets"]
+        end
+        subgraph p2["Project: payments"]
+            A2["Agents"]
+            E2["Environments"]
+            S2["Sessions and events"]
+            V2["Project secrets"]
+            K1["Member dana (member)<br/>her own secrets"]
+            K2["Member eve (admin)<br/>her own secrets"]
+        end
+    end
+    IK --> p1
+    IK --> p2
+    K1 --> S2
+    K2 --> S2
+```
+
+*Figure 10. Projects and members inside one installation.*
+
+### 13.2 Who a call is from
+
+Every call carries one bearer token, and the server derives the whole identity of the call from it: the project, the role and the member. The project is never taken from the path of a request. The routes of section 7.5 therefore did not change, and a call cannot name a project that its key does not belong to.
+
+```mermaid
+flowchart TB
+    T["Bearer token"] --> Q1{"Equal to the<br/>installation key?"}
+    Q1 -->|yes| H["Project from the header<br/>X-Bobos-Project, else default"]
+    H --> Q2{"Project exists and<br/>is not archived?"}
+    Q2 -->|yes| I1["Identity: that project, admin,<br/>member installation"]
+    Q2 -->|no| E404["404 project_not_found"]
+    Q1 -->|no| L["Find a key by the<br/>SHA-256 hash of the token"]
+    L --> Q3{"Found, not revoked,<br/>project not archived?"}
+    Q3 -->|yes| I2["Identity: the project, the role<br/>and the name of the key"]
+    Q3 -->|no| E401["401 unauthorized"]
+```
+
+*Figure 11. How the server identifies a call.*
+
+The server compares the installation key in constant time. It stores a project key only as the SHA-256 hash of its token, so a copy of the database does not contain a usable key. The token itself is shown once, when the key is made. The server reads the key from the database on every call, so a revoked key stops working at once. An event stream that is already open checks its key again every 15 seconds and ends when the key is revoked or the project is archived.
+
+The read-only AgentOS routes show data of every project, because AgentOS does not know projects. The server serves them only to the installation key.
+
+### 13.3 Roles
+
+A role is the only source of permissions. The table states the rules in full.
+
+| Action | `member` | `admin` |
+|---|---|---|
+| Read agents, environments, project secret names, usage and status | yes | yes |
+| See every session of the project, with its events and result | yes | yes |
+| Apply and archive agents | yes | yes |
+| Apply, rebuild and archive environments | no | yes |
+| Set and delete project secrets | no | yes |
+| Set, list and delete their own member secrets | yes | yes |
+| Start a session | yes | yes |
+| Send a message to a session, or push its branch | only the member who started it | only the member who started it |
+| Interrupt a session, answer its approvals, archive it | only sessions they started | every session |
+| List, create and revoke the keys of the project | no | yes |
+
+Two of these rules follow from the design of the earlier sections. Only an admin changes environments, because an environment sets the network rules, and the network rules are the main control on where a secret can go (section 12.2). Only the starter sends a message to a session, an admin included, because a turn runs with the starter's Bob API key and a message from another person would spend that member's credits.
+
+### 13.4 The secrets of a member
+
+The vault holds two kinds of secret. A project secret belongs to the project, and every session of the project can use it. A member secret belongs to one member, and only sessions that this member started use it. The most important member secret is `BOB_API_KEY`: each person works with their own Bob key, so the cost and the Bob identity of a session belong to the person who started it.
+
+At the start of each turn, the server resolves each secret name that the turn needs. It takes the member secret of the session's starter, and if there is none, the project secret.
+
+```python
+# server/src/bobos_server/vault.py
+def values(self, project: str, member: str | None, names: Iterable[str] | None = None) -> dict[str, str]:
+    """The values a turn of `member`'s session gets: the member's own secret of a name, else the
+    project secret. Server-internal."""
+    found = self._open(project, member, names)
+    result = {name: value for owner, name, value in found if owner == PROJECT_SECRET}
+    result.update({name: value for owner, name, value in found if owner != PROJECT_SECRET})
+    return result
+```
+
+The starter is fixed when the session is created, so later turns, push turns and the recovery after a restart all use the same member's secrets. The same rule applies to the git token: a member who stores their own `GIT_TOKEN` pushes with it, through the git proxy of section 11. Redaction for a session uses every project secret of its project and every member secret of its starter.
+
+### 13.5 Separation in the server and in the sandbox
+
+The server limits every query to the project of the call. A session, an agent or an environment of another project answers `404`, with the same status and error code as a thing that does not exist, so a call cannot learn what another project holds.
+
+Storage follows the same rule. The database migration adds two tables, `projects` and `api_keys`, and a project column on the secrets, the environments and the sessions. It puts every existing row into the project `default` and loses nothing. Agents need one more step, because they are Agno components and a component id is unique in the whole installation. The component id of an agent is its name in `default` and `<project>.<name>` in every other project. An agent name cannot contain a dot, so two ids never collide, and the API never shows them.
+
+The sandbox needed almost no change, because it was already separate for each session (section 9). Sandboxes of different projects cannot reach each other for the same reason that any two sandboxes cannot. The containers and the volumes of a session carry a label with its project, and the environment images of a project have the project in their name.
+
+### 13.6 What a project does not separate
+
+Members of one project trust each other. The agents of a project are shared, and an agent runs with the secrets of the member who starts the session. A member who can change an agent can therefore write one that sends another member's Bob key to a host of their choice, if the environment's network rules allow that host. People who do not trust each other belong in different projects.
+
+Projects share one host, one container engine and one limit on the number of sandboxes. A project does not get its own share of the machine, and the limit for the installation is reached by all projects together.
+
+A session belongs to its starter for good. When an admin revokes a member's key, that member's sessions stay readable, but nobody can send them a message any more, and a new key with the same name is a new member.
+
+## 14. Security analysis
+
+### 14.1 Trust zones
 
 ```mermaid
 flowchart TB
@@ -895,7 +1013,7 @@ flowchart TB
         SRV["Server"]
         DB[("Postgres")]
     end
-    subgraph z2["Trusted with the API token"]
+    subgraph z2["Trusted inside their project: holders of a key"]
         CL["CLI and console users"]
     end
     subgraph z3["Helper containers: trusted code, narrow rights"]
@@ -915,11 +1033,11 @@ flowchart TB
     CMD -->|"loopback only"| GP
 ```
 
-*Figure 10. The trust zones of an installation.*
+*Figure 12. The trust zones of an installation.*
 
 The turn container is the only zone that runs code the operator did not choose. The helper containers run Bob OS code from the server's own image, each with the narrowest rights that its task needs. The server and the database are under the operator's control.
 
-### 13.2 Controls
+### 14.2 Controls
 
 | Layer | Control | Prevents |
 |---|---|---|
@@ -931,10 +1049,11 @@ The turn container is the only zone that runs code the operator did not choose. 
 | Git | The token only in the proxy; the push rule; pinned addresses; no redirects | Theft of the git token, and a push to a protected branch. |
 | Protocol | The server checks every message of the runner and counts the limits itself | A compromised runner that reports false usage or oversized data. |
 | Log | Redaction before storage; no engine log | A secret value in the event log. |
+| Projects | Every query limited to the project of the key; a thing of another project answers `404`; project keys stored as SHA-256 hashes; roles checked on every write; the AgentOS read routes served only to the installation key | A key of one project that reads, changes or starts something of another project, and a member who changes environments, project secrets or keys. |
 | API | A bearer token compared in constant time; no cross-origin access; a body limit of 4 MB; the write routes of AgentOS closed | Calls without the token, and calls that go around `/v1`. |
 | Console | The token only in the URL fragment and the browser tab; a strict content security policy; two sanitizers for Bob's Markdown | A token in server logs, and script injection through Bob's output. |
 
-### 13.3 Residual risks
+### 14.3 Residual risks
 
 The following are not protected. A user must understand them before an agent gets real credentials.
 
@@ -947,18 +1066,20 @@ The following are not protected. A user must understand them before an agent get
 | DNS | DNS resolves any name in both modes, so data can leave through DNS queries. |
 | Shared addresses in `restricted` mode | Every site on an allowed IP address is reachable. |
 | The repository | Bob can push what the push rule allows. With the rule `all`, Bob can do whatever the token permits in that repository. |
-| The API token | Everyone with the token can see every session and set every secret. There are no users or roles. |
+| The installation key | Everyone with the installation key can act as an admin in every project. |
+| Members of one project | Every member sees every session of the project. A member cannot set project secrets, but an agent that names one gets its value in the sandbox, and every member can apply agents. |
+| One host for all projects | The sandboxes of every project share one host, one engine and one sandbox limit. |
 | The engine socket | The server holds the socket of the container engine. With a rootful engine, a process that takes over the server has root on the host. With rootless Podman, it has the rights of the user who runs Podman. |
 
 The operator's guide (`docs/security.md`) gives a hardening checklist for these risks. Its main points are rootless Podman, a reverse proxy with TLS, a fine-grained git token, `restricted` mode for agents with valuable secrets, and limits on every agent.
 
-## 14. Clients
+## 15. Clients
 
 The CLI and the console use only the `/v1` API. Neither has private access, and a task that is possible in one is possible in the other.
 
-### 14.1 The `bobos` CLI
+### 15.1 The `bobos` CLI
 
-The CLI is a TypeScript program for Node 22 or later, built into one file. It keeps a list of servers in `~/.bobos/config.json` with mode 0600, each with a name, a URL and a token. It never holds a vault key. The shortest path from nothing to a result is six commands:
+The CLI is a TypeScript program for Node 22 or later, built into one file. It keeps a list of servers in `~/.bobos/config.json` with mode 0600, each with a name, a URL, a token and, optionally, the project to work in. It never holds a vault key. The shortest path from nothing to a result is six commands:
 
 ```bash
 bobos local up                             # start Bob OS on this machine
@@ -979,7 +1100,7 @@ Every command that a person can run, a script can run. Output is a table in a te
 
 `bobos local` runs the deployment bundle on the user's own machine, with `podman compose` or `docker compose`. It generates the API token, the vault key and the database password once and keeps them in a `.env` file with mode 0600.
 
-### 14.2 The console
+### 15.2 The console
 
 The console is a React application with no backend of its own. The build puts static files into the server image, and the server serves them at `/console/`.
 
@@ -987,9 +1108,9 @@ The command `bobos console` opens `<server>/console/#token=<token>`. The token i
 
 The console reads the same event stream as the CLI. Bob's messages are Markdown that a model wrote, so the console treats them as untrusted input. The Markdown renderer escapes all raw HTML and keeps only safe link types, and a second sanitizer then keeps only an allow list of tags and attributes.
 
-## 15. Deployment and release
+## 16. Deployment and release
 
-### 15.1 Packaging
+### 16.1 Packaging
 
 Deployment and use are separate. An operator deploys Bob OS without the `bobos` CLI: the release is two container images, compose files and one settings file, started with the container tools of the host. The operator's own tool, `bobos-admin`, is inside the server image. It works on the database directly, so it also works when the server does not start. It prepares the schema, creates the API token and the vault key, checks an installation, and makes backups.
 
@@ -1008,13 +1129,13 @@ flowchart TB
     SOCK --> SBX
 ```
 
-*Figure 11. The services of the deployment bundle.*
+*Figure 13. The services of the deployment bundle.*
 
 The server image contains the server, the console, `bobos-admin` and the engine client. The sandbox image contains Bob Shell, the runtime, the runner, the firewall helper and the git proxy. Both are built for `linux/amd64` and `linux/arm64`, and both are private.
 
 Four settings are required: the API token, the vault key, the database password and the path of the engine socket. A missing or wrong setting stops the server at start with one message that lists every problem. The server and Postgres containers run with `no-new-privileges`, with dropped capabilities, and with memory and process limits. The server listens on the loopback address by default. TLS is not in the bundle, and an operator puts a reverse proxy in front of the server.
 
-### 15.2 The release pipeline
+### 16.2 The release pipeline
 
 ```mermaid
 flowchart LR
@@ -1027,17 +1148,17 @@ flowchart LR
     S --> R["Publish: deployment bundle,<br/>CLI package, checksums"]
 ```
 
-*Figure 12. The steps from a version tag to a published release.*
+*Figure 14. The steps from a version tag to a published release.*
 
 A version tag starts the release. The pipeline builds both images for both platforms, scans them for known vulnerabilities, and fails if an image package is public. It then starts the deployment bundle with the new images and runs three test stages against it. Only when all three pass does it publish the deployment bundle, the CLI package and their checksums.
 
 These tests run without credentials and without cost, because the runtime contains a stand-in for Bob Shell named fake Bob. Keywords in the input make it ask for approval, run for a long time, fail, or use several model requests. Every other part of the turn is real: the containers, the firewall, the git proxy, the protocol and the server.
 
-## 16. Evaluation
+## 17. Evaluation
 
-### 16.1 The safety suite
+### 17.1 The safety suite
 
-The safety suite (`e2e/security/`) tests the controls of section 13.2 against a real stack with real containers. The release pipeline runs it on the images of every release. On the images of release 0.4.0 it reported 285 passed checks and no failures.
+The safety suite (`e2e/security/`) tests the controls of section 14.2 against a real stack with real containers. The release pipeline runs it on the images of every release. On the images of release 0.4.0 it reported 285 passed checks and no failures.
 
 | Group | What it checks |
 |---|---|
@@ -1048,8 +1169,13 @@ The safety suite (`e2e/security/`) tests the controls of section 13.2 against a 
 | Turns | Rules, git configuration and hooks that the first turn planted are reset in the second. A changed usage record on the volume cannot pass a limit. |
 | API | Calls without a token, closed AgentOS routes, large bodies, input checks, the sandbox limit. |
 | Git | The token is absent from the turn's environment, `/proc`, the volumes and the engine configuration. Push refusals, and the firewall rule for the proxy's user. |
+| Projects | A key of one project cannot read, change or start anything of another project, on every kind of route. The role rules. A session gets its starter's secret before the project secret, and no other member's secret. Revoked keys, keys of an archived project, and the stored hash of a token. |
 
-### 16.2 Network isolation under load
+The projects group has 108 checks. It was added after release 0.4.1, with the code of section 13, and it has not yet run in the release pipeline. On a stack built from that code, with Podman, the whole suite passed 396 checks with no failure. One run skipped the 10 checks that inspect the firewall helper container, because that container had already ended; a second run of that group passed all of its 48 checks.
+
+The same code was also tested for the upgrade of an existing installation. A stack on the released 0.4.1 server, with an agent, an environment, two secrets and a session, was moved to the new server. The migration ran, the old agent, environment and secrets were in the project `default`, and the old session took a second turn.
+
+### 17.2 Network isolation under load
 
 A stress test compared the two network designs of section 10.1. Each round started two sandboxes and probed from one to the other, to a server on a normal network, to a port that the host publishes, and to the internet. In the loaded runs, unrelated networks were created and removed on the same machine during the test, as other container stacks do.
 
@@ -1060,7 +1186,7 @@ A stress test compared the two network designs of section 10.1. Each round start
 
 The test ran on Podman 5.2 with netavark 1.12.
 
-### 16.3 Overhead of a turn
+### 17.3 Overhead of a turn
 
 Five cold turns of one session were timed with fake Bob, so that the time is the cost of the sandbox alone. A cold turn starts the infra container, the firewall helper and the turn container, and removes them afterward.
 
@@ -1073,45 +1199,45 @@ Five cold turns of one session were timed with fake Bob, so that the time is the
 
 An earlier backend that used Agno's own sandbox code, with a checkpoint archive in place of volumes, took 4.5 to 5 seconds for the same work. The measurements are from one Apple silicon machine with a Podman virtual machine and do not include a git proxy.
 
-### 16.4 A test with real Bob and a real git host
+### 17.4 A test with real Bob and a real git host
 
 The git proxy was tested with real Bob against a private GitHub repository. Bob pushed a new branch with a plain `git push` and opened a pull request with `bobos-pr create`. A push to the default branch was refused by the push rule, and the git token was not present in the environment of the sandbox. GitHub Enterprise was tested only against a stand-in API.
 
-### 16.5 What was not evaluated
+### 17.5 What was not evaluated
 
 Docker is covered by the pipeline, which runs the bundle and the safety suite on Docker, but daily use on Docker is not tested. Long sessions, large workspaces and several server replicas were not tested. The deployment workflow for a remote host has not run. The console was tested in Chromium only.
 
-## 17. Limitations and future work
+## 18. Limitations and future work
 
-### 17.1 One host
+### 18.1 One host
 
 The volumes of a session are local to one machine, and nothing stops two servers from running the same session. Bob OS therefore runs on one host. A deployment on several hosts needs shared storage for the session data and a lease on each session.
 
-### 17.2 The engine socket
+### 18.2 The engine socket
 
 The server starts containers through the socket of the container engine, and access to that socket is access to the engine. The planned next step moves the sandboxes behind a separate runner service that polls the server for turns and owns the socket. The server then needs no socket, and sandboxes can run on other hosts.
 
-### 17.3 One user
+### 18.3 Keys, not user accounts
 
-An installation has one API token and no users, roles or projects. The specification holds a proposal for projects and teams, with roles and limits for each project. It is not agreed and not built.
+A member of a project is an API key, and there is no sign-in. A person who works in two projects holds two keys, and a revoked key cannot be given back to the same member identity. The specification lists what stays open: sign-in with user accounts or an identity provider, limits for each project, agents and environments that all projects share, approval by a role other than the starter, sandboxes of a project on another host, and an audit log.
 
-### 17.4 Filtering by address
+### 18.4 Filtering by address
 
 The allow list of `restricted` mode works by IP address, and DNS stays open in both modes. A proxy that filters by host name would close most of that gap.
 
-### 17.5 No reattach and no history
+### 18.5 No reattach and no history
 
 After a server restart, a turn that was running is lost, and the session continues with the next message. The home volume holds only the current state of Bob's conversation. If the volume is lost, the conversation is lost, and only the event log remains.
 
-### 17.6 Dependencies
+### 18.6 Dependencies
 
 Bob OS uses Agno's interface for external agents, human approval and cancel, and Bob Shell's ACP extensions for the mode and for usage. A new version of either can change them. Agno is pinned to 3.2.0 and Bob Shell to 2.1.0.
 
-### 17.7 A second sandbox backend
+### 18.7 A second sandbox backend
 
 The setting `BOBOS_SANDBOX_BACKEND=agno` selects the earlier backend, which runs turns on Agno's own sandbox code. It needs three patches to Agno, sets no firewall, and has no git proxy. It is kept as an option, is not the default, and is not published as an image.
 
-## 18. Conclusion
+## 19. Conclusion
 
 Bob OS runs IBM Bob as a managed agent on infrastructure that the customer hosts. It adds no agent loop: it starts Bob Shell through ACP and builds the platform around it, on AgentOS for the server and on Bob's own file formats for the agent definition.
 

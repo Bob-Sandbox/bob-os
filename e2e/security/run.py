@@ -2,7 +2,7 @@
 """The security regression suite: asserts the platform's configuration and API contract on a
 running Bob OS stack with fake Bob. See README.md.
 
-Usage: python3 e2e/security/run.py [group ...]     groups: api container secrets separation turns network git
+Usage: python3 e2e/security/run.py [group ...]     groups: api container secrets separation turns network git projects
 Environment: BOBOS_PROJECT (stack name), BOBOS_API_URL, BOBOS_API_TOKEN, BOBOS_ENGINE (podman or
 docker), BOBOS_SEC_OFFLINE=1 (no internet: the public positive controls report SKIP), BOBOS_SEC_GIT_URL
 (the local git host of the git group).
@@ -25,6 +25,7 @@ import g5_separation  # noqa: E402
 import g6_turns  # noqa: E402
 import g7_api  # noqa: E402
 import g8_git  # noqa: E402
+import g9_projects  # noqa: E402
 
 GROUPS = {
     "api": g7_api.run,
@@ -34,6 +35,7 @@ GROUPS = {
     "turns": g6_turns.run,
     "network": g3_network.run,
     "git": g8_git.run,
+    "projects": g9_projects.run,
 }
 
 

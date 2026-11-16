@@ -56,13 +56,39 @@ The token is wrong or was rotated. Ask the operator for the current token. On a 
 
 ### `Missing or wrong bearer token`
 
-The server's token changed after you logged in. Run `bobos login <url> --name <name>` with the new token, or `bobos local up` for a local stack.
+The server does not accept your token. There are three causes:
+
+| Cause | Fix |
+|---|---|
+| The installation key changed after you logged in. | Run `bobos login <url> --name <name>` with the new token, or `bobos local up` for a local stack. |
+| An admin revoked your project key. | Ask an admin of the project for a new key, then log in with it. |
+| Your project was archived. | Its keys do not work any more. Ask the operator. |
+
+### `Only an admin of project <project> can <action>; <name> is a member`
+
+The error code is `forbidden` (HTTP 403). Your key has the role `member`, and the action needs `admin`: environments, project secrets or keys. Ask an admin of the project. To store a secret for your own sessions, add `--mine`: `bobos secrets set <NAME> --mine`. See [Projects and members](guides/projects-and-members.md#who-can-do-what).
+
+### `Only <name>, who started this session, can send messages to it: a turn uses that member's Bob API key.`
+
+The error code is `forbidden` (HTTP 403). Only the member who started a session can send it messages or push its branch, also when you are an admin. Start your own session. A refused interrupt, approval or archive says `Only <name>, who started this session, or an admin can ...`.
+
+### `Only the installation key can create projects`
+
+The error code is `forbidden` (HTTP 403). Only the installation key creates and archives projects. Ask the operator.
+
+### `This key belongs to project '<project>', not '<other>'`
+
+The error code is `wrong_project` (HTTP 403). A project key works only in its own project, and the command named another one with `--project`, `BOBOS_PROJECT_NAME` or the server entry. Leave the project out: the key's own project is used.
+
+### `Project '<name>' not found`
+
+The error code is `project_not_found` (HTTP 404). The installation key named a project that does not exist or is archived. `bobos projects list` shows the projects. `bobos projects use <name>` changes the project of the server entry.
 
 ## Sessions
 
-### `No BOB_API_KEY secret is stored. Run: bobos secrets set BOB_API_KEY`
+### `No BOB_API_KEY secret is stored for <name> or for project <project>.`
 
-Every session needs the Bob API key in the vault. Run `bobos secrets set BOB_API_KEY`, then start the session again.
+Every session needs a Bob API key in the vault: your own member secret, or the project's. Store your own with `bobos secrets set BOB_API_KEY --mine`, then start the session again. An admin can instead store one for the whole project with `bobos secrets set BOB_API_KEY`. Another member's `--mine` key does not count for your sessions.
 
 ### `Secrets not in the vault: <NAME>.`
 

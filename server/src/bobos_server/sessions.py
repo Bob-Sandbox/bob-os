@@ -31,10 +31,11 @@ from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 
 from bobos_server import db
-from bobos_server.agents import AgentStore
+from bobos_server.agents import AgentStore, component_id
 from bobos_server.environments import DEFAULT, EnvironmentStore, sandbox_network
 from bobos_server.errors import ApiError, not_found
 from bobos_server.eventmap import Out, Outcome, Translator, approval_from_paused
+from bobos_server.projects import Identity
 from bobos_server.runner import TurnRequest, TurnRunner, is_run_output
 from bobos_server.vault import Redactor, StreamRedactor, Vault
 
@@ -55,6 +56,17 @@ GIT_USERNAME = "GIT_USERNAME"
 PUSH_RULES = ("branches", "session", "all", "off")
 # How long archive waits for a live turn to stop before it ends the session anyway.
 ARCHIVE_WAIT_SECONDS = 60.0
+# A quiet event stream sends a keepalive this often.
+KEEPALIVE_SECONDS = 15.0
+
+
+def _require_open(conn: Any, project: str) -> None:
+    """Refuse a write into an archived project. The shared lock holds off `archive` until the
+    transaction ends, so a session cannot start in a project that is being archived."""
+    archived = conn.execute(select(db.projects.c.archived).where(db.projects.c.name == project)
+                            .with_for_update(read=True)).scalar()
+    if archived is not False:
+        raise ApiError(404, "project_not_found", f"Project {project!r} not found")
 
 
 def _event(row: Any) -> dict[str, Any]:
@@ -70,7 +82,9 @@ def repository(row: dict[str, Any]) -> dict[str, Any] | None:
 
 def public(row: dict[str, Any]) -> dict[str, Any]:
     return {
-        "id": row["id"], "title": row["title"], "agent": row["agent"], "agent_version": row["agent_version"],
+        "id": row["id"], "project": row["project"],
+        "created_by": {"id": row["created_by"], "name": row["created_by_name"]},
+        "title": row["title"], "agent": row["agent"], "agent_version": row["agent_version"],
         "environment": row["environment"], "repository": repository(row),
         "state": row["state"], "reason": row["reason"],
         "pending_approvals": row["pending_approvals"] or [],
@@ -88,6 +102,7 @@ class SessionStore:
 
     def insert(self, values: dict[str, Any]) -> None:
         with self.engine.begin() as conn:
+            _require_open(conn, values["project"])
             conn.execute(db.sessions.insert().values(**values))
 
     def get(self, session_id: str) -> dict[str, Any] | None:
@@ -95,8 +110,12 @@ class SessionStore:
             row = conn.execute(select(db.sessions).where(db.sessions.c.id == session_id)).mappings().first()
             return dict(row) if row else None
 
-    def list(self, agent: str | None, state: str | None, limit: int) -> list[dict[str, Any]]:
-        query = select(db.sessions).order_by(db.sessions.c.created_at.desc()).limit(limit)
+    def list(self, project: str, agent: str | None, state: str | None, limit: int,
+             member: str | None = None) -> list[dict[str, Any]]:
+        query = (select(db.sessions).where(db.sessions.c.project == project)
+                 .order_by(db.sessions.c.created_at.desc()).limit(limit))
+        if member:
+            query = query.where(db.sessions.c.created_by == member)
         if agent:
             query = query.where(db.sessions.c.agent == agent)
         if state:
@@ -104,10 +123,13 @@ class SessionStore:
         with self.engine.connect() as conn:
             return [dict(r) for r in conn.execute(query).mappings()]
 
-    def with_live_turn(self) -> list[dict[str, Any]]:
+    def with_live_turn(self, project: str | None = None) -> list[dict[str, Any]]:
+        """Sessions with a live turn: of one project, or of every project (restart recovery)."""
+        query = select(db.sessions).where(db.sessions.c.run_id.isnot(None))
+        if project is not None:
+            query = query.where(db.sessions.c.project == project)
         with self.engine.connect() as conn:
-            rows = conn.execute(select(db.sessions).where(db.sessions.c.run_id.isnot(None))).mappings()
-            return [dict(r) for r in rows]
+            return [dict(r) for r in conn.execute(query).mappings()]
 
     def append(
         self,
@@ -116,11 +138,13 @@ class SessionStore:
         updates: dict[str, Any] | None = None,
         expect_run: str | None = None,
         fn: Any = None,
+        open_project: bool = False,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Append events and update the session in one transaction.
 
         `fn(row) -> (items, updates)` computes them from the locked row instead, for changes
-        that depend on the current state. Returns the new row and the stored events.
+        that depend on the current state. With `open_project`, the session's project must not be
+        archived. Returns the new row and the stored events.
         """
         with self.engine.begin() as conn:
             row = conn.execute(
@@ -129,6 +153,8 @@ class SessionStore:
             if row is None:
                 raise not_found("Session", session_id)
             row = dict(row)
+            if open_project:
+                _require_open(conn, row["project"])
             if expect_run is not None and row["run_id"] != expect_run:
                 return row, []
             if fn is not None:
@@ -254,37 +280,41 @@ class SessionManager:
     # -- helpers ------------------------------------------------------------
 
     async def _append(self, session_id: str, items: list[tuple[str, dict]], updates: dict | None = None,
-                      expect_run: str | None = None, fn: Any = None) -> dict[str, Any]:
+                      expect_run: str | None = None, fn: Any = None, open_project: bool = False) -> dict[str, Any]:
         redact = self._redactors.get(session_id)
         if redact is not None and fn is None:
             items = [(kind, redact(data)) for kind, data in items]
-        row, stored = await db.off_loop(self.store.append, session_id, items, updates, expect_run, fn)
+        row, stored = await db.off_loop(self.store.append, session_id, items, updates, expect_run, fn, open_project)
         for event in stored:
             self.bus.publish(session_id, event)
         return row
 
-    async def _row(self, session_id: str) -> dict[str, Any]:
+    async def _row(self, session_id: str, project: str | None = None) -> dict[str, Any]:
+        """The session; with `project`, a session of another project is not found."""
         row = await db.off_loop(self.store.get, session_id)
-        if row is None:
+        if row is None or (project is not None and row["project"] != project):
             raise not_found("Session", session_id)
         return row
 
-    async def _redactor(self) -> Redactor:
-        return Redactor(await db.off_loop(self.vault.values))
+    async def _redactor(self, row: dict[str, Any]) -> Redactor:
+        """Every project secret of the session's project and every member secret of its starter."""
+        return Redactor(await db.off_loop(self.vault.pairs, row["project"], row["created_by"]))
 
     async def _request(self, row: dict[str, Any], text: str, run_id: str, reattach: bool = False) -> TurnRequest:
-        _, definition = await db.off_loop(self.agents.resolve, row["agent"], row["agent_version"])
-        environment = await db.off_loop(self.environments.record, row["environment"])
+        project = row["project"]
+        _, definition = await db.off_loop(self.agents.resolve, project, row["agent"], row["agent_version"])
+        environment = await db.off_loop(self.environments.record, project, row["environment"])
         guard = getattr(self, "guard", None)
         if guard is not None and not reattach:
             await guard.check(environment["image"])  # the same release as the server (versioncheck.py)
         names =["BOB_API_KEY", *(definition.get("secrets") or []), *(environment["spec"].get("secrets") or [])]
         # GIT_TOKEN (and GIT_USERNAME) go to the turn's git proxy only, never into the sandbox's
         # environment, and only for a session with a repository. Both are optional. The vault is
-        # read at each turn start, so a new value applies at the next turn.
+        # read at each turn start, so a new value applies at the next turn. Each name is the member
+        # secret of the session's starter if there is one, else the project secret.
         repo = repository(row)
         wanted = names + ([GIT_TOKEN, GIT_USERNAME] if repo else [])
-        values = await db.off_loop(self.vault.values, wanted)
+        values = await db.off_loop(self.vault.values, project, row["created_by"], wanted)
         git_values = {name: values[name] for name in (GIT_TOKEN, GIT_USERNAME) if name in values}
         for name in git_values:
             if name not in names:  # in the sandbox only when the agent or environment names it itself
@@ -292,7 +322,9 @@ class SessionManager:
         missing = [n for n in dict.fromkeys(names) if n not in values]
         if "BOB_API_KEY" in missing:
             raise ApiError(409, "missing_bob_api_key",
-                           "No BOB_API_KEY secret is stored. Run: bobos secrets set BOB_API_KEY")
+                           f"No BOB_API_KEY secret is stored for {row['created_by_name']} or for project {project}. "
+                           "Run: bobos secrets set BOB_API_KEY --mine (your own key), "
+                           "or: bobos secrets set BOB_API_KEY (the key of the project)")
         if missing:
             raise ApiError(409, "missing_secret",
                            f"Secrets not in the vault: {', '.join(missing)}. Run: bobos secrets set {missing[0]}")
@@ -305,10 +337,10 @@ class SessionManager:
             git = {**repo, "token": git_values.get(GIT_TOKEN), "username": git_values.get(GIT_USERNAME),
                    "insecure": urlsplit(repo["url"]).netloc in tuple(getattr(self, "insecure_git", ()))}
         return TurnRequest(
-            session_id=row["id"], run_id=run_id, agent_id=row["agent"], agent_version=row["agent_version"],
-            definition=definition, image=environment["image"], env=env, input=text,
-            metadata=metadata, reattach=reattach,
-            network=sandbox_network(environment["spec"], env), git=git,
+            session_id=row["id"], run_id=run_id, agent_id=component_id(project, row["agent"]),
+            agent_version=row["agent_version"], definition=definition, image=environment["image"], env=env,
+            input=text, metadata=metadata, reattach=reattach,
+            network=sandbox_network(environment["spec"], env), git=git, project=project,
         )
 
     def _extra_env(self) -> dict[str, str]:
@@ -316,7 +348,8 @@ class SessionManager:
 
     # -- API operations -------------------------------------------------------
 
-    async def create(self, body: dict[str, Any]) -> dict[str, Any]:
+    async def create(self, who: Identity, body: dict[str, Any]) -> dict[str, Any]:
+        """Start a session in the caller's project; its turns use the caller's secrets."""
         agent = body.get("agent")
         message = body.get("message")
         if not isinstance(agent, str) or not agent:
@@ -348,24 +381,25 @@ class SessionManager:
         title = body.get("title")
         if title is not None and not isinstance(title, str):
             raise ApiError(422, "invalid_request", "title must be a string")
-        agent_version, _ = await db.off_loop(self.agents.resolve, agent, version)
-        redact = await self._redactor()
-        title = redact(title or message.strip().splitlines()[0][:80])
+        agent_version, _ = await db.off_loop(self.agents.resolve, who.project, agent, version)
         now = db.now()
         row = {
-            "id": "sesn_" + uuid4().hex[:24], "title": title,
+            "id": "sesn_" + uuid4().hex[:24], "project": who.project,
+            "created_by": who.member_id, "created_by_name": who.member_name,
             "agent": agent, "agent_version": agent_version, "environment": environment,
             "repository": repository, "state": "idle", "reason": None, "pending_approvals": [],
             "turns": 0, "usage": {}, "last_seq": 0, "run_events_seen": 0,
             "created_at": now, "updated_at": now,
         }
+        row["title"] = (await self._redactor(row))(title or message.strip().splitlines()[0][:80])
         run_id = str(uuid4())
         request = await self._request(row, message, run_id)  # validates environment and secrets first
         self._check_capacity(row["id"])
         await db.off_loop(self.store.insert, row)
-        return await self._start_turn(row["id"], request, kind="message", user_text=message)
+        return await self._start_turn(row, request, kind="message", user_text=message)
 
-    async def _start_turn(self, session_id: str, request: TurnRequest, kind: str, user_text: str | None) -> dict:
+    async def _start_turn(self, session: dict, request: TurnRequest, kind: str, user_text: str | None) -> dict:
+        session_id = session["id"]
         def change(row: dict) -> tuple[list, dict]:
             if row["state"] == "ended":
                 raise ApiError(409, "session_ended", "The session is archived")
@@ -380,7 +414,7 @@ class SessionManager:
                            "run_input": request.input, "run_kind": kind, "run_events_seen": 0,
                            "pending_approvals": []}
 
-        redact = await self._redactor()
+        redact = await self._redactor(session)
         # Agno stores the run input as given; Bob never needs a secret value in a message.
         request.input = redact.text(request.input)
         request.redact = redact.text
@@ -397,7 +431,8 @@ class SessionManager:
         self._requests[session_id] = request
         self._redactors[session_id] = redact
         try:
-            row = await self._append(session_id, [], fn=redacted)
+            # A turn starts only in an open project: `archive` refuses a project with a live turn.
+            row = await self._append(session_id, [], fn=redacted, open_project=True)
         except BaseException:
             if previous is None:
                 self._requests.pop(session_id, None)
@@ -420,7 +455,7 @@ class SessionManager:
         row = await self._row(session_id)
         self._check_free(row)
         request = await self._request(row, text, str(uuid4()))
-        return await self._start_turn(session_id, request, kind="message", user_text=text)
+        return await self._start_turn(row, request, kind="message", user_text=text)
 
     async def push(self, session_id: str) -> dict[str, Any]:
         row = await self._row(session_id)
@@ -430,7 +465,7 @@ class SessionManager:
         if repository(row)["push"] == "off":
             raise ApiError(409, "push_not_allowed", "The session is read-only (push rule off), so it cannot push")
         request = await self._request(row, PUSH, str(uuid4()))
-        return await self._start_turn(session_id, request, kind="push", user_text=None)
+        return await self._start_turn(row, request, kind="push", user_text=None)
 
     def _check_capacity(self, session_id: str) -> None:
         """Refuse a new turn when `max_sandboxes` turns are live. `_requests` holds every live turn,
@@ -544,27 +579,35 @@ class SessionManager:
 
     async def _bare_request(self, row: dict, run_id: str | None = None) -> TurnRequest:
         """A request with the session's agent and no secrets: enough to address its sandbox."""
-        _, definition = await db.off_loop(self.agents.resolve, row["agent"], row["agent_version"])
-        environment = await db.off_loop(self.environments.get, row["environment"])
-        return TurnRequest(session_id=row["id"], run_id=run_id or row["run_id"] or "none", agent_id=row["agent"],
-                           agent_version=row["agent_version"], definition=definition,
-                           image=environment["image"], env={}, input="", metadata={})
+        project = row["project"]
+        _, definition = await db.off_loop(self.agents.resolve, project, row["agent"], row["agent_version"])
+        environment = await db.off_loop(self.environments.get, project, row["environment"])
+        return TurnRequest(session_id=row["id"], run_id=run_id or row["run_id"] or "none",
+                           agent_id=component_id(project, row["agent"]), agent_version=row["agent_version"],
+                           definition=definition, image=environment["image"], env={}, input="", metadata={},
+                           project=project)
 
-    async def get(self, session_id: str) -> dict[str, Any]:
-        return public(await self._row(session_id))
+    async def get(self, project: str, session_id: str) -> dict[str, Any]:
+        return public(await self._row(session_id, project))
 
-    async def list(self, agent: str | None, state: str | None, limit: int) -> list[dict[str, Any]]:
+    async def row(self, project: str, session_id: str) -> dict[str, Any]:
+        """The stored session of the project (the API checks who may act on it)."""
+        return await self._row(session_id, project)
+
+    async def list(self, project: str, agent: str | None, state: str | None, limit: int,
+                   member: str | None = None) -> list[dict[str, Any]]:
         if state is not None and state not in ("running", "idle", "ended"):
             raise ApiError(422, "invalid_request", "state must be running, idle or ended")
-        return [public(r) for r in await db.off_loop(self.store.list, agent, state, max(1, min(limit, 500)))]
+        rows = await db.off_loop(self.store.list, project, agent, state, max(1, min(limit, 500)), member)
+        return [public(r) for r in rows]
 
-    async def events(self, session_id: str, after: int, limit: int) -> dict[str, Any]:
-        row = await self._row(session_id)
+    async def events(self, project: str, session_id: str, after: int, limit: int) -> dict[str, Any]:
+        row = await self._row(session_id, project)
         events = await db.off_loop(self.store.events, session_id, max(after, 0), max(1, min(limit, 1000)))
         return {"events": events, "last_seq": row["last_seq"]}
 
-    async def result(self, session_id: str, patch: bool) -> dict[str, Any]:
-        row = await self._row(session_id)
+    async def result(self, project: str, session_id: str, patch: bool) -> dict[str, Any]:
+        row = await self._row(session_id, project)
         workspace = dict(row["workspace"] or {})
         if not patch:
             workspace.pop("patch", None)
@@ -605,7 +648,7 @@ class SessionManager:
                    "data": {"mid_message": mid_message}}
             while True:
                 try:
-                    item = await asyncio.wait_for(queue.get(), 15)
+                    item = await asyncio.wait_for(queue.get(), KEEPALIVE_SECONDS)
                 except asyncio.TimeoutError:
                     row = await self._row(session_id)
                     async for event in backlog(row["last_seq"]):
@@ -637,7 +680,7 @@ class SessionManager:
 
     async def _turn(self, request: TurnRequest, skip: int) -> None:
         session_id, run_id = request.session_id, request.run_id
-        redact = self._redactors.get(session_id) or await self._redactor()
+        redact = self._redactors.get(session_id) or await self._redactor(await self._row(session_id))
         self._redactors[session_id] = redact
         request.redact = redact.text
         translator = Translator(redact=redact, run_id=run_id)
@@ -848,7 +891,7 @@ class SessionManager:
                     await self._fail_live(row, f"The turn could not be continued after a restart: {error.message}")
                     continue
                 log.info("reattaching to turn %s of session %s", run_id, session_id)
-                self._redactors[session_id] = await self._redactor()
+                self._redactors[session_id] = await self._redactor(row)
                 self._launch(request, skip=row["run_events_seen"] or 0)
             else:
                 try:
@@ -878,8 +921,9 @@ class SessionManager:
         if tasks:
             await asyncio.wait(tasks, timeout=20)
 
-    def live_turns(self) -> int:
-        return sum(1 for t in self._tasks.values() if not t.done())
+    def live_turns(self, project: str) -> int:
+        return sum(1 for sid, t in self._tasks.items()
+                   if not t.done() and getattr(self._requests.get(sid), "project", None) == project)
 
 
 async def _nothing() -> AsyncIterator[Any]:

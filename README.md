@@ -33,6 +33,7 @@ bobos sessions start hello --repo https://github.com/octocat/Hello-World \
 | Configure an environment | [Configure an environment](docs/guides/configure-an-environment.md) |
 | Run sessions | [Run sessions](docs/guides/run-sessions.md) |
 | Use the console | [The console](docs/guides/console.md) |
+| Give each team a project and each member a key | [Projects and members](docs/guides/projects-and-members.md) |
 | Deploy on a server | [Deploy on a server](docs/operate/deploy.md) |
 | Test everything | [Test everything from scratch](docs/guides/test-from-scratch.md) |
 

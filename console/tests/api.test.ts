@@ -60,6 +60,45 @@ describe("Api", () => {
     await expect(api.health()).rejects.toMatchObject({ code: "unreachable" });
   });
 
+  it("sends X-Bobos-Project only when a project is chosen, also on the event stream", async () => {
+    const calls: Call[] = [];
+    const api = new Api("t", "", fake(200, { sessions: [] }, calls));
+    await api.sessions({ mine: true });
+    api.project = "payments";
+    await api.sessions();
+    await api.raw("/v1/sessions/s/events/stream");
+    const h = (i: number) => calls[i].init?.headers as Record<string, string>;
+    expect(calls[0].url).toBe("/v1/sessions?mine=true");
+    expect(h(0)["X-Bobos-Project"]).toBeUndefined();
+    expect(h(1)["X-Bobos-Project"]).toBe("payments");
+    expect(h(2)["X-Bobos-Project"]).toBe("payments");
+  });
+
+  it("shows a 403 as an error and does not sign out", async () => {
+    const api = new Api("t", "", fake(403, { error: { code: "forbidden", message: "Only an admin can set project secrets." } }));
+    let called = 0;
+    api.onUnauthorized = () => called++;
+    await expect(api.setSecret("X", "v")).rejects.toMatchObject({ status: 403, code: "forbidden", message: "Only an admin can set project secrets." });
+    expect(called).toBe(0);
+  });
+
+  it("calls the member secrets and keys routes", async () => {
+    const calls: Call[] = [];
+    const api = new Api("t", "", fake(200, { secrets: [], keys: [] }, calls));
+    await api.setMySecret("BOB_API_KEY", "v");
+    await api.keys();
+    await api.createKey("dana", "member");
+    expect(calls.map((c) => `${c.init?.method} ${c.url}`)).toEqual(["PUT /v1/me/secrets/BOB_API_KEY", "GET /v1/keys", "POST /v1/keys"]);
+    expect(calls[2].init?.body).toBe('{"name":"dana","role":"member"}');
+  });
+
+  it("joins project and member secrets, and reads an older server without member secrets", async () => {
+    const both = new Api("t", "", async (url) => new Response(JSON.stringify({ secrets: [{ name: url.includes("/me/") ? "MINE" : "PROJ", updated_at: "" }] }), { status: 200 }));
+    expect((await both.usableSecrets()).map((s) => s.name)).toEqual(["PROJ", "MINE"]);
+    const old = new Api("t", "", async (url) => (url.includes("/me/") ? new Response('{"detail":"Not Found"}', { status: 404 }) : new Response('{"secrets":[{"name":"PROJ","updated_at":""}]}', { status: 200 })));
+    expect((await old.usableSecrets()).map((s) => s.name)).toEqual(["PROJ"]);
+  });
+
   it("returns undefined for 204", async () => {
     await expect(new Api("t", "", fake(204, undefined)).deleteSecret("X")).resolves.toBeUndefined();
   });

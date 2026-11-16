@@ -24,7 +24,7 @@ export function Platform() {
             ["Engine", ok(health.engine)],
             ["Version", <span className="mono">{health.version}</span>],
             ["Sandbox image", <span className="mono break">{health.sandbox_image}</span>],
-            ["Project", health.project ? <span className="mono">{health.project}</span> : undefined],
+            ["Stack", health.project ? <span className="mono">{health.project}</span> : undefined],
             ["Sandbox backend", health.backend],
             ["Runner", health.runner],
           ]} />

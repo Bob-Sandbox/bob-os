@@ -692,6 +692,31 @@ async def test_start_turn_order_puts_the_firewall_first(monkeypatch: pytest.Monk
     await handle.wait(10)
 
 
+async def test_a_project_labels_the_containers_and_volumes_of_its_sessions() -> None:
+    calls: List[List[str]] = []
+
+    class FakeEngine(Engine):
+        async def run(self, *args: str, timeout: float = 60, check: bool = True) -> tuple[int, str, str]:
+            calls.append(list(args))
+            return 0, "", ""
+
+    m = SandboxManager("bobos-sbx", _engine=FakeEngine(binary="podman", podman=True))
+    spec = m.turn_spec("sesn_p", 1, "img:1", {}, project="payments")
+    infra = m.infra_args(spec, "bobos-sbx-net", 100)
+    egress = m.egress_args(spec, {"mode": "isolated", "allow": []})
+    git = m.gitproxy_args(spec, {}, "/tmp/env")
+    await m.ensure_volumes("sesn_p", project="payments")
+    volumes = [c for c in calls if c[:2] == ["volume", "create"]]
+    assert len(volumes) == 2
+    for args in (spec.run_args(), infra, egress, git, *volumes):
+        pairs = list(zip(args, args[1:]))
+        assert ("--label", "io.bobos.project=payments") in pairs and ("--label", "io.bobos.session=sesn_p") in pairs
+    # Without a project, no such label (a library caller).
+    assert "io.bobos.project" not in " ".join(m.turn_spec("sesn_q", 1, "img:1", {}).run_args())
+    from bobos_sandbox import NativeBobAgent
+    assert NativeBobAgent.from_definition({"name": "a"}, id="a", project="payments", manager=m).project == "payments"
+
+
 async def test_start_turn_with_a_repository_starts_the_git_proxy_between_the_firewall_and_the_turn(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """The token goes into the proxy's env file only; the turn gets BOBOS_GIT_PROXY; events come back."""

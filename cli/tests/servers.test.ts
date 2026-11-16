@@ -15,7 +15,7 @@ afterAll(async () => {
   await old.close();
 });
 
-const CLEAN = { BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined, BOBOS_SERVER: undefined, BOBOS_STACK: undefined, BOBOS_PROJECT: undefined };
+const CLEAN = { BOBOS_API_URL: undefined, BOBOS_API_TOKEN: undefined, BOBOS_SERVER: undefined, BOBOS_STACK: undefined, BOBOS_PROJECT: undefined, BOBOS_PROJECT_NAME: undefined };
 
 function setup() {
   const home = tempHome();
@@ -77,7 +77,7 @@ describe("login, servers, logout", () => {
     const { cli, config, home } = setup();
     const r = await cli(["login", `${mock.url}/`, "--name", "m", "--token-stdin"], { input: `${mock.token}\n` });
     expect(r.code).toBe(0);
-    expect(JSON.parse(r.stdout)).toEqual({ name: "m", url: mock.url, current: true, version: "test" });
+    expect(JSON.parse(r.stdout)).toEqual({ name: "m", url: mock.url, current: true, version: "test", project: "default", role: "admin", member: "installation" });
     expect(config()).toEqual({ servers: [{ name: "m", url: mock.url, token: mock.token }], current: "m" });
     expect(statSync(join(home, "config.json")).mode & 0o777).toBe(0o600);
     expect(r.stdout + r.stderr).not.toContain(mock.token);
@@ -98,6 +98,7 @@ describe("login, servers, logout", () => {
     expect(config().current).toBe("o");
     const paths = old.requests.map((q) => q.path);
     expect(paths).toEqual(expect.arrayContaining(["/v1/status", "/v1/health", "/v1/agents"]));
+    expect(JSON.parse(r.stdout)).toMatchObject({ project: null, role: null, member: null });
   });
 
   it("switches with servers use and --server, and removes and logs out", async () => {
@@ -150,6 +151,8 @@ describe("platform commands", () => {
     expect(t.stdout).toMatch(/Cost: +\$1\.75/);
     expect(t.stdout).toMatch(/AGENT +SESSIONS +TURNS +COST/);
     expect(t.stdout).toMatch(/pr-reviewer +1 +4 +\$1\.25/);
+    expect(t.stdout).toMatch(/MEMBER +SESSIONS +TURNS +COST/);
+    expect(t.stdout).toMatch(/dana +3 +7 +\$1\.75/);
     expect(t.stdout).toMatch(/2026-11-14/);
     expect((await runCli(["usage", "--days", "x"], { env: env() })).stderr).toMatch(/Invalid --days/);
   });

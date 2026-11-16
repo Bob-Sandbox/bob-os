@@ -10,7 +10,7 @@
 #                  deploy/ bundle started with compose, as e2e.yml does). The script then does not
 #                  run `bobos up` or `bobos down`; the server must run with fake Bob unless
 #                  BOBOS_E2E_REAL=1. Without them, the script starts and removes its own stack:
-#   BOBOS_PROJECT  project of the test stack (default bobos-dev); it must not be running
+#   BOBOS_PROJECT  name of the test stack (default bobos-dev); it must not be running
 #   BOBOS_PORT     host port (default 7701)
 #   BOBOS_E2E_REAL=1  use real Bob: needs BOB_API_KEY in the environment; costs credits.
 #                  Default: the runtime's fake Bob (no credits).
