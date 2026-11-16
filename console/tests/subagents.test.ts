@@ -38,4 +38,10 @@ describe("subagents in the transcript", () => {
     const spawn = t.items[0];
     expect(spawn.kind === "tool" && !spawn.done && spawn.sub?.items.length).toBe(0);
   });
+
+  it("ends a subagent that has no result when the turn ends", () => {
+    const t = buildTranscript([...events.slice(0, 2), { seq: 9, type: "turn.completed", created_at: "2026-11-16T10:00:09Z", data: { stop_reason: "cancelled" } }] as unknown as SessionEvent[]);
+    const spawn = t.items[0];
+    expect(spawn.kind === "tool" && spawn.done && spawn.isError).toBe(true);
+  });
 });

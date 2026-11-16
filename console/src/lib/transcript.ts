@@ -222,6 +222,9 @@ function applyOne(t: Transcript, e: SessionEvent): Transcript {
         d.state === "running" ? {} : { live: "" });
     case "turn.completed": {
       const ws = (d.workspace ?? {}) as { branch?: string; changed_files?: ChangedFile[] };
+      // A subagent whose spawn call has no result when the turn ends (an interrupt) is not running any more.
+      t = { ...t, items: t.items.map((i) => (i.kind === "tool" && i.sub && !i.done
+        ? { ...i, done: true, isError: true, doneAt: at, output: "The turn ended before the subagent did." } : i)) };
       return push({ kind: "turn", key, stopReason: str(d.stop_reason), usage: (d.usage ?? {}) as Usage, changedFiles: ws.changed_files ?? [], branch: ws.branch, at }, { live: "" });
     }
     case "session.error":
