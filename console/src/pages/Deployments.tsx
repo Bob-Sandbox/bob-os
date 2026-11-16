@@ -1,0 +1,183 @@
+import { useState } from "react";
+import { Link, useNavigate, useParams } from "react-router";
+import { useCaller } from "../components/Layout";
+import { Badge, Button, Confirm, Empty, ErrorBox, Facts, Loading, Notice, PageHeader, RawJson, Token } from "../components/ui";
+import { deploymentBlock } from "../lib/access";
+import type { Deployment } from "../lib/api";
+import { ago, dateTime } from "../lib/format";
+import { useAction, useApi, useAsync } from "../lib/hooks";
+
+/** Active, paused (by a person or after an error) or archived. */
+export function DeploymentState({ d }: { d: Pick<Deployment, "state" | "paused_reason"> }) {
+  const failed = d.state === "paused" && d.paused_reason?.type === "error";
+  const tone = d.state === "active" ? "idle" : d.state === "archived" ? "ended" : failed ? "error" : "waiting";
+  return (
+    <span className={`pill pill-${tone}`} title={failed ? d.paused_reason?.error?.message : undefined}>
+      <span className="dot" aria-hidden />
+      {failed ? "Paused (error)" : d.state[0].toUpperCase() + d.state.slice(1)}
+    </span>
+  );
+}
+
+const schedule = (d: Deployment) => (
+  <span className="mono">{d.schedule.cron} <span className="muted">({d.schedule.timezone})</span></span>
+);
+
+export function Deployments() {
+  const api = useApi();
+  const deps = useAsync(() => api.deployments(), [], { pollMs: 10000 });
+  const [showArchived, setShowArchived] = useState(false);
+  const all = deps.data ?? [];
+  const rows = all.filter((d) => showArchived || d.state !== "archived");
+  const archived = all.filter((d) => d.state === "archived").length;
+  return (
+    <div className="page">
+      <PageHeader
+        title="Deployments"
+        subtitle="Agents that run on a schedule. Each run starts an ordinary session as the member who applied the deployment. Apply a deployments/<name>.md file with bobos apply."
+      />
+      {archived > 0 && (
+        <div className="toolbar">
+          <label className="check"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived deployments ({archived})</label>
+        </div>
+      )}
+      <ErrorBox error={deps.error} title="Cannot load the deployments" onRetry={deps.reload} />
+      {deps.loading ? <Loading label="Loading deployments" /> : rows.length ? (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Deployment</th><th>State</th><th>Agent</th><th>Schedule</th><th>Next run</th><th>Owner</th></tr></thead>
+            <tbody>
+              {rows.map((d) => (
+                <tr key={d.name}>
+                  <td>
+                    <Link className="row-title mono" to={`/deployments/${encodeURIComponent(d.name)}`}>{d.name}</Link>
+                    {d.description && <div className="row-sub">{d.description}</div>}
+                  </td>
+                  <td><DeploymentState d={d} /></td>
+                  <td className="mono cell-token"><Link to={`/agents/${encodeURIComponent(d.agent)}`}><Token text={d.agent} /></Link> <span className="muted">v{d.agent_version}</span></td>
+                  <td>{schedule(d)}</td>
+                  <td className="nowrap" title={d.next_run_at ?? ""}>{d.next_run_at ? dateTime(d.next_run_at) : <span className="muted">none</span>}</td>
+                  <td>{d.owner.name}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : !deps.error && (
+        <Empty title="No deployments yet">
+          Write a <code>deployments/&lt;name&gt;.md</code> file and run <code>bobos apply</code>, for example <code>bobos apply examples/scheduled</code>.
+        </Empty>
+      )}
+      {deps.data && <RawJson value={{ deployments: all }} label="bobos deployments list" />}
+    </div>
+  );
+}
+
+export function DeploymentDetail() {
+  const { name = "" } = useParams();
+  const api = useApi();
+  const navigate = useNavigate();
+  const caller = useCaller();
+  const dep = useAsync(() => api.deployment(name), [name], { pollMs: 10000 });
+  const runs = useAsync(() => api.deploymentRuns(name), [name], { pollMs: 10000 });
+  const action = useAction();
+  const [archiving, setArchiving] = useState(false);
+
+  if (dep.error && !dep.data) return <div className="page"><ErrorBox error={dep.error} title={`Cannot load the deployment ${name}`} onRetry={dep.reload} /><Link to="/deployments">Back to deployments</Link></div>;
+  if (!dep.data) return <div className="page"><Loading label="Loading the deployment" /></div>;
+  const d = dep.data;
+  const block = deploymentBlock(caller, d);
+  const archived = d.state === "archived";
+  const reload = () => {
+    dep.reload();
+    runs.reload();
+  };
+  const set = (what: "pause" | "unpause") => action.run(async () => {
+    await api.setDeployment(d.name, what);
+    reload();
+  });
+  const runNow = () => action.run(async () => {
+    const run = await api.runDeployment(d.name);
+    reload();
+    if (run.session_id) navigate(`/sessions/${encodeURIComponent(run.session_id)}`);
+  });
+
+  return (
+    <div className="page">
+      <div className="crumbs"><Link to="/deployments">Deployments</Link> <span>/</span></div>
+      <PageHeader
+        title={<span className="mono">{d.name}</span>}
+        subtitle={d.description || <span className="muted">No description</span>}
+        actions={
+          <>
+            <Button variant="primary" onClick={runNow} disabled={archived || !!block || action.busy} title={block ?? "Start a session now, as the owner. Works while paused."}>Run now</Button>
+            {d.state === "active"
+              ? <Button onClick={() => set("pause")} disabled={!!block || action.busy} title={block}>Pause</Button>
+              : <Button onClick={() => set("unpause")} disabled={archived || !!block || action.busy} title={block}>Unpause</Button>}
+            <Button variant="danger" onClick={() => setArchiving(true)} disabled={archived || !!block} title={block}>Archive</Button>
+          </>
+        }
+      />
+      <div className="meta-row"><DeploymentState d={d} /><span className="muted">Updated {dateTime(d.updated_at)}</span>{block && !archived && <span className="muted small">{block}</span>}</div>
+      <ErrorBox error={action.error} title="The action failed" />
+      {d.paused_reason?.type === "error" && (
+        <Notice tone="error">
+          The deployment paused itself after a run failed: {d.paused_reason.error?.message} Fix the cause, then unpause it.
+        </Notice>
+      )}
+      <div className="grid-2">
+        <div className="card">
+          <div className="card-title">Schedule</div>
+          <Facts rows={[
+            ["Cron", schedule(d)],
+            ["Next runs", d.upcoming_runs_at?.length ? <div>{d.upcoming_runs_at.map((t) => <div key={t} className="nowrap">{dateTime(t)}</div>)}</div> : <span className="muted">none while {d.state}</span>],
+          ]} />
+        </div>
+        <div className="card">
+          <div className="card-title">Each session</div>
+          <Facts rows={[
+            ["Agent", <span className="mono"><Link to={`/agents/${encodeURIComponent(d.agent)}`}>{d.agent}</Link> version {d.agent_version}</span>],
+            ["Environment", <Link className="mono" to={`/environments/${encodeURIComponent(d.environment)}`}>{d.environment}</Link>],
+            ["Repository", d.repository ? <span className="mono"><Token text={d.repository.url} />{d.repository.ref ? ` @ ${d.repository.ref}` : ""} <span className="muted">(push {d.repository.push ?? "branches"})</span></span> : undefined],
+            ["Runs as", <span>{d.owner.name} <span className="muted">(the owner: their secrets and their cost)</span></span>],
+          ]} />
+        </div>
+      </div>
+      <div className="card">
+        <div className="card-title">First message</div>
+        <pre className="code-block file-text">{d.message}</pre>
+      </div>
+      <div className="card">
+        <div className="card-title">Runs</div>
+        <ErrorBox error={runs.error} title="Cannot load the runs" onRetry={runs.reload} />
+        {runs.loading ? <Loading label="Loading runs" /> : runs.data?.length ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>Started</th><th>Trigger</th><th className="num">Agent</th><th>Session or error</th></tr></thead>
+              <tbody>
+                {runs.data.map((r) => (
+                  <tr key={r.id}>
+                    <td className="nowrap" title={dateTime(r.created_at)}>{ago(r.created_at)}</td>
+                    <td>{r.trigger === "manual" ? <Badge>manual</Badge> : <span title={r.scheduled_at ? `Scheduled for ${dateTime(r.scheduled_at)}` : undefined}>schedule</span>}</td>
+                    <td className="num mono">v{r.agent_version}</td>
+                    <td className="cell-token">
+                      {r.session_id
+                        ? <Link className="mono" to={`/sessions/${encodeURIComponent(r.session_id)}`}><Token text={r.session_id} /></Link>
+                        : <span className="error-text"><Badge tone="error">{r.error?.code}</Badge> {r.error?.message}</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : !runs.error && <div className="muted">No runs yet.</div>}
+      </div>
+      <RawJson value={d} label={`bobos deployments get ${d.name}`} />
+      {archiving && (
+        <Confirm title={`Archive ${d.name}`} confirmLabel="Archive" danger onClose={() => setArchiving(false)} onConfirm={async () => { await api.setDeployment(d.name, "archive"); reload(); }}>
+          The deployment stops for good. It cannot be unpaused, run or applied again. Its runs and their sessions stay readable.
+        </Confirm>
+      )}
+    </div>
+  );
+}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Api } from "../src/lib/api";
 import {
-  canManageKeys, canManageProjects, canSeePlatform, deleteBlock, environmentBlock, hasMembers, LEGACY_CALLER, loadCaller,
+  canManageKeys, canManageProjects, canSeePlatform, deleteBlock, deploymentBlock, environmentBlock, hasMembers, LEGACY_CALLER, loadCaller,
   messageBlock, projectSecretBlock, pushBlock, startedBy, steerBlock, type Caller,
 } from "../src/lib/access";
 
@@ -84,6 +84,14 @@ describe("what a caller may do", () => {
     expect(steerBlock(lee, byDana)).toBeUndefined();
     expect(steerBlock(install, byDana)).toBeUndefined();
     expect(steerBlock(dana, byLee)).toBe("Only lee or an admin can do this.");
+  });
+
+  it("lets the owner or an admin pause, unpause, run and archive a deployment", () => {
+    const ownedByDana = { owner: byDana.created_by };
+    expect(deploymentBlock(dana, ownedByDana)).toBeUndefined();
+    expect(deploymentBlock(lee, ownedByDana)).toBeUndefined();
+    expect(deploymentBlock(install, ownedByDana)).toBeUndefined();
+    expect(deploymentBlock(dana, { owner: byLee.created_by })).toBe("Only lee, who owns this deployment, or an admin can do this.");
   });
 
   it("lets the starter or an admin delete a session, the same rule as archive", () => {

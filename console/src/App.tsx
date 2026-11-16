@@ -11,6 +11,7 @@ import { AgentEditor } from "./pages/AgentEditor";
 import { ApplyFiles } from "./pages/ApplyFiles";
 import { Agents } from "./pages/Agents";
 import { Home } from "./pages/Home";
+import { DeploymentDetail, Deployments } from "./pages/Deployments";
 import { EnvironmentDetail, EnvironmentEditor, Environments } from "./pages/Environments";
 import { Login } from "./pages/Login";
 import { Members } from "./pages/Members";
@@ -136,6 +137,8 @@ export function App({ initialToken }: { initialToken?: string }) {
       <Route path="/agents/new" element={<AgentEditor />} />
       <Route path="/agents/:id" element={<AgentDetail />} />
       <Route path="/agents/:id/edit" element={<AgentEditor />} />
+      <Route path="/deployments" element={<Deployments />} />
+      <Route path="/deployments/:name" element={<DeploymentDetail />} />
       <Route path="/environments" element={<Environments />} />
       <Route path="/environments/new" element={<EnvironmentEditor />} />
       <Route path="/environments/:name" element={<EnvironmentDetail />} />
