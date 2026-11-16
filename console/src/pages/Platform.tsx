@@ -11,8 +11,7 @@ export function Platform() {
   const ok = (v?: string) => <span className={v === "ok" ? "success-text" : "error-text"}>{v ?? "unknown"}</span>;
   return (
     <div className="page">
-      <PageHeader title="Platform" subtitle="The Bob OS stack this console talks to, as bobos status shows it." />
-      <p className="muted">The stack is started and stopped on its host with <code>bobos up</code> and <code>bobos down</code>.</p>
+      <PageHeader title="Platform" subtitle="Check the health of the Bob OS stack" />
       <ErrorBox error={error} title="Bob OS is not reachable" />
       {!health ? !error && <Loading /> : (
         <div className="card">

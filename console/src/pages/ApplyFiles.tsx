@@ -144,7 +144,7 @@ export function ApplyFiles() {
     <div className="page">
       <PageHeader
         title="Apply from files"
-        subtitle={<>The same as <code>bobos apply &lt;path&gt;</code>: pick an agent folder, an <span className="mono">agent.md</span>, an environment <span className="mono">.yaml</span>, or a project folder. The console reads the files in your browser, shows the plan, and applies it when you say so.</>}
+        subtitle={<>Apply agents and environments from files, like <code>bobos apply</code></>}
       />
       <div
         className={`dropzone${drag ? " dropzone-active" : ""}`}
