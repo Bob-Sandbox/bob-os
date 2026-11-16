@@ -44,6 +44,8 @@ async def test_apply_checks_and_dry_run(database_url):
         # A dry run before the agent exists warns, so a folder can apply both together.
         r = (await client.post("/v1/deployments/apply?dry_run=true", json=DEPLOYMENT)).json()
         assert r["action"] == "create" and r["dry_run"] and "agent pr-reviewer does not exist" in r["warnings"][0]
+        # 02:00 in Chicago is 07:00 or 08:00 UTC, depending on daylight saving time.
+        assert len(r["upcoming_runs_at"]) == 5 and all(t[11:16] in ("07:00", "08:00") for t in r["upcoming_runs_at"])
         assert (await client.get("/v1/deployments")).json()["deployments"] == []
         error(await client.post("/v1/deployments/apply", json=DEPLOYMENT), 422, "unknown_agent")
         await setup_agent(client)
@@ -378,6 +380,39 @@ async def test_reapply_moves_to_the_latest_agent_version(database_url):
         run = (await client.post("/v1/deployments/nightly-review/run")).json()
         assert run["agent_version"] == 2
         assert (await wait_idle(client, run["session_id"]))["agent_version"] == 2
+
+
+async def test_a_deployment_runs_the_agent_version_it_names(database_url):
+    async with running_app(settings(database_url)) as client:
+        await setup_agent(client)
+        changed = json.loads(json.dumps(AGENT))
+        changed["instructions"] = "You review code carefully."
+        assert (await client.post("/v1/agents/apply", json=changed)).json()["version"] == 2
+        pinned = {**DEPLOYMENT, "agent_version": 1}
+        r = (await client.post("/v1/deployments/apply?dry_run=true", json=pinned)).json()
+        assert r["action"] == "create" and r["agent_version"] == 1 and r["warnings"] == []
+        assert (await client.post("/v1/deployments/apply", json=pinned)).json()["agent_version"] == 1
+        assert (await client.post("/v1/deployments/apply", json=pinned)).json()["action"] == "unchanged"
+        due(client)
+        runs = await fire(client)
+        assert len(runs) == 1 and runs[0]["agent_version"] == 1
+        assert (await wait_idle(client, runs[0]["session_id"]))["agent_version"] == 1
+        # A version that does not exist, or that is not a positive integer, is refused.
+        for bad in (3, 0, "1", True):
+            body = {**DEPLOYMENT, "agent_version": bad}
+            if bad == 3:
+                message = error(await client.post("/v1/deployments/apply", json=body), 404, "not_found")
+                assert "no version 3" in message
+                r = (await client.post("/v1/deployments/apply?dry_run=true", json=body)).json()
+                assert r["agent_version"] == 3 and "has no version 3" in r["warnings"][0]
+            else:
+                error(await client.post("/v1/deployments/apply", json=body), 422, "invalid_request")
+        assert (await client.get("/v1/deployments/nightly-review")).json()["agent_version"] == 1
+        # Applied again without a version, it moves to the latest version.
+        r = (await client.post("/v1/deployments/apply?dry_run=true", json=DEPLOYMENT)).json()
+        assert r["changes"] == ["agent_version"] and r["agent_version"] == 2
+        r = (await client.post("/v1/deployments/apply", json=DEPLOYMENT)).json()
+        assert r["action"] == "update" and r["agent_version"] == 2
 
 
 async def test_owner_roles_and_revoked_owner(database_url):

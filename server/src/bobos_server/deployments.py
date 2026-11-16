@@ -1,6 +1,7 @@
 """Scheduled deployments: a saved session start plus a cron schedule (SPEC.md, "Deployments").
 
-A deployment names an agent (pinned to the version that was current when it was applied), an
+A deployment names an agent (pinned to the version it names, or to the version that was
+current when it was applied when it names none), an
 environment, an optional repository and the first message. Each firing starts an ordinary
 session through `SessionManager.create`, as the member who applied the deployment (its owner),
 and writes a deployment run: the session id, or the error that stopped it.
@@ -43,7 +44,7 @@ from bobos_server.vault import Redactor
 
 log = logging.getLogger("bobos.deployments")
 
-KEYS = ("name", "description", "agent", "environment", "repository", "schedule", "message")
+KEYS = ("name", "description", "agent", "agent_version", "environment", "repository", "schedule", "message")
 STATES = ("active", "paused", "archived")
 TRIGGERS = ("schedule", "manual")
 # Errors that the next firing cannot fix by itself: the run fails and the deployment pauses.
@@ -141,6 +142,9 @@ def _check(body: dict[str, Any]) -> dict[str, Any]:
     agent = body.get("agent")
     if not isinstance(agent, str) or not agent:
         raise ApiError(422, "invalid_request", "agent is required: the name of an agent of the project")
+    agent_version = body.get("agent_version")
+    if agent_version is not None and (type(agent_version) is not int or agent_version < 1):
+        raise ApiError(422, "invalid_request", "agent_version must be a positive integer")
     environment = body.get("environment") or DEFAULT_ENVIRONMENT
     if not isinstance(environment, str):
         raise ApiError(422, "invalid_request", "environment must be the name of an environment")
@@ -154,7 +158,8 @@ def _check(body: dict[str, Any]) -> dict[str, Any]:
     if extra:
         raise ApiError(422, "unknown_key", f"unknown schedule key: {extra[0]!r} (allowed: cron, timezone)")
     cron, tz = check_schedule(schedule.get("cron"), schedule.get("timezone") or "UTC")
-    return {"name": name, "description": description, "agent": agent, "environment": environment,
+    return {"name": name, "description": description, "agent": agent, "agent_version": agent_version,
+            "environment": environment,
             "repository": check_repository(body.get("repository")), "message": message.strip(),
             "cron": cron, "timezone": tz}
 
@@ -188,8 +193,8 @@ class Deployments:
         return row
 
     def apply(self, who: Identity, body: dict[str, Any], dry_run: bool = False) -> dict[str, Any]:
-        """Create or update a deployment. It pins the agent's current version, and the applier
-        becomes its owner. A dry run reports a missing agent or environment as a warning, so that
+        """Create or update a deployment. It pins the agent version it names, or the agent's
+        current version when it names none, and the applier becomes its owner. A dry run reports a missing agent or environment as a warning, so that
         a folder can apply an agent and its deployment together."""
         fields = _check(body)
         project, warnings = who.project, []
@@ -206,6 +211,14 @@ class Deployments:
             if not dry_run:
                 raise ApiError(409, "agent_archived", f"Agent {fields['agent']!r} is archived; apply it again first")
             warnings.append(f"agent {fields['agent']} is archived")
+        version = fields["agent_version"] or (agent["version"] if agent is not None else None)
+        if agent is not None and fields["agent_version"] is not None:
+            try:
+                self.agents.get(project, fields["agent"], version)
+            except ApiError as error:
+                if error.status != 404 or not dry_run:
+                    raise
+                warnings.append(f"agent {fields['agent']} has no version {version} yet")
         try:
             env = self.environments.get(project, fields["environment"])
         except ApiError as error:
@@ -220,7 +233,6 @@ class Deployments:
             if not dry_run:
                 raise ApiError(409, "environment_archived", f"Environment {fields['environment']!r} is archived")
             warnings.append(f"environment {fields['environment']} is archived")
-        version = agent["version"] if agent is not None else None
         values = {**fields, "agent_version": version, "owner": who.member_id, "owner_name": who.member_name}
 
         with self.engine.begin() as conn:
@@ -240,7 +252,9 @@ class Deployments:
             result = {"name": fields["name"], "action": action, "changes": changes,
                       "agent_version": version, "warnings": warnings}
             if dry_run:
-                return {**result, "dry_run": True}
+                # The next fire times from now, so a form can show when the schedule fires.
+                times = upcoming(values["cron"], values["timezone"], db.now())
+                return {**result, "dry_run": True, "upcoming_runs_at": [db.iso(t) for t in times]}
             if action == "unchanged":
                 return result
             stamp = db.now()

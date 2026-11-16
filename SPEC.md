@@ -360,7 +360,7 @@ Each firing writes a **deployment run**. It records whether the firing was sched
 ### Rules
 
 - **The owner.** The member who applies a deployment owns it. Its sessions start as that member, use that member's secrets, and are billed to them. Applying the file again makes the person who applies it the owner.
-- **The agent version.** A deployment uses the agent version that is current when it is applied. Applying the file again moves it to the latest version.
+- **The agent version.** A deployment runs the agent version it names in `agent_version`, or the latest version when it names none. Without `agent_version`, the version is the one that is current when the file is applied, and applying the file again moves it to the latest version.
 - **Pause, unpause, run now, archive.** Pause stops the firings, and running sessions continue. Run now starts a session at once, also while the deployment is paused. Archive is final: an archived deployment cannot change again. The owner and every admin can do these four.
 - **No backfill.** A firing that was missed while the deployment was paused or the server was down is not made up. After unpause, the schedule continues at its next time.
 - **Failures.** An error that can pass, such as a full server, fails the run, and the schedule fires again at its next time. An error that the next firing cannot fix, such as an archived agent or environment or a revoked owner key, fails the run and pauses the deployment, with the reason. The user fixes the cause and unpauses it.
