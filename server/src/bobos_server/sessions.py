@@ -27,7 +27,7 @@ from uuid import uuid4
 from agno.exceptions import RunCancelledException
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.engine import Engine
 
 from bobos_server import db
@@ -180,6 +180,12 @@ class SessionStore:
             ).mappings()
             return [_event(r) for r in rows]
 
+    def delete(self, session_id: str) -> None:
+        """Remove the session's events and the session, in one transaction."""
+        with self.engine.begin() as conn:
+            conn.execute(delete(db.events).where(db.events.c.session_id == session_id))
+            conn.execute(delete(db.sessions).where(db.sessions.c.id == session_id))
+
 
 class Bus:
     """In-process fan-out of new events (stored and deltas) to live streams."""
@@ -258,9 +264,11 @@ def used_up(left: dict[str, Any]) -> str | None:
 
 class SessionManager:
     def __init__(self, engine: Engine, agents: AgentStore, environments: EnvironmentStore,
-                 vault: Vault, runner: TurnRunner) -> None:
+                 vault: Vault, runner: TurnRunner, agno_db: Any = None) -> None:
         self.store = SessionStore(engine)
         self.agents, self.environments, self.vault, self.runner = agents, environments, vault, runner
+        # Agno's own tables hold each session's runs and conversation too; a delete removes them.
+        self.agno_db = agno_db
         self.bus = Bus()
         self._tasks: dict[str, asyncio.Task] = {}
         self._requests: dict[str, TurnRequest] = {}
@@ -576,6 +584,33 @@ class SessionManager:
             return public(row)
         finally:
             self._archiving.discard(session_id)
+
+    async def delete(self, session_id: str) -> None:
+        """Remove the session for good: its sandbox resources, Agno's data of it, its events and the
+        session itself. A session that is not ended is archived first, so its followers see it end.
+        The session row goes last: if a step before it fails, the session stays (archived) and the
+        delete can be tried again."""
+        row = await self._row(session_id)
+        if row["state"] != "ended":
+            await self.archive(session_id)
+        task = self._tasks.get(session_id)
+        if task is not None and not task.done():
+            # A turn that did not stop in time could still write events or Agno data after the delete.
+            raise ApiError(409, "session_busy", "The session's turn is still stopping; delete it again in a moment")
+        row = await self._row(session_id)
+        try:
+            await self.runner.delete_session(await self._bare_request(row))
+        except ApiError:
+            raise
+        except Exception as error:
+            raise ApiError(500, "delete_failed",
+                           f"The sandbox resources of the session could not be removed ({error}); "
+                           "the session is archived, delete it again") from error
+        if self.agno_db is not None:
+            await db.off_loop(self.agno_db.delete_session, session_id)
+        await db.off_loop(self.store.delete, session_id)
+        for state in (self._requests, self._tasks, self._redactors, self._streams, self._translators, self._calls):
+            state.pop(session_id, None)
 
     async def _bare_request(self, row: dict, run_id: str | None = None) -> TurnRequest:
         """A request with the session's agent and no secrets: enough to address its sandbox."""

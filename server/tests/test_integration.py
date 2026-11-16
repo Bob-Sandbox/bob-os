@@ -205,6 +205,18 @@ async def test_archive_removes_session_volumes(settings, backend):
         assert not any(s["id"] in v for v in _engine_list("volume"))
 
 
+async def test_delete_removes_session_volumes_and_rows(settings, backend):
+    if backend != "native":
+        pytest.skip("only the native backend keeps per-session volumes")
+    async with running_app(settings) as client:
+        s = await start(client, "first")
+        await wait_idle(client, s["id"], timeout=120)
+        assert any(s["id"] in v for v in _engine_list("volume"))
+        assert (await client.delete(f"/v1/sessions/{s['id']}")).status_code == 204
+        assert not any(s["id"] in v for v in _engine_list("volume"))
+        assert (await client.get(f"/v1/sessions/{s['id']}/events")).status_code == 404
+
+
 async def test_a_session_of_a_project_labels_its_volumes(settings, backend):
     if backend != "native":
         pytest.skip("only the native backend labels its resources with the project")

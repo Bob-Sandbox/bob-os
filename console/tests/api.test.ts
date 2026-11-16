@@ -102,6 +102,19 @@ describe("Api", () => {
   it("returns undefined for 204", async () => {
     await expect(new Api("t", "", fake(204, undefined)).deleteSecret("X")).resolves.toBeUndefined();
   });
+
+  it("deletes a session with DELETE and accepts a 204 with no body", async () => {
+    const calls: Call[] = [];
+    await expect(new Api("t", "", fake(204, undefined, calls)).deleteSession("sesn 1")).resolves.toBeUndefined();
+    expect(calls[0].url).toBe("/v1/sessions/sesn%201");
+    expect(calls[0].init?.method).toBe("DELETE");
+    expect(calls[0].init?.body).toBeUndefined();
+  });
+
+  it("turns a failed session delete into an ApiError", async () => {
+    const api = new Api("t", "", fake(409, { error: { code: "session_busy", message: "The turn is still stopping" } }));
+    await expect(api.deleteSession("s")).rejects.toMatchObject({ status: 409, code: "session_busy", message: "The turn is still stopping" });
+  });
 });
 
 describe("tokenFromHash", () => {

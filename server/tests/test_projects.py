@@ -671,3 +671,22 @@ async def test_a_project_and_its_default_environment_are_made_together(database_
         assert (await client.post("/v1/projects", json={"name": "payments"})).status_code == 200
         envs = (await as_key(client, TOKEN, "payments").get("/v1/environments")).json()["environments"]
         assert [e["name"] for e in envs] == ["default"]
+
+
+async def test_who_may_delete_a_session(database_url):
+    async with running_app(make_settings(database_url), runner=FakeRunner()) as client:
+        inst, ada, dana, ada_key, dana_key = await make_project(client)
+        await setup_agent(inst)
+        theirs = (await ada.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one"})).json()
+        mine = (await dana.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one"})).json()
+        other = (await dana.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one"})).json()
+        for s in (theirs, mine, other):
+            await wait_idle(ada, s["id"])
+        # A member cannot delete another's session; a session of another project is not found.
+        message = error(await dana.delete(f"/v1/sessions/{theirs['id']}"), 403, "forbidden")
+        assert message == "Only ada, who started this session, or an admin can delete it"
+        assert (await client.delete(f"/v1/sessions/{theirs['id']}")).status_code == 404
+        # The starter and an admin can.
+        assert (await dana.delete(f"/v1/sessions/{mine['id']}")).status_code == 204
+        assert (await ada.delete(f"/v1/sessions/{other['id']}")).status_code == 204
+        assert [s["id"] for s in (await ada.get("/v1/sessions")).json()["sessions"]] == [theirs["id"]]

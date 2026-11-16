@@ -219,6 +219,7 @@ Names match `[A-Z][A-Z0-9_]*`. Values are encrypted at rest and never returned. 
 | `GET /v1/sessions/{id}/result` | | `{"session": {...}, "answer", "usage", "workspace": {...section 2...}}` (`?patch=false` leaves out the patch) |
 | `POST /v1/sessions/{id}/push` | | starts the `/bobos:push` control turn, which pushes the session branch through the git proxy; the session object. 409 `no_repository` without a repository, 409 `push_not_allowed` with push rule `off`. |
 | `POST /v1/sessions/{id}/archive` | | the session object, `state: ended` |
+| `DELETE /v1/sessions/{id}` | | 204. Removes the session for good: its sandbox resources, Agno's runs of it, its events and the session itself. A session that is not ended is archived first, so a stream sees it end. Afterwards every call on it is a 404. 409 `session_busy` while an archived turn is still stopping. 500 `delete_failed` when the sandbox resources cannot be removed: the session stays archived, and the delete can be sent again. The agno backend does not remove its checkpoints. |
 
 The session object:
 

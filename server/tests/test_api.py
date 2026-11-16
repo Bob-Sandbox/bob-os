@@ -583,3 +583,105 @@ async def test_stream_says_when_it_joins_in_the_middle_of_a_message(database_url
         s = (await start("hello")).json()
         await wait_idle(client, s["id"])
         assert (await _joined(client, s["id"]))["data"] == {"mid_message": False}
+
+
+# -- delete a session -------------------------------------------------------------------
+
+
+def _rows(client, sid):
+    """(events, sessions) rows of the session, read straight from the database."""
+    from sqlalchemy import text
+
+    with client.app.state.bobos.engine.connect() as conn:
+        events = conn.execute(text("SELECT count(*) FROM bobos.events WHERE session_id = :s"), {"s": sid}).scalar()
+        sessions = conn.execute(text("SELECT count(*) FROM bobos.sessions WHERE id = :s"), {"s": sid}).scalar()
+    return events, sessions
+
+
+async def _gone(client, sid):
+    for path in ("", "/events", "/result"):
+        assert (await client.get(f"/v1/sessions/{sid}{path}")).status_code == 404
+    assert _rows(client, sid) == (0, 0)
+
+
+async def test_delete_removes_an_idle_a_running_and_an_archived_session(database_url):
+    runner = FakeRunner(slow_seconds=20)
+    async with running_app(make_settings(database_url), runner=runner) as client:
+        await setup_agent(client)
+        idle = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one"})).json()
+        await wait_idle(client, idle["id"])
+        archived = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one"})).json()
+        await wait_idle(client, archived["id"])
+        assert (await client.post(f"/v1/sessions/{archived['id']}/archive")).json()["state"] == "ended"
+        running = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "SLOW"})).json()
+        await asyncio.sleep(0.3)
+        assert (await client.get("/v1/usage")).json()["totals"]["sessions"] == 3
+
+        for s in (idle, archived, running):
+            r = await client.delete(f"/v1/sessions/{s['id']}")
+            assert r.status_code == 204, r.text
+            await _gone(client, s["id"])
+            assert (await client.delete(f"/v1/sessions/{s['id']}")).status_code == 404
+        assert runner.deleted == [idle["id"], archived["id"], running["id"]]
+        assert running["id"] in runner.archived  # the running session was archived first
+        manager = client.app.state.bobos.sessions
+        assert not any(sid in state for sid in (idle["id"], running["id"])
+                       for state in (manager._tasks, manager._requests, manager._redactors))
+        # A deleted session no longer counts in the usage report.
+        usage = (await client.get("/v1/usage")).json()
+        assert usage["totals"] == {"sessions": 0, "turns": 0, "cost": 0}
+
+
+async def test_a_follower_of_a_deleted_session_sees_it_end(database_url):
+    async with running_app(make_settings(database_url), runner=FakeRunner(slow_seconds=20)) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "SLOW"})).json()
+        seen = []
+
+        async def follow():
+            async with client.stream("GET", f"/v1/sessions/{s['id']}/events/stream") as r:
+                async for line in r.aiter_lines():
+                    if line.startswith("event: "):
+                        seen.append(line.removeprefix("event: "))
+
+        task = asyncio.create_task(follow())
+        await asyncio.sleep(0.5)
+        assert (await client.delete(f"/v1/sessions/{s['id']}")).status_code == 204
+        await asyncio.wait_for(task, 10)  # the stream closes instead of hanging
+        assert seen[-1] == "session.state"
+
+
+async def test_a_failed_sandbox_cleanup_keeps_the_session_archived(database_url):
+    runner = FakeRunner()
+    async with running_app(make_settings(database_url), runner=runner) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one"})).json()
+        await wait_idle(client, s["id"])
+        runner.fail_delete = True
+        r = await client.delete(f"/v1/sessions/{s['id']}")
+        assert r.status_code == 500 and r.json()["error"]["code"] == "delete_failed", r.text
+        assert "the engine is not reachable" in r.json()["error"]["message"]
+        kept = (await client.get(f"/v1/sessions/{s['id']}")).json()
+        assert (kept["state"], kept["reason"]) == ("ended", "archived")
+        assert _rows(client, s["id"])[0] > 0
+        runner.fail_delete = False
+        assert (await client.delete(f"/v1/sessions/{s['id']}")).status_code == 204
+        await _gone(client, s["id"])
+
+
+async def test_delete_removes_the_sessions_agno_data(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one"})).json()
+        await wait_idle(client, s["id"])
+        agno_db = client.app.state.bobos.agno_db
+        calls = []
+        original = agno_db.delete_session
+
+        def spy(session_id, *args, **kwargs):
+            calls.append(session_id)
+            return original(session_id, *args, **kwargs)
+
+        agno_db.delete_session = spy
+        assert (await client.delete(f"/v1/sessions/{s['id']}")).status_code == 204
+        assert calls == [s["id"]]

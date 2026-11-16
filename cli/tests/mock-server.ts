@@ -591,6 +591,11 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
         return forbidden(res, `Only ${n}, who started this session, can send messages to it: a turn uses that member's Bob API key.`);
       }
       if (method === "GET" && sub === "") return send(res, 200, s.obj);
+      if (method === "DELETE" && sub === "") {
+        s.timers.forEach(clearTimeout);
+        sessions.delete(s.obj.id);
+        return send(res, 204);
+      }
       if (s.obj.state === "ended" && method === "POST" && sub !== "/archive") {
         return err(res, 409, "session_ended", "The session has ended.");
       }

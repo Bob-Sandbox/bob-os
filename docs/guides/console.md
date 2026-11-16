@@ -55,7 +55,7 @@ Open a session to work with it:
 - **Raw JSON** shows the API data.
 - The box at the bottom sends the next message. **Interrupt** stops the running turn. Only the member who started the session can send messages. In a session that another member started, the box is replaced by the notice `Only <name> can send messages to this session.`
 - An action that your role does not allow is disabled, and its tooltip says who can do it. A refused call shows the server's message and does not sign you out.
-- The details panel, on the right, shows the session, the usage, the plan and the result, and has **Push branch** and **Archive**. **Details** at its top hides the panel and shows it again. The panel is shown when you open a session for the first time, and the browser remembers your choice for each session.
+- The details panel, on the right, shows the session, the usage, the plan and the result, and has **Push branch**, **Archive** and **Delete**. **Delete** removes the session for good, with its events, result and workspace, after you confirm. **Details** at its top hides the panel and shows it again. The panel is shown when you open a session for the first time, and the browser remembers your choice for each session.
 
 ## Agents
 
