@@ -460,6 +460,27 @@ describe("sessions", () => {
     expect(r.stdout).toContain(`forked to session ${f.id}`);
   });
 
+  it("restarts a session, and checks --agent-version before any request", async () => {
+    await setupAgent();
+    const s = json((await cli(["sessions", "start", "hello", "-m", "slow work"])).stdout);
+    const restarts = () => mock.requests.filter((q) => q.path === `/v1/sessions/${s.id}/restart`);
+    let r = await cli(["sessions", "restart", s.id, "--agent-version", "0"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("use a number or latest");
+    expect(restarts().length).toBe(0);
+    r = await cli(["sessions", "restart", s.id, "-o", "table"]);
+    expect(r.code).toBe(0);
+    expect(restarts().at(-1)!.body).toEqual({});
+    expect(r.stderr).toContain(`Restarted session ${s.id} (idle (restarted), hello version 1)`);
+    r = await cli(["sessions", "restart", s.id, "--agent-version", "latest", "-m", "go on"]);
+    expect(r.code).toBe(0);
+    expect(restarts().at(-1)!.body).toEqual({ agent_version: "latest", message: "go on" });
+    expect(json(r.stdout)).toMatchObject({ state: "running" });
+    await waitIdle(s.id);
+    r = await cli(["sessions", "events", s.id, "-o", "table"]);
+    expect(r.stdout).toContain("· idle (restarted)");
+  });
+
   it("deletes a session only with --yes", async () => {
     await setupAgent();
     const s = json((await cli(["sessions", "start", "hello", "-m", "x"])).stdout);

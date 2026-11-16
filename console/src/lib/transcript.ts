@@ -32,7 +32,8 @@ export type Item =
   | { kind: "memory_updated"; key: string; store: string; created: string[]; updated: string[]; deleted: string[]; at: string }
   | { kind: "memory_refused"; key: string; store: string; path?: string; reason: string; at: string }
   | { kind: "memory_conflict"; key: string; store: string; path: string; at: string }
-  | { kind: "fork"; key: string; direction: "from" | "to"; session: string; seq: number | null; at: string };
+  | { kind: "fork"; key: string; direction: "from" | "to"; session: string; seq: number | null; at: string }
+  | { kind: "agent_version"; key: string; from: number | null; to: number | null; at: string };
 
 /** One ref of a push: `name` is `main` or `tag v1`; `compare` is GitHub's compare page of a new branch. */
 export interface PushedRef {
@@ -181,6 +182,9 @@ function applyOne(t: Transcript, e: SessionEvent): Transcript {
       return push({ kind: "fork", key, direction: from ? "from" : "to", session: str(from ? d.from_session : d.to_session),
         seq: typeof d.from_seq === "number" ? d.from_seq : null, at });
     }
+    case "session.agent_version":
+      return push({ kind: "agent_version", key, from: typeof d.from === "number" ? d.from : null,
+        to: typeof d.to === "number" ? d.to : null, at });
     default:
       return { ...t, lastSeq };
   }
@@ -223,6 +227,7 @@ const REASONS: Record<string, string> = {
   limit: "A limit of the agent was reached",
   interrupted: "The turn was interrupted",
   error: "The turn failed",
+  restarted: "The session was restarted",
   archived: "The session is archived",
 };
 

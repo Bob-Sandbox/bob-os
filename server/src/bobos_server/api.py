@@ -452,6 +452,18 @@ async def fork_session(request: Request, session_id: str, body: Any = Body(None)
     return await _state(request).sessions.fork(caller(request), session_id, _object(body or {}))
 
 
+# As interrupt: the starter or an admin. A first message spends the starter's Bob API key, so only
+# the starter can send one with the restart.
+@router.post("/sessions/{session_id}/restart")
+async def restart_session(request: Request, session_id: str, body: Any = Body(None)) -> dict:
+    body = _object(body or {})
+    if body.get("message") is not None:
+        await session_of(request, session_id, "send messages to it", admins=False)
+    else:
+        await session_of(request, session_id, "restart it")
+    return await _state(request).sessions.restart(session_id, body)
+
+
 @router.post("/sessions/{session_id}/archive")
 async def archive_session(request: Request, session_id: str) -> dict:
     await session_of(request, session_id, "archive it")

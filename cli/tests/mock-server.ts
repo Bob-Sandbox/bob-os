@@ -840,6 +840,24 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
         runTurn(s, body?.message ?? "");
         return send(res, 200, s.obj);
       }
+      if (method === "POST" && sub === "/restart") {
+        s.timers.forEach(clearTimeout);
+        if (s.obj.state === "running") {
+          emit(s, "user.interrupt", {});
+          setState(s, "idle", "interrupted");
+        }
+        const a = agents.get(s.obj.agent)!;
+        const version = body?.agent_version === "latest" ? a.versions.at(-1)!.version : body?.agent_version ?? s.obj.agent_version;
+        if (!a.versions.some((v: Json) => v.version === version)) return err(res, 404, "not_found", `Agent '${a.id}' has no version ${version}`);
+        if (version !== s.obj.agent_version) {
+          emit(s, "session.agent_version", { from: s.obj.agent_version, to: version });
+          s.obj.agent_version = version;
+        }
+        s.obj.pending_approvals = [];
+        setState(s, "idle", "restarted");
+        if (body?.message) runTurn(s, body.message);
+        return send(res, 200, s.obj);
+      }
       if (method === "POST" && sub === "/interrupt") {
         if (s.obj.state === "running") {
           s.timers.forEach(clearTimeout);
