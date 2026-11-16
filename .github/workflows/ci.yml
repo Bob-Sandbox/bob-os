@@ -2,10 +2,21 @@
 # Lint and tests for cli, console, server, runtime and sandbox (docs/DISTRIBUTION.md section 6).
 name: ci
 
+# Docs-only changes do not run CI: no test reads these files.
 on:
   pull_request:
+    paths-ignore:
+      - docs/**
+      - research/**
+      - "*.md"
+      - "**/README.md"
   push:
     branches: [main]
+    paths-ignore:
+      - docs/**
+      - research/**
+      - "*.md"
+      - "**/README.md"
   workflow_dispatch:
 
 permissions:
