@@ -176,7 +176,7 @@ describe("subagents", () => {
     const r = new Renderer(out);
     for (const id of ["a1", "b2"]) r.event({ type: "agent.tool_call", data: { tool_call_id: id, tool: "spawn_subagent", input: { name: "lister", description: "go" } } });
     r.event({ type: "agent.message", data: { text: "hi", subagent: { name: "lister", call_id: "b2" } } });
-    expect(text).toBe("> spawn_subagent  (lister, call a1)\n> spawn_subagent  (lister 2, call b2)\n  | lister 2> hi\n");
+    expect(text).toBe("> spawn_subagent go (lister, call a1)\n> spawn_subagent go (lister 2, call b2)\n  | lister 2> hi\n");
   });
 
   it("does not take a subagent's message for the streamed answer", () => {
