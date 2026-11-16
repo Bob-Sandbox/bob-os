@@ -58,6 +58,11 @@ When stdin closes (end of file) or the container gets SIGTERM, the runner also s
 
 `text`, `plan`, `tool_call`, `tool_result` and `usage` are the event dicts that `bobos_agent.turn.Turn.events()` yields, unchanged.
 
+The host checks every message the same way (`protocol.check_report`). What it does with a message that breaks a rule depends on the message:
+
+- `text`, `plan`, `tool_call` and `tool_result` only feed the session log. The host keeps a shortened copy (`protocol.salvage_report`): text is cut at its limit and marked ` [cut by Bob OS]`, a tool call id over its limit becomes `bobos-cut-<digest>` in the call and in its result, and an input that cannot be shown becomes a note. A plan, or text that is not text, is left out. The turn goes on, and `turn.completed` carries a warning for each change (at most 20).
+- `usage`, `session_data`, `approval_request` and `result` control the turn. One that breaks a rule fails the turn.
+
 The host maps them to Agno run events: `text` to `RunContentEvent`, `plan` to the `bob_plan` `CustomEvent`, `tool_call` and `tool_result` to `ToolCallStartedEvent` and `ToolCallCompletedEvent`, and `usage` to the run's metrics. An `approval_request` pauses the Agno run (`RunPausedEvent`) until a continuation gives the decision.
 
 ## The session record

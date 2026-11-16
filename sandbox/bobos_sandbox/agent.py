@@ -56,6 +56,8 @@ DEFAULT_IMAGE = "bobos-sandbox-native:0.1.0"
 NATIVE_KEY = "bobos_native"
 # Seconds the host waits for the runner's result after it asked the runner to stop.
 STOP_GRACE_SECONDS = 60.0
+# At most this many warnings about messages the host shortened, for one turn.
+MAX_HOST_WARNINGS = 20
 # Seconds without a message from the host after which the runner stops the turn. Pings come every
 # 5 s; 30 s was too short when the host is slow (memory pressure) and stopped healthy turns.
 HEARTBEAT_TIMEOUT_SECONDS = 120.0
@@ -205,21 +207,33 @@ class NativeBobAgent(BobAgent):
             return None
 
     @staticmethod
-    async def _receive(handle: TurnProcess, deadline: float) -> Optional[Dict[str, Any]]:
-        """The runner's next message, checked (`protocol.check_report`), before the turn's deadline."""
-        try:
-            async with asyncio.timeout_at(deadline):
-                message = await handle.receive()
-        except TimeoutError:
-            raise SandboxTurnError("The sandbox gave no result before the turn's deadline; it was stopped") from None
-        except ValueError as error:  # a line over the stream's limit
-            raise SandboxTurnError(f"The sandbox sent a line that is too long: {error}") from None
-        if message is None:
-            return None
-        try:
-            return protocol.check_report(message)
-        except protocol.ProtocolError as error:
-            raise SandboxTurnError(f"The sandbox sent an invalid {message.get('type')} message: {error}") from None
+    async def _receive(handle: TurnProcess, deadline: float, warnings: List[str]) -> Optional[Dict[str, Any]]:
+        """The runner's next message, checked (`protocol.check_report`), before the turn's deadline.
+
+        A log-only message that fails the check is shortened (`protocol.salvage_report`) or skipped,
+        with a warning in `warnings`, and the turn goes on. Any other invalid message ends the turn."""
+        while True:
+            try:
+                async with asyncio.timeout_at(deadline):
+                    message = await handle.receive()
+            except TimeoutError:
+                raise SandboxTurnError("The sandbox gave no result before the turn's deadline; it was stopped") from None
+            except ValueError as error:  # a line over the stream's limit
+                raise SandboxTurnError(f"The sandbox sent a line that is too long: {error}") from None
+            if message is None:
+                return None
+            try:
+                return protocol.check_report(message)
+            except protocol.ProtocolError as error:
+                kind = message.get("type")
+                if kind not in protocol.LOG_KINDS:
+                    raise SandboxTurnError(f"The sandbox sent an invalid {kind} message: {error}") from None
+                salvaged = protocol.salvage_report(message)
+                if len(warnings) < MAX_HOST_WARNINGS:
+                    done = "shortened" if salvaged is not None else "left out"
+                    warnings.append(f"Bob OS {done} a {kind} message from the sandbox: {error}")
+                if salvaged is not None:
+                    return salvaged
 
     # ----------------------------------------------------------------- run
 
@@ -261,6 +275,8 @@ class NativeBobAgent(BobAgent):
         heartbeat: Optional[asyncio.Task] = None
         result: Optional[Dict[str, Any]] = None
         tools: Dict[str, ToolExecution] = {}
+        # What the host changed in the runner's messages; added to the turn's warnings.
+        host_warnings: List[str] = []
         # Text not yet released: with redaction, chunks are released up to the last whitespace.
         pending: List[str] = [""]
 
@@ -288,7 +304,7 @@ class NativeBobAgent(BobAgent):
             if not await handle.send(request):
                 raise SandboxTurnError(f"The sandbox closed before the turn started: {self._tail(handle)}")
             while result is None:
-                message = await self._receive(handle, deadline)
+                message = await self._receive(handle, deadline, host_warnings)
                 if message is None:
                     raise SandboxTurnError(f"The sandbox ended without a result: {self._tail(handle)}")
                 kind = message["type"]
@@ -354,6 +370,9 @@ class NativeBobAgent(BobAgent):
             if result is not None:
                 self._merge(data, result.get("session_data"))
                 if isinstance(result.get("output"), dict):
+                    if host_warnings:
+                        warnings = list(result["output"].get("warnings") or []) + host_warnings
+                        result["output"]["warnings"] = warnings[: protocol.WARNINGS_LIMIT]
                     run_state[METADATA_KEY] = self._clean(result["output"])
             # Removes the container by force when the runner does not exit in time.
             await handle.finish()

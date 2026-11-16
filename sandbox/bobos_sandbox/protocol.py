@@ -7,6 +7,7 @@ this module is the one place that builds and checks the messages.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any, Dict, List, Optional
 
@@ -170,7 +171,7 @@ def approval_request(approval_id: str, tool: str, input: Any, native: Dict[str, 
 
 TEXT_LIMIT = 1024 * 1024             # one text chunk, an error, an answer
 NAME_LIMIT = 256                     # a tool name, a stop reason, a status
-ID_LIMIT = 8192                      # a model's tool call id can be long base64
+ID_LIMIT = 256 * 1024                # Bob's tool call ids carry the model's thought signature (seen: 13 KB)
 JSON_LIMIT = 512 * 1024              # a tool input (the runner cuts it at 64 KB)
 TOOL_OUTPUT_LIMIT = 128 * 1024       # the runner cuts tool output at 64 KB
 PATCH_LIMIT = 3 * 256 * 1024 + 1024  # 256 KB of diff; U+FFFD for bad bytes takes 3 bytes
@@ -303,6 +304,58 @@ def check_output(value: Any) -> Optional[Dict[str, Any]]:
     if "pushed" in output:
         out["pushed"] = _flag(output["pushed"], "pushed")
     return out
+
+
+# Messages that only feed the session log. When one fails `check_report`, the host keeps a
+# shortened copy (`salvage_report`) and the turn goes on. Every other message controls the turn
+# (the result, approvals, usage, session data) and must pass the check as it is.
+LOG_KINDS = (TEXT, PLAN, TOOL_CALL, TOOL_RESULT)
+CUT_MARK = " [cut by Bob OS]"
+
+
+def _cut(value: Any, limit: int) -> Optional[str]:
+    """Text within `limit`, shortened and marked if it was longer; None for anything but text."""
+    if not isinstance(value, str):
+        return None
+    return value if len(value) <= limit else value[: limit - len(CUT_MARK)] + CUT_MARK
+
+
+def _short_id(value: Any) -> str:
+    """A tool call id within ID_LIMIT. A longer one becomes the same short digest in the call and
+    in its result, so the two still pair in the log."""
+    if isinstance(value, str) and len(value) <= ID_LIMIT:
+        return value
+    return "bobos-cut-" + hashlib.sha256(str(value).encode("utf-8", "replace")).hexdigest()[:32]
+
+
+def salvage_report(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A log-only message (LOG_KINDS) that failed `check_report`, made to pass it: text cut at its
+    limit, an id over the limit replaced by a digest, an input that cannot be shown replaced by a
+    note. None when nothing usable is left (a plan, or text that is not text)."""
+    kind = message.get("type")
+    out: Dict[str, Any]
+    if kind == TEXT:
+        text = _cut(message.get("text"), TEXT_LIMIT)
+        if text is None:
+            return None
+        out = {"type": kind, "text": text}
+    elif kind in (TOOL_CALL, TOOL_RESULT):
+        out = {"type": kind, "tool_call_id": _short_id(message.get("tool_call_id")),
+               "tool": _cut(message.get("tool"), NAME_LIMIT) or "unknown"}
+        if kind == TOOL_CALL:
+            try:
+                out["input"] = _json(message.get("input"), "tool input", JSON_LIMIT)
+            except ProtocolError as error:
+                out["input"] = {"bobos_note": f"The input is not shown: {error}"}
+        else:
+            out["output"] = _cut(message.get("output"), TOOL_OUTPUT_LIMIT) or ""
+            out["is_error"] = message.get("is_error") is True
+    else:
+        return None
+    try:
+        return check_report(out)
+    except ProtocolError:
+        return None
 
 
 def check_report(message: Dict[str, Any]) -> Dict[str, Any]:

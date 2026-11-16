@@ -132,3 +132,60 @@ async def test_a_silent_sandbox_hits_the_deadline_and_is_removed(monkeypatch: py
     out = await asyncio.wait_for(run(agent(handle, max_turn_seconds=0.5)), 10)
     assert out.status.value == "ERROR" and "deadline" in str(out.content)
     assert handle.finished, "the container is removed"
+
+
+# A tool call id as Bob sends it: the model's thought signature rides in it (seen: 13,596 characters).
+LONG_ID = "call_14351211998768502698__thought__" + "AY89a19MfRmwGUmt7WiBPql/" * 565
+
+
+def test_a_tool_call_id_with_a_thought_signature_passes() -> None:
+    assert 13000 < len(LONG_ID) < protocol.ID_LIMIT
+    call = {"type": "tool_call", "tool_call_id": LONG_ID, "tool": "write_file", "input": {"path": "a"}}
+    assert protocol.check_report(call)["tool_call_id"] == LONG_ID
+
+
+def test_salvage_report_shortens_what_it_can() -> None:
+    huge = "x" * (protocol.ID_LIMIT + 1)
+    call = protocol.salvage_report({"type": "tool_call", "tool_call_id": huge, "tool": "write_file",
+                                    "input": {"content": "y" * (protocol.JSON_LIMIT + 1)}})
+    result = protocol.salvage_report({"type": "tool_result", "tool_call_id": huge, "tool": "write_file",
+                                      "output": "z" * (protocol.TOOL_OUTPUT_LIMIT + 5), "is_error": "no"})
+    assert call is not None and result is not None
+    assert call["tool_call_id"].startswith("bobos-cut-") and call["tool_call_id"] == result["tool_call_id"]
+    assert call["input"]["bobos_note"].startswith("The input is not shown: tool input is")
+    assert len(result["output"]) == protocol.TOOL_OUTPUT_LIMIT and result["output"].endswith(protocol.CUT_MARK)
+    assert result["is_error"] is False
+    text = protocol.salvage_report({"type": "text", "text": "t" * (protocol.TEXT_LIMIT + 1)})
+    assert text is not None and len(text["text"]) == protocol.TEXT_LIMIT
+    for gone in ({"type": "text", "text": 5}, {"type": "plan", "entries": "x"},
+                 {"type": "result", "status": "nope"}, {"type": "approval_request", "id": huge}):
+        assert protocol.salvage_report(gone) is None
+
+
+async def test_a_bad_log_message_does_not_end_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("bobos_sandbox.agent.STOP_GRACE_SECONDS", 0.2)
+    huge = "x" * (protocol.ID_LIMIT + 1)
+    handle = StubHandle([
+        {"type": "tool_call", "tool_call_id": huge, "tool": "write_file", "input": {"path": "a"}},
+        {"type": "tool_result", "tool_call_id": huge, "tool": "write_file", "output": "ok", "is_error": False},
+        {"type": "text", "text": 5},
+        {"type": "plan", "entries": "x"},
+        {"type": "text", "text": "done"},
+        good_result(),
+    ])
+    out = await run(agent(handle))
+    assert out.status.value == "COMPLETED", out.content
+    assert {"type": "interrupt"} not in handle.sent
+    tools = [t for t in (out.tools or []) if t.tool_name == "write_file"]
+    assert len(tools) == 1 and tools[0].result == "ok" and tools[0].tool_call_id.startswith("bobos-cut-")
+    warnings = (out.metadata or {}).get("bobos", {}).get("warnings") or []
+    assert len(warnings) == 4, out.metadata
+    assert warnings[0].startswith("Bob OS shortened a tool_call message from the sandbox: tool_call_id is")
+    assert warnings[3].startswith("Bob OS left out a plan message from the sandbox")
+
+
+async def test_a_bad_approval_request_still_ends_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("bobos_sandbox.agent.STOP_GRACE_SECONDS", 0.2)
+    handle = StubHandle([{"type": "approval_request", "id": 1, "tool": "t", "input": {}}, good_result()])
+    out = await run(agent(handle))
+    assert out.status.value == "ERROR" and "invalid approval_request" in str(out.content)
