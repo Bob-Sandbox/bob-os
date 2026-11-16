@@ -160,15 +160,22 @@ export function Layout({ children, caller, onSignOut, onSwitchProject }: { child
       <nav className="sidebar" aria-label="Main">
         <div className="sidebar-head">
           <Link to="/" className="brand" aria-label="Bob OS home">
-            <Logo size={navOpen ? 30 : 18} />
+            <Logo />
             <div className="brand-text">
               <span className="brand-name">Bob OS</span>
               <span className="brand-sub">Console</span>
             </div>
           </Link>
-          <button type="button" className="nav-toggle" onClick={toggleNav} aria-expanded={navOpen} aria-label={navOpen ? "Collapse the menu" : "Expand the menu"} title={navOpen ? "Collapse the menu" : "Expand the menu"}>
-            <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d={`M4 5h16v14H4zM9 5v14${navOpen ? "M16 9.5L13.5 12l2.5 2.5" : "M13.5 9.5L16 12l-2.5 2.5"}`} /></svg>
-          </button>
+          {navOpen ? (
+            <button type="button" className="nav-toggle" onClick={toggleNav} aria-expanded aria-label="Collapse the menu" title="Collapse the menu">
+              <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d="M4 5h16v14H4zM9 5v14M16 9.5L13.5 12l2.5 2.5" /></svg>
+            </button>
+          ) : (
+            // The collapsed menu shows only the logo, and the logo expands the menu.
+            <button type="button" className="brand-expand" onClick={toggleNav} aria-expanded={false} aria-label="Expand the menu" title="Expand the menu">
+              <Logo />
+            </button>
+          )}
         </div>
         {caller && canManageProjects(caller) && <ProjectSwitcher caller={caller} onSwitch={onSwitchProject} />}
         <ul className="nav">
