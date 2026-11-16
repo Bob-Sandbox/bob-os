@@ -220,13 +220,14 @@ class EnvironmentStore:
         name = spec["name"] if project == DEFAULT_PROJECT else f"{project}-{spec['name']}"
         return f"{self.settings.env_image_repo}-{name}:{spec_hash[:12]}"
 
-    def ensure_default(self, project: str) -> None:
-        """The default environment of a project always exists and follows BOBOS_SANDBOX_IMAGE."""
+    def ensure_default(self, project: str, conn: Any = None) -> None:
+        """The default environment of a project always exists and follows BOBOS_SANDBOX_IMAGE.
+        `conn`: write in that transaction (a new project's)."""
         row = self._row(project, DEFAULT)
         if row is None:
             spec = normalize({"name": DEFAULT, "description": "The base sandbox image, unchanged"})
             self._write(project, spec, _hash(spec, self.settings.sandbox_image), self.settings.sandbox_image,
-                        "ready", None, [])
+                        "ready", None, [], conn)
         elif not row["spec"].get("packages") and row["image"] != self.settings.sandbox_image:
             e = db.environments
             with self.engine.begin() as conn:
@@ -234,7 +235,7 @@ class EnvironmentStore:
                     image=self.settings.sandbox_image, spec_hash=_hash(row["spec"], self.settings.sandbox_image),
                     archived=False, updated_at=db.now()))
 
-    def _write(self, project, spec, spec_hash, image, status, build_log, warnings) -> None:
+    def _write(self, project, spec, spec_hash, image, status, build_log, warnings, conn: Any = None) -> None:
         now = db.now()
         values = dict(project=project, name=spec["name"], spec=spec, spec_hash=spec_hash, image=image, status=status,
                       build_log=build_log, warnings=warnings, archived=False, created_at=now, updated_at=now)
@@ -243,6 +244,9 @@ class EnvironmentStore:
             index_elements=["project", "name"],
             set_={k: stmt.excluded[k] for k in values if k not in ("project", "name", "created_at")},
         )
+        if conn is not None:
+            conn.execute(stmt)
+            return
         with self.engine.begin() as conn:
             conn.execute(stmt)
 
