@@ -258,7 +258,8 @@ describe("editing a deployment", () => {
     expect($<HTMLInputElement>("input[placeholder^='e.g., 0 * * * *']").value).toBe("0 9 * * 1-5");
     expect(message().value).toBe("Secret plan for nightly");
     expect($<HTMLTextAreaElement>("textarea[placeholder='What the deployment is for']").value).toBe("About nightly");
-    expect(host.querySelector("tbody tr.row-draft")!.textContent).toContain("nightly");
+    expect(host.querySelector("tbody tr.row-editing")!.textContent).toContain("nightly");
+    expect(host.querySelector("tbody tr.row-draft")).toBeNull();
     expect(text()).not.toContain("New deployment");
     expect(button("Save").disabled).toBe(true);
   });

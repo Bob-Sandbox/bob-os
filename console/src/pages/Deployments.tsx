@@ -108,7 +108,7 @@ export function Deployments() {
                     </tr>
                   )}
                   {rows.map((d) => (
-                    <tr key={d.name} className={d.name === panel?.edit ? "row-draft" : d.name === fresh ? "row-fresh" : undefined}>
+                    <tr key={d.name} className={d.name === panel?.edit ? "row-editing" : d.name === fresh ? "row-fresh" : undefined}>
                       <td><EnabledSwitch d={d} block={deploymentBlock(caller, d)} busy={toggling === d.name} onToggle={() => flip(d)} /></td>
                       <td className="cell-clip"><Link className="row-title mono" to={`/deployments/${encodeURIComponent(d.name)}`} title={d.name}>{d.name}</Link></td>
                       <td title={`Time zone: ${d.schedule.timezone}`}>

@@ -447,7 +447,8 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 .table-bar-body { padding: 14px; }
 .table-compact td, .table-compact th { white-space: nowrap; vertical-align: middle; padding-top: 7px; padding-bottom: 7px; }
 .table-compact .cell-clip { max-width: 16em; overflow: hidden; text-overflow: ellipsis; }
-.table .row-draft td { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.table .row-draft td, .table .row-editing td { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.table .row-draft td:first-child, .table .row-editing td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .table .row-fresh td { animation: row-fresh 4s ease-out; }
 @keyframes row-fresh { from { background: color-mix(in srgb, var(--accent) 28%, transparent); } to { background: transparent; } }
 .switch { position: relative; display: inline-block; flex: none; width: 30px; height: 17px; padding: 0; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--btn-secondary); cursor: pointer; vertical-align: middle; transition: background 0.15s; }
