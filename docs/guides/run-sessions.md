@@ -185,6 +185,18 @@ bobos sessions archive <session-id>
 
 The session becomes `ended` with the reason `archived`. Its two volumes are deleted, so the workspace is gone. The event log and the result stay readable.
 
+## Delete a session
+
+Delete a session to remove it completely, for example a test session or one that logged something it should not have:
+
+```bash
+bobos sessions delete <session-id>
+```
+
+The CLI asks you to confirm; `--yes` skips the question. A session that is still working is archived first. Then its workspace, its event log, its result and Bob's stored conversation are removed, and the session no longer appears in `bobos sessions list`. This cannot be undone. The usage report keeps the session's count, turns and cost, without any of its content. The branch that the session pushed to your repository stays there.
+
+Only the member who started the session or an admin can delete it.
+
 ## States and reasons
 
 | State | Reason | Meaning |

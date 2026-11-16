@@ -151,6 +151,8 @@ export class Api {
   result = (id: string, patch = true) => this.get<SessionResult>(`/v1/sessions/${enc(id)}/result`, { patch: patch ? undefined : "false" });
   push = (id: string) => this.post<Session>(`/v1/sessions/${enc(id)}/push`);
   archiveSession = (id: string) => this.post<Session>(`/v1/sessions/${enc(id)}/archive`);
+  /** Removes the session for good: its events, result and workspace. The server answers 204. */
+  deleteSession = (id: string) => this.del<void>(`/v1/sessions/${enc(id)}`);
 
   usage = (days: number) => this.get<UsageReport>("/v1/usage", { days });
 }

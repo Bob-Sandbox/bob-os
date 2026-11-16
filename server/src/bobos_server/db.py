@@ -12,10 +12,12 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     Column,
+    Date,
     DateTime,
     Integer,
     LargeBinary,
     MetaData,
+    Numeric,
     String,
     Table,
     Text,
@@ -28,7 +30,7 @@ SCHEMA = "bobos"
 metadata = MetaData(schema=SCHEMA)
 Json = JSON().with_variant(JSONB(), "postgresql")
 
-# Schema version 3 (docs/PROJECTS.md section 8). The shapes of older versions are in migrations.py.
+# Schema version 4. The shapes of older versions are in migrations.py.
 projects = Table(
     "projects",
     metadata,
@@ -121,6 +123,21 @@ events = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
 )
 
+
+# The usage of deleted sessions, without any of their content: a delete adds it here, so that
+# /v1/usage keeps its totals. `sessions` counts on the day a session started, `turns` and `cost`
+# on the day each turn completed, as the live usage does.
+deleted_usage = Table(
+    "deleted_usage",
+    metadata,
+    Column("project", String(40), primary_key=True),
+    Column("agent", String(64), primary_key=True),
+    Column("member", String(40), primary_key=True),
+    Column("day", Date, primary_key=True),
+    Column("sessions", Integer, nullable=False),
+    Column("turns", Integer, nullable=False),
+    Column("cost", Numeric, nullable=False),
+)
 
 def now() -> datetime:
     return datetime.now(timezone.utc)

@@ -24,7 +24,7 @@ Checks the configuration, the database and its schema version, that the vault ke
 
 ```text
 ok    configuration: stack bobos, backend native, sandbox image ghcr.io/bob-sandbox/bobos-sandbox:0.2.0
-ok    database: reachable, schema version 3, 2 projects, 3 active keys
+ok    database: reachable, schema version 4, 2 projects, 3 active keys
 ok    vault: 2 secrets open with BOBOS_VAULT_KEY
 ok    engine: podman-remote answers
 ok    sandbox image: ghcr.io/bob-sandbox/bobos-sandbox:0.2.0 present, version 0.2.0
@@ -48,7 +48,7 @@ The container's health check. It asks `/v1/health` of the server in the same con
 
 ### `migrate [--wait <seconds>]`
 
-Creates or updates the database schema. It is safe to run again: `schema version 3 (already up to date)`. `--wait` retries while the database does not answer. The bundle's `migrate` service runs it before every server start, so an upgrade migrates the database by itself. Schema version 3 adds [projects and members](../guides/projects-and-members.md): the tables `projects` and `api_keys`, and a project on every secret, environment and session. The migration puts every existing row into the project `default` and loses nothing.
+Creates or updates the database schema. It is safe to run again: `schema version 4 (already up to date)`. `--wait` retries while the database does not answer. The bundle's `migrate` service runs it before every server start, so an upgrade migrates the database by itself. Schema version 3 adds [projects and members](../guides/projects-and-members.md): the tables `projects` and `api_keys`, and a project on every secret, environment and session. The migration puts every existing row into the project `default` and loses nothing. Schema version 4 adds the table `deleted_usage`, which keeps the usage of deleted sessions.
 
 ### `token create`
 
@@ -121,7 +121,7 @@ podman compose run --rm migrate
 podman compose start server
 ```
 
-`restore` prints `restored -; schema version 3`. It replaces the content of both schemas in one transaction; if it fails, the database is unchanged. The second command brings an older backup to the current schema.
+`restore` prints `restored -; schema version 4`. It replaces the content of both schemas in one transaction; if it fails, the database is unchanged. The second command brings an older backup to the current schema.
 
 ## Rotate the vault key
 

@@ -6,7 +6,7 @@ import { confirm } from "../lib/prompt.js";
 import { getMe, nameFromUrl, useProject } from "./servers.js";
 
 /** Go on with `--yes`, or after a yes in a terminal; without a terminal, `--yes` is needed. */
-async function confirmed(yes: boolean | undefined, question: string, refusal: string): Promise<void> {
+export async function confirmed(yes: boolean | undefined, question: string, refusal: string): Promise<void> {
   if (yes) return;
   if (!process.stdin.isTTY) throw new Error(`${refusal} Add --yes to confirm.`);
   if (!(await confirm(question))) throw new Exit(1);

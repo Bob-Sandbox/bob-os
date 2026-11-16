@@ -102,6 +102,7 @@ See [Projects and members](../guides/projects-and-members.md).
 | `sessions result <id>` | `--patch` | Shows the answer, the usage, the branch and the changed files; `--patch` adds the diff. |
 | `sessions push <id>` | | Commits pending changes and pushes the session branch through the git proxy. Needs `GIT_TOKEN` in the vault; refused for a read-only session. Only the member who started the session can. |
 | `sessions archive <id>` | | Ends a session for good and deletes its volumes. Its events stay readable. |
+| `sessions delete <id>` | `-y, --yes` | Deletes a session for good: its events, result and workspace. Asks first unless `--yes`. Only the member who started it or an admin can. |
 
 ## Local stack
 

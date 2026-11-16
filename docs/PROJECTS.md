@@ -54,7 +54,7 @@ The server compares the installation key in constant time. It stores a project k
 | Set, list and delete their own member secrets | yes | yes |
 | Start a session | yes | yes |
 | Send a message to a session, or push its branch | only the member who started it | only the member who started it |
-| Interrupt a session, answer its approvals, archive it, stop its sandbox | only sessions they started | every session |
+| Interrupt a session, answer its approvals, archive or delete it, stop its sandbox | only sessions they started | every session |
 | List, create and revoke the keys of the project | no | yes |
 
 A refused action is `403 forbidden` with a message that says which role or which member can do it.

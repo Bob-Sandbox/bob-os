@@ -311,6 +311,25 @@ describe("sessions", () => {
     expect(json(r.stdout)).toMatchObject({ state: "ended", reason: "archived" });
   });
 
+  it("deletes a session only with --yes", async () => {
+    await setupAgent();
+    const s = json((await cli(["sessions", "start", "hello", "-m", "x"])).stdout);
+    await waitIdle(s.id);
+    const before = mock.requests.length;
+    let r = await cli(["sessions", "delete", s.id]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain(`Deleting the session ${s.id} cannot be undone. Add --yes to confirm.`);
+    expect(mock.requests.length).toBe(before);
+    r = await cli(["sessions", "delete", s.id, "--yes", "-o", "table"]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain(`Success: Deleted session ${s.id}.`);
+    expect(mock.requests.at(-1)).toMatchObject({ method: "DELETE", path: `/v1/sessions/${s.id}` });
+    expect(mock.sessions.has(s.id)).toBe(false);
+    r = await cli(["sessions", "delete", s.id, "-y"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain(`Session "${s.id}" not found.`);
+  });
+
   it("follows events as JSON lines until the session ends", async () => {
     await setupAgent();
     const s = json((await cli(["sessions", "start", "hello", "-m", "go delay"])).stdout);

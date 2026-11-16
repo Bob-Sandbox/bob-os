@@ -78,6 +78,9 @@ export function steerBlock(c: Caller, s: Pick<Session, "created_by">): string | 
   return isAdmin(c) || startedBy(c, s) ? undefined : `Only ${s.created_by!.name} or an admin can do this.`;
 }
 
+/** Delete a session: the same rule as archive (the member who started it, or an admin). */
+export const deleteBlock = steerBlock;
+
 /** Apply, rebuild and archive environments. */
 export function environmentBlock(c: Caller): string | undefined {
   return isAdmin(c) ? undefined : "Only an admin can change environments.";

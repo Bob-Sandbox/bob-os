@@ -86,6 +86,10 @@ class TurnRunner(Protocol):
     async def archive_session(self, request: TurnRequest) -> None:
         """Remove the session's sandbox resources when the session is archived."""
 
+    async def delete_session(self, request: TurnRequest) -> None:
+        """Remove the session's sandbox resources for good, before the session is deleted.
+        Raises when a resource is left, so the delete stops and can be tried again."""
+
 
 def is_run_output(item: Any) -> bool:
     return isinstance(item, RunOutput)
@@ -183,6 +187,9 @@ class SandboxRunner:
     async def archive_session(self, request: TurnRequest) -> None:
         return None  # checkpoints are kept, as Agno keeps them
 
+    async def delete_session(self, request: TurnRequest) -> None:
+        return None  # Agno's coordinator owns the checkpoints; this backend does not remove them
+
 
 def agno_patched() -> bool:
     """Whether the installed Agno carries the Bob OS patches (the agno backend needs them)."""
@@ -242,6 +249,13 @@ class NativeRunner(SandboxRunner):
 
     async def archive_session(self, request: TurnRequest) -> None:
         await self._agent(request).aarchive_session(request.session_id)
+
+    async def delete_session(self, request: TurnRequest) -> None:
+        await self._agent(request).aarchive_session(request.session_id)
+        # `archive` removes volumes on a best-effort basis; a delete must not leave one behind.
+        left = await self._manager().volumes(request.session_id)
+        if left:
+            raise RuntimeError(f"volumes still present: {', '.join(sorted(left))}")
 
 
 # ---------------------------------------------------------------------------
@@ -397,3 +411,8 @@ class FakeRunner:
 
     async def archive_session(self, request: TurnRequest) -> None:
         self.archived = getattr(self, "archived", []) + [request.session_id]
+
+    async def delete_session(self, request: TurnRequest) -> None:
+        if getattr(self, "fail_delete", False):
+            raise RuntimeError("the engine is not reachable")
+        self.deleted = getattr(self, "deleted", []) + [request.session_id]

@@ -452,6 +452,13 @@ async def archive_session(request: Request, session_id: str) -> dict:
     return await _state(request).sessions.archive(session_id)
 
 
+@router.delete("/sessions/{session_id}")
+async def delete_session(request: Request, session_id: str) -> Response:
+    await session_of(request, session_id, "delete it")
+    await _state(request).sessions.delete(session_id)
+    return Response(status_code=204)
+
+
 @router.get("/sessions/{session_id}/result")
 async def result(request: Request, session_id: str, patch: bool = True) -> dict:
     return await _state(request).sessions.result(caller(request).project, session_id, patch)

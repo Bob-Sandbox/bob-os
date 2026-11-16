@@ -6,6 +6,7 @@ import { fetchEvents, followEvents, type Session, type SessionEvent } from "../l
 import { fmt, getOutputFormat, info, money, outputDetail, outputList, print, reportMutation, sessionStateText, wantsJson } from "../lib/output.js";
 import { Renderer, usageLine } from "../lib/render.js";
 import { connect } from "./connect.js";
+import { confirmed } from "./projects.js";
 
 export function describeSession(cmd: Command, s: Session): void {
   outputDetail(cmd, s as unknown as Record<string, unknown>, {
@@ -206,6 +207,17 @@ export function registerSessions(program: Command): void {
   sessions.command("interrupt <id>").description("Stop the current turn").action(sessionAction("/interrupt", "Interrupted"));
   sessions.command("push <id>").description("Push the session's branch to the repository").action(sessionAction("/push", "Pushing the branch of"));
   sessions.command("archive <id>").description("End a session for good; its events stay readable").action(sessionAction("/archive", "Archived"));
+  sessions
+    .command("delete <id>")
+    .description("Delete a session for good: its events, result and workspace")
+    .option("-y, --yes", "do not ask for confirmation")
+    .action(
+      act(async (id: string, opts: { yes?: boolean }, cmd: Command) => {
+        await confirmed(opts.yes, `Delete the session ${id}? This cannot be undone.`, `Deleting the session ${id} cannot be undone.`);
+        await clientOf(cmd).delete(`/v1/sessions/${enc(id)}`);
+        reportMutation(cmd, { id, deleted: true }, `Deleted session ${id}.`);
+      }),
+    );
   sessions.command("approve <id> <approval-id>").description("Allow an action that waits for approval").action(approvalAction("allow"));
   sessions.command("deny <id> <approval-id>").description("Refuse an action that waits for approval").action(approvalAction("deny"));
 

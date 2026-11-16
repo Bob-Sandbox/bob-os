@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Api } from "../src/lib/api";
 import {
-  canManageKeys, canManageProjects, canSeePlatform, environmentBlock, hasMembers, LEGACY_CALLER, loadCaller,
+  canManageKeys, canManageProjects, canSeePlatform, deleteBlock, environmentBlock, hasMembers, LEGACY_CALLER, loadCaller,
   messageBlock, projectSecretBlock, pushBlock, startedBy, steerBlock, type Caller,
 } from "../src/lib/access";
 
@@ -84,6 +84,14 @@ describe("what a caller may do", () => {
     expect(steerBlock(lee, byDana)).toBeUndefined();
     expect(steerBlock(install, byDana)).toBeUndefined();
     expect(steerBlock(dana, byLee)).toBe("Only lee or an admin can do this.");
+  });
+
+  it("lets the starter or an admin delete a session, the same rule as archive", () => {
+    expect(deleteBlock(dana, byDana)).toBeUndefined();
+    expect(deleteBlock(lee, byDana)).toBeUndefined();
+    expect(deleteBlock(install, byDana)).toBeUndefined();
+    expect(deleteBlock(dana, byLee)).toBe("Only lee or an admin can do this.");
+    expect(deleteBlock(dana, {})).toBeUndefined();
   });
 
   it("counts a session without created_by (an older server) as the caller's", () => {

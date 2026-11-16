@@ -76,7 +76,7 @@ def build_state(settings: Settings, runner: TurnRunner | None = None) -> State:
             runner = SandboxRunner(settings, agno_db, binary)
         else:
             runner = NativeRunner(settings, agno_db, binary)
-    sessions = SessionManager(engine, agents, environments, vault, runner)
+    sessions = SessionManager(engine, agents, environments, vault, runner, agno_db)
     extra = dict(settings.extra_sandbox_env)
     if settings.fake_bob:
         extra["BOBOS_FAKE_BOB"] = "1"

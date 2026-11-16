@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { Badge, Button, Confirm, Empty, ErrorBox, Facts, Json, Loading, RawJson, StatePill, Tabs, downloadText } from "../components/ui";
 import { Logo, useCaller } from "../components/Layout";
 import { DiffView, Markdown } from "../components/views";
 import type { PendingApproval, Session, SessionEvent, SessionResult } from "../lib/api";
-import { messageBlock, pushBlock, startedBy, steerBlock } from "../lib/access";
+import { deleteBlock, messageBlock, pushBlock, startedBy, steerBlock } from "../lib/access";
 import { dateTime, duration, money, time } from "../lib/format";
 import { useAction, useApi } from "../lib/hooks";
 import { safeHref } from "../lib/markdown";
@@ -544,8 +544,10 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
   const api = useApi();
   const caller = useCaller();
   const noPush = pushBlock(caller, session);
+  const navigate = useNavigate();
   const noArchive = steerBlock(caller, session);
-  const [confirm, setConfirm] = useState<"push" | "archive">();
+  const noDelete = deleteBlock(caller, session);
+  const [confirm, setConfirm] = useState<"push" | "archive" | "delete">();
   const ws = result?.workspace ?? {};
   const files = ws.changed_files ?? [];
   const usage = session.usage ?? {};
@@ -604,6 +606,7 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
         <div className="side-actions">
           <Button onClick={() => setConfirm("push")} disabled={!free || !session.repository || readOnly || !!noPush} title={!session.repository ? "The session has no repository" : readOnly ? "The session is read-only (push rule off)" : noPush ?? (!free ? "Wait until the session is idle" : "")}>Push branch</Button>
           <Button variant="danger" onClick={() => setConfirm("archive")} disabled={session.state === "ended" || !!noArchive} title={noArchive}>Archive</Button>
+          {!noDelete && <Button variant="danger" onClick={() => setConfirm("delete")}>Delete</Button>}
         </div>
         {!session.repository && <div className="muted small">Push needs a session with a repository.</div>}
         {readOnly && <div className="muted small">This session is read-only (push rule <code>off</code>): it cannot push.</div>}
@@ -617,6 +620,11 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
       {confirm === "archive" && (
         <Confirm title="Archive the session" confirmLabel="Archive" danger onClose={() => setConfirm(undefined)} onConfirm={async () => onSession(await api.archiveSession(session.id))}>
           Archiving ends the session for good. A running turn is stopped, and the sandbox and its workspace are removed. The event log and the last result, with its patch, stay readable.
+        </Confirm>
+      )}
+      {confirm === "delete" && (
+        <Confirm title="Delete the session" confirmLabel="Delete" danger onClose={() => setConfirm(undefined)} onConfirm={async () => { await api.deleteSession(session.id); navigate("/sessions"); }}>
+          Deleting removes the session for good, and it cannot be undone. Its events, result and workspace are removed. A session that is not ended is archived first.
         </Confirm>
       )}
       </>}
