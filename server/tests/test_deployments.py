@@ -523,7 +523,7 @@ def test_every_nullable_json_column_stores_none_as_sql_null():
                 for kind in (column.type, column.type.dialect_impl(postgresql.dialect())):
                     assert kind.none_as_null, f"{table.name}.{column.name}"
                 checked += 1
-    assert checked == 5
+    assert checked == 6
 
 
 async def test_failed_runs_and_stale_runs_use_sql_null(database_url):
@@ -574,7 +574,7 @@ def test_migration_6_turns_json_null_into_sql_null(database_url, monkeypatch):
                           " workspace, created_at, updated_at) VALUES ('sesn_x', 'default', 'installation', 'installation',"
                           " 'a', 1, 'default', 'null', 'idle', '[]', 0, '{}', 0, 0, 'null', now(), now())"))
     monkeypatch.undo()
-    assert migrations.migrate(engine) == ["6: SQL NULL for empty JSON values"]
+    assert migrations.migrate(engine) == ["6: SQL NULL for empty JSON values", "7: context of a deployment"]
     with engine.connect() as conn:
         for table, column in migrations.NULLABLE_JSON:
             assert conn.execute(text(f"SELECT count(*) FROM bobos.{table} WHERE jsonb_typeof({column}) = 'null'")).scalar() == 0
