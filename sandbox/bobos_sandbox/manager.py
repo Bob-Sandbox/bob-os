@@ -930,7 +930,7 @@ class SandboxManager:
         present = set(await self.volumes(source))
         missing = [name for name in self.volume_names(source) if name not in present]
         if missing:
-            raise VolumesMissing(f"The session's volumes are gone: {', '.join(missing)}")
+            raise VolumesMissing(f"its volumes are gone ({', '.join(missing)})")
         args = self.fork_args(source, target, project, conversation)
         name = args[args.index("--name") + 1]
         try:

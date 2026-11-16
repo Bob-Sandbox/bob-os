@@ -178,6 +178,32 @@ remote: Bob OS: this session cannot push to main, the branch it started from. Pu
 
 `bobos sessions push <session-id>` commits pending changes and pushes the session branch through the same proxy, without asking Bob. It fails for a read-only session (`push_not_allowed`) and for a session without a repository (`The session has no repository to push to`).
 
+## Fork a session
+
+Fork a session to go on from where it is in a new session, and keep the original as it is. For example, try a newer agent version, or try another approach:
+
+```bash
+bobos sessions fork <session-id> --agent-version latest --message "Try again with the new checklist"
+```
+
+The new session gets:
+
+- The same agent, environment, repository, push rule and memory stores. `--agent-version` (a number or `latest`) and `--env` change the agent version and the environment. By default the fork uses the original's version.
+- A copy of the workspace, with every change and every uncommitted file. The fork works on its own branch, `bobos/<first 8 characters of its id>`, which starts where the original's branch is.
+- A copy of Bob's conversation, so Bob remembers the earlier turns. With `--empty`, Bob starts a new conversation on the copied workspace.
+- An event log of its own. Its first event says which session it was forked from. The original's log gets an event that names the fork.
+- Usage and limits from zero.
+
+Memory stores are attached, not copied: both sessions read and write the same stores.
+
+Without `--message`, the fork is `idle` and waits for your first message. With `--connect`, the CLI attaches to it.
+
+You can fork a session that is `idle`, but not one that is running or that waits for an approval. You can also fork an archived session while its workspace still exists. Archiving normally deletes the workspace, so this is rare.
+
+Any member of the project can fork a session, also one that another member started. The fork is your session: it uses your secrets and your `BOB_API_KEY`.
+
+Bob OS copies no secret from the vault. The copied workspace and conversation can still contain a secret value that Bob saw in the original session, for example in the output of a command. The fork's event log and patch hide the member secrets of everyone who started a session in the chain of forks. Bob in the fork can still read such a value from a copied file or from the copied conversation.
+
 ## Archive a session
 
 ```bash

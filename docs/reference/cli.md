@@ -138,6 +138,7 @@ A memory store keeps text files from one session to the next. For a step-by-step
 | `sessions events <id>` | `--after <seq>` (default 0), `-f, --follow` | Prints the event log. With `--follow` and piped output, one JSON event per line. |
 | `sessions result <id>` | `--patch` | Shows the answer, the usage, the branch and the changed files; `--patch` adds the diff. |
 | `sessions push <id>` | | Commits pending changes and pushes the session branch through the git proxy. Needs `GIT_TOKEN` in the vault; refused for a read-only session. Only the member who started the session can. |
+| `sessions fork <id>` | `--agent-version <n\|latest>`, `--env <environment>`, `--title <title>`, `-m, --message <text>`, `--empty`, `--connect` | Starts a new session from a copy of this one: the same settings, the workspace with every change, and Bob's conversation (`--empty`: a new conversation). The new session works on its own branch, and its usage starts at zero. The session must be idle, or archived with its workspace still there. Any member can fork; the fork uses your secrets. See [Run sessions](../guides/run-sessions.md#fork-a-session). |
 | `sessions archive <id>` | | Ends a session for good and deletes its volumes. Its events stay readable. |
 | `sessions delete <id>` | `-y, --yes` | Deletes a session for good: its events, result and workspace. Asks first unless `--yes`. Only the member who started it or an admin can. |
 

@@ -160,7 +160,7 @@ async def test_a_failed_copy_removes_the_new_volumes_and_missing_volumes_refuse(
     assert removed == ["bobos-sbx-sesn_new-home", "bobos-sbx-sesn_new-work"]
     engine = Recorder(["bobos-sbx-sesn_src-work"])
     m = SandboxManager("bobos-sbx", helper_image="img:1", _engine=engine)
-    with pytest.raises(VolumesMissing, match="sesn_src-home"):
+    with pytest.raises(VolumesMissing, match="volumes are gone.*sesn_src-home"):
         await m.fork("sesn_src", "sesn_new")
     assert not [c for c in engine.calls if c[0] == "run"]
     with pytest.raises(EngineError, match="helper image"):

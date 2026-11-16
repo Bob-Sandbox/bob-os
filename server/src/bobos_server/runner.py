@@ -315,7 +315,7 @@ class NativeRunner(SandboxRunner):
             copied = await self._manager().fork(source.session_id, target.session_id, project=target.project,
                                                 conversation=conversation)
         except VolumesMissing as error:
-            raise ApiError(409, "no_volumes", f"The session cannot be forked: its volumes are gone ({error})") from None
+            raise ApiError(409, "no_volumes", f"The session cannot be forked: {error}") from None
         log.info("forked %s to %s: %s", source.session_id, target.session_id, copied)
 
 

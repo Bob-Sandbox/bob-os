@@ -1,6 +1,6 @@
 # Sessions in detail
 
-Contents: start options, memory stores, the repository and the branch, states and reasons, approvals, the event log, results, push rules, who can do what, limits, what survives between turns, archive and delete.
+Contents: start options, memory stores, the repository and the branch, states and reasons, approvals, the event log, results, push rules, who can do what, limits, what survives between turns, fork a session, archive and delete.
 
 ## Start options
 
@@ -35,7 +35,7 @@ On the first turn, the sandbox clones the repository into `/workspace/repository
 | `running` | | A turn works. Wait. |
 | `idle` | `end_turn` | Bob finished the turn. Read the result or send the next message. |
 | `idle` | `awaiting_approval` | Bob waits for Allow or Deny. Ask the user. |
-| `idle` | `limit` | `max_turns` or `max_cost` of the agent is used up for the whole session. A new message ends at once. Start a new session. |
+| `idle` | `limit` | `max_turns` or `max_cost` of the agent is used up for the whole session. A new message ends at once. Start a new session, or fork this one: a fork's usage starts at zero. |
 | `idle` | `interrupted` | Someone stopped the turn, or an operator stopped the sandbox. Send a message to continue. |
 | `idle` | `error` | The turn failed, or the server restarted during the turn. `bobos sessions events <id> -o wide` shows the error line (it starts with `!`). Send a message to try again. When the turn failed on the server, its run was cancelled and its sandbox removed; the workspace stays. |
 | `ended` | `archived` | Closed for good. Events and result stay readable. |
@@ -96,6 +96,7 @@ A refused push fails in git with a message that starts with `Bob OS:`. `bobos se
 | See the session, its events and result | yes | yes | yes |
 | Send a message, push the branch | yes | no | no |
 | Interrupt, answer approvals, archive, stop the sandbox | yes | no | yes |
+| Fork (the fork is the caller's session) | yes | yes | yes |
 | Delete | yes | no | yes |
 
 The installation key acts as an admin, and it also cannot send messages to another member's session. The refusal names the starter: `Only eve, who started this session, can send messages to it`.
@@ -113,6 +114,24 @@ The agent's `limits` count for the whole session, over all turns. `max_turns` co
 | The event log in the database | Running processes, such as a dev server |
 
 Tools that Bob needs on every turn belong in the environment (build-bobos-agent skill). A memory store folder is written again from the store at each turn start, so Bob's changes there carry over through the store, not as files (see [memory.md](memory.md#when-changes-are-saved)).
+
+## Fork a session
+
+`bobos sessions fork <id>` starts a new session from a copy of this one. The original does not change.
+
+| Option | Meaning |
+|---|---|
+| `--agent-version <n\|latest>` | The agent version of the fork. Default: the same as the original. |
+| `--env <environment>` | Another environment. Default: the original's. |
+| `--title <title>` | Default: the original's title with ` (fork)`. |
+| `-m, --message <text>` | A first message: the fork starts a turn at once. Without it, the fork is `idle`. |
+| `--empty` | Do not copy Bob's conversation: Bob starts a new one on the copied workspace. |
+| `--connect` | Attach the terminal at once. Only when the user runs the command in their own terminal. |
+
+- The fork gets the same agent, repository, push rule and memory stores, a copy of the workspace with every uncommitted file, and Bob's conversation. It works on its own branch `bobos/<first 8 characters of its id>`, which starts where the original's branch is. Its usage and limits start at zero. Memory stores are shared, not copied.
+- Its first event is `session.forked` with `from_session` and `from_seq`. The original gets `session.forked_to` with `to_session`. `bobos sessions get` shows `forked_from`.
+- Only an idle session can be forked, not one that waits for an approval (`session_busy`). An archived session has no workspace left in most cases (`no_volumes`).
+- The fork is the caller's session: it uses the caller's secrets. The copied workspace and conversation can hold a secret value that Bob saw in the original. The fork's events and patch hide it, but Bob in the fork can still read it.
 
 ## Archive and delete
 

@@ -53,6 +53,7 @@ The server compares the installation key in constant time. It stores a project k
 | Set and delete project secrets | no | yes |
 | Set, list and delete their own member secrets | yes | yes |
 | Start a session | yes | yes |
+| Fork any session of the project (the fork is the caller's session, with the caller's secrets) | yes | yes |
 | Send a message to a session, or push its branch | only the member who started it | only the member who started it |
 | Interrupt a session, answer its approvals, archive or delete it, stop its sandbox | only sessions they started | every session |
 | List, create and revoke the keys of the project | no | yes |
@@ -105,7 +106,7 @@ The name and value rules of `docs/CONTRACTS.md` section 3 apply to both kinds. N
 
 At the start of each turn, the server takes each secret name that the turn needs (`BOB_API_KEY`, the names of the agent and of the environment, and `GIT_TOKEN` and `GIT_USERNAME` for the git proxy). For each name it uses the member secret of the member who started the session, and if there is none, the project secret. A missing `BOB_API_KEY` is `409 missing_bob_api_key`, and the message names both commands: `bobos secrets set BOB_API_KEY --mine` and `bobos secrets set BOB_API_KEY`.
 
-Redaction for a session uses every project secret of its project and every member secret of the member who started it.
+Redaction for a session uses every project secret of its project and every member secret of the member who started it. A fork also uses the member secrets of everyone who started a session along its chain of forks.
 
 ## 7. Sessions, agents, environments and usage
 
