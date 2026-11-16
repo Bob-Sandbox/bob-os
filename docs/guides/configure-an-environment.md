@@ -144,7 +144,7 @@ A new session with `--env node-tools` is refused, and so is a new message to a s
 
 ## Edit in the console
 
-The console's **Environments** page lists the environments with their status. **New environment** and **Edit** open the same YAML in an editor, with **Preview changes** and **Apply**. A failed environment shows its build log there. See [The console](console.md).
+The console's **Environments** page lists the environments with their status. **Create environment** and **Edit** open a form and the same YAML, two views of one environment; a dry run after each edit shows what the apply will do. A failed environment shows its build log there. See [The console](console.md).
 
 ## Next steps
 

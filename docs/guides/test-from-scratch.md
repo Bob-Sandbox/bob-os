@@ -318,7 +318,7 @@ The command opens your browser and returns; if no browser opens, it prints the U
 
 1. **Home** shows the key numbers and the live activity of this test. The address bar shows no token.
 2. Start an approval: in a terminal, run `bobos sessions start pr-reviewer --repo https://github.com/octocat/Hello-World --message "Review the most recent commit"`. On **Home**, the request appears under **Needs you**. Click **Open**. In the session view, click **Allow** on the request. When Bob asks again, click **Deny**. The transcript shows both answers, and the turn finishes.
-3. Open **Agents**, then `pr-reviewer`, then **Edit**. Change `max_turns: 50` to `max_turns: 40` and click **Preview changes**. The page says `Apply updates pr-reviewer to v2` with the changed part `max_turns`. Click **Cancel**.
+3. Open **Agents**, then `pr-reviewer`, then **Edit**. Under **Limits**, change **Max turns** from `50` to `40`. The summary card says `Save stores version 2 of pr-reviewer` and `Changes: max_turns`. Click **Cancel**.
 4. Open **Apply** and choose the folder `examples/hello`. The plan shows `hello` as unchanged.
 5. Open **Secrets**. Set `CONSOLE_TEST` to any value of 8 or more characters. It appears in the list without a value. Delete it.
 6. Open **Usage**. The charts show today's sessions and cost.
@@ -381,7 +381,7 @@ The test passed when all of these are true:
 - [ ] The `python-dev` session printed a pytest version and produced a patch with `NOTES.md`.
 - [ ] The secret value appeared nowhere, and `[secret:DEMO_TOKEN]` appeared in its place.
 - [ ] Interrupt made the session `idle (interrupted)`.
-- [ ] In the console, Allow and Deny worked, Preview changes showed `max_turns`, and the theme switched.
+- [ ] In the console, Allow and Deny worked, the agent form showed the change of `max_turns`, and the theme switched.
 - [ ] After `local down` and `local up`, the agents and sessions were still there.
 - [ ] After `local down --volumes`, no `test-` container or volume was left.
 

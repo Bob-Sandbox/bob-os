@@ -23,7 +23,7 @@ async function applyOne(api: Api, def: LoadedDefinition, dryRun: boolean): Promi
 
 // -- reading what the user picks or drops -------------------------------------------
 
-async function fromInput(list: FileList): Promise<FileTree> {
+export async function fromInput(list: FileList): Promise<FileTree> {
   const out: FileTree = new Map();
   for (const f of Array.from(list)) {
     const path = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;

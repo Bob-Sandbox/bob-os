@@ -61,15 +61,31 @@ Open a session to work with it:
 
 **Agents** lists the agents with their version. Open one to see its instructions, mode and tools, platform settings, MCP servers, hooks, files, versions and sessions. **Start session** starts a session with it.
 
-**New agent** and **Edit** open the manifest editor: `agent.md` and each file of the agent in its own tab, and **+ Add file**. **Preview changes** shows what apply will change, the same as `bobos apply --dry-run`. **Apply** stores a new version.
+**Create agent** opens the new-agent page. It has two ways to make the agent:
 
-![The agent editor after Preview changes](../images/console-agent-editor.png)
+- **Fill in a form**: the agent's name, description and instructions under **Basics**, then the folded sections **Tools and approval** (the tool groups, who approves a risky action, and the start mode), **Limits**, **Secrets**, **MCP servers and hooks** (written as YAML) and **Files**. The card on the right sums up what you filled in.
+- **Template or file**: start from an example of the repository (`hello`, `app-builder`, `pr-reviewer`, or a short starter), or open your own `agent.md` or agent folder. The editor shows `agent.md` and each other file of the agent in its own tab, with **+ Add file**.
+
+The two are views of the same agent: switch at any time, and the other view shows your changes. Settings that the form does not show, such as skills, subagents and rules, stay as they are. A moment after each edit, the console asks the server for a dry run, the same as `bobos apply --dry-run`, and shows what **Create agent** will do. When the server refuses the agent, its message shows next to the field it is about, and **Create agent** stays off until you fix it.
+
+**Edit**, on an agent's page, opens the same page with the agent filled in, as **Form** and **agent.md**. The name cannot change. **Save** stores a new version, and it stays off while nothing changes. **Reset** goes back to the stored agent.
+
+![The new-agent form](../images/console-agent-form.png)
 
 ## Environments
 
-**Environments** lists the environments with their status and image. **New environment** and **Edit** open the environment YAML, with **Preview changes** and **Apply**. Open an environment to see its packages, variables and secrets, network rules and, after a failed build, the build log.
+**Environments** lists the environments with their status and image. Open an environment to see its packages, variables and secrets, network rules and, after a failed build, the build log.
 
 ![The Environments page](../images/console-environments.png)
+
+**Create environment** opens the new-environment page, for an admin. As for agents, **Fill in a form** and **Template or file** are two views of the same environment:
+
+- The form has **General** (the name and a description), **Networking** (**Unrestricted**, or **Limited** with the allowed hosts, one per line), **Packages** (apt, pip and npm), **Variables and secrets**, and **Base image**.
+- **Template or file** starts from an example (`python-dev`, `node-gh`, or a short starter) or from your own `.yaml` file, and shows the YAML that `bobos apply` reads.
+
+A dry run after each edit says what **Create environment** will do, for example that the server builds an image for the packages, and shows the server's warnings. A server error shows next to its field. **Edit**, on an environment's page, opens the same page with the environment filled in. The default environment cannot be changed.
+
+![The new-environment form](../images/console-environment-form.png)
 
 ## Deployments
 

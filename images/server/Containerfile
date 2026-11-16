@@ -16,6 +16,8 @@ WORKDIR /console
 COPY console/package.json console/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY console/ ./
+# The console bundles the examples as templates for new agents and environments (../examples).
+COPY examples/ /examples/
 RUN npm run build
 
 # Stage 2: the server.
