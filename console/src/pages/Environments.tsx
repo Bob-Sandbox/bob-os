@@ -1,3 +1,4 @@
+import { ScrollTable } from "../components/ScrollTable";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useHealth } from "../components/Layout";
@@ -21,7 +22,7 @@ export function Environments() {
   const rows = all.filter((e) => showArchived || !e.archived);
   const archived = all.filter((e) => e.archived).length;
   return (
-    <div className="page">
+    <div className="page page-fill">
       <PageHeader
         title="Environments"
         subtitle="Configure the sandboxes that sessions run in"
@@ -34,11 +35,12 @@ export function Environments() {
       )}
       <ErrorBox error={envs.error} title="Cannot load the environments" onRetry={envs.reload} />
       {envs.loading ? <Loading label="Loading environments" /> : rows.length ? (
-        <div className="table-wrap">
-          <table className="table">
-            <thead><tr><th>Environment</th><th>Status</th><th>Image</th><th>Updated</th></tr></thead>
-            <tbody>
-              {rows.map((e) => (
+        <ScrollTable
+          label="Environments"
+          pageKey={showArchived}
+          items={rows}
+          head={<tr><th>Environment</th><th>Status</th><th>Image</th><th>Updated</th></tr>}
+          row={(e) => (
                 <tr key={e.name}>
                   <td>
                     <Link className="row-title mono" to={`/environments/${encodeURIComponent(e.name)}`}>{e.name}</Link> {e.archived && <Badge>archived</Badge>}
@@ -48,10 +50,8 @@ export function Environments() {
                   <td className="mono small cell-token"><Token text={e.image} /></td>
                   <td className="nowrap">{ago(e.updated_at)}</td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+          )}
+        />
       ) : !envs.error && <Empty title="No environments">The default environment appears when the server starts.</Empty>}
       {envs.data && <RawJson value={{ environments: all }} label="bobos environments list" />}
     </div>

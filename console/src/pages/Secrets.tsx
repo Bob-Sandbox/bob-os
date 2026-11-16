@@ -1,3 +1,4 @@
+import { ScrollTable } from "../components/ScrollTable";
 import { useState } from "react";
 import { useCaller } from "../components/Layout";
 import { Button, Confirm, Empty, ErrorBox, Field, Loading, Notice, PageHeader, RawJson, Select } from "../components/ui";
@@ -46,20 +47,19 @@ export function Secrets() {
   };
 
   const table = (rows: Secret[], k: Kind, canDelete: boolean) => (
-    <div className="table-wrap">
-      <table className="table">
-        <thead><tr><th>Name</th><th>Updated</th>{canDelete && <th />}</tr></thead>
-        <tbody>
-          {rows.map((s) => (
+    <ScrollTable
+      label="Secrets"
+      items={rows}
+      fill={false}
+      head={<tr><th>Name</th><th>Updated</th>{canDelete && <th />}</tr>}
+      row={(s) => (
             <tr key={s.name}>
               <td className="mono">{s.name}</td>
               <td>{dateTime(s.updated_at)}</td>
               {canDelete && <td className="num"><Button small variant="danger" onClick={() => setDeleting({ name: s.name, kind: k })}>Delete</Button></td>}
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+      )}
+    />
   );
 
   return (

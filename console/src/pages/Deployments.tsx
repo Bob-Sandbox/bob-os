@@ -1,3 +1,4 @@
+import { ScrollTable } from "../components/ScrollTable";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useCaller } from "../components/Layout";
@@ -84,7 +85,7 @@ export function Deployments() {
     }));
   };
   return (
-    <div className="page">
+    <div className="page page-fill">
       <PageHeader
         title="Deployments"
         subtitle="Run Bob agents on a schedule"
@@ -93,27 +94,36 @@ export function Deployments() {
       <ErrorBox error={deps.error} title="Cannot load the deployments" onRetry={deps.reload} />
       <div className={`split${panel ? " split-open" : ""}`}>
         <div className="split-main">
-          <div className="table-wrap">
-            <div className="table-bar">
-              {/* Any member of the project can apply a deployment, as the API allows. */}
-              <Button variant="primary" small onClick={() => setPanel({})} disabled={!!panel}>Create deployment</Button>
-              {archived > 0 && (
-                <label className="check small"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived ({archived})</label>
+          {deps.loading ? (
+            <div className="table-card"><div className="table-bar-body"><Loading label="Loading deployments" /></div></div>
+          ) : (
+            <ScrollTable
+              label="Deployments"
+              items={deps.error && !rows.length ? [] : rows}
+              className="table-compact"
+              pageKey={showArchived}
+              bar={<>
+                {/* Any member of the project can apply a deployment, as the API allows. */}
+                <Button variant="primary" small onClick={() => setPanel({})} disabled={!!panel}>Create deployment</Button>
+                {archived > 0 && (
+                  <label className="check small"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived ({archived})</label>
+                )}
+              </>}
+              head={<tr>{COLUMNS.map((c) => <th key={c}>{c}</th>)}</tr>}
+              before={creating ? (
+                <tr className="row-draft">
+                  <td><span className="switch" aria-hidden /></td>
+                  <td className="row-title">New deployment</td>
+                  {COLUMNS.slice(2, -1).map((c) => <td key={c} className="muted">–</td>)}
+                  <td />
+                </tr>
+              ) : undefined}
+              empty={deps.error ? null : (
+                <Empty title="No deployments yet">
+                  Create one here, or write a <code>deployments/&lt;name&gt;.md</code> file and run <code>bobos apply</code>.
+                </Empty>
               )}
-            </div>
-            {deps.loading ? <div className="table-bar-body"><Loading label="Loading deployments" /></div> : rows.length || creating ? (
-              <table className="table table-compact">
-                <thead><tr>{COLUMNS.map((c) => <th key={c}>{c}</th>)}</tr></thead>
-                <tbody>
-                  {creating && (
-                    <tr className="row-draft">
-                      <td><span className="switch" aria-hidden /></td>
-                      <td className="row-title">New deployment</td>
-                      {COLUMNS.slice(2, -1).map((c) => <td key={c} className="muted">–</td>)}
-                      <td />
-                    </tr>
-                  )}
-                  {rows.map((d) => (
+              row={(d) => (
                     <tr key={d.name} className={d.name === panel?.edit ? "row-editing" : d.name === fresh ? "row-fresh" : undefined}>
                       <td><EnabledSwitch d={d} block={deploymentBlock(caller, d)} busy={toggling.has(d.name)} onToggle={() => flip(d)} /></td>
                       <td className="cell-clip"><Link className="row-title mono" to={`/deployments/${encodeURIComponent(d.name)}`} title={d.name}>{d.name}</Link></td>
@@ -128,17 +138,9 @@ export function Deployments() {
                           title={editBlock(caller, d) ?? "Edit the deployment"} onClick={() => setPanel({ edit: d.name })}>Edit</Button>
                       </td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : !deps.error && (
-              <div className="table-bar-body">
-                <Empty title="No deployments yet">
-                  Create one here, or write a <code>deployments/&lt;name&gt;.md</code> file and run <code>bobos apply</code>.
-                </Empty>
-              </div>
-            )}
-          </div>
+              )}
+            />
+          )}
           {deps.data && <RawJson value={{ deployments: all() }} label="bobos deployments list" />}
         </div>
         {(creating || editing) && (
@@ -258,11 +260,12 @@ export function DeploymentDetail() {
             <div className="card-title">Runs</div>
             <ErrorBox error={runs.error} title="Cannot load the runs" onRetry={runs.reload} />
             {runs.loading ? <Loading label="Loading runs" /> : runs.data?.length ? (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead><tr><th>Started</th><th>Trigger</th><th className="num">Agent</th><th>Session or error</th></tr></thead>
-                  <tbody>
-                    {runs.data.map((r) => (
+              <ScrollTable
+                label="Runs"
+                items={runs.data}
+                fill={false}
+                head={<tr><th>Started</th><th>Trigger</th><th className="num">Agent</th><th>Session or error</th></tr>}
+                row={(r) => (
                       <tr key={r.id}>
                         <td className="nowrap" title={dateTime(r.created_at)}>{ago(r.created_at)}</td>
                         <td>{r.trigger === "manual" ? <Badge>manual</Badge> : <span title={r.scheduled_at ? `Scheduled for ${dateTime(r.scheduled_at)}` : undefined}>schedule</span>}</td>
@@ -275,10 +278,8 @@ export function DeploymentDetail() {
                               : <span className="muted">starting…</span>}
                         </td>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                )}
+              />
             ) : !runs.error && <div className="muted">No runs yet.</div>}
           </div>
           <RawJson value={d} label={`bobos deployments get ${d.name}`} />

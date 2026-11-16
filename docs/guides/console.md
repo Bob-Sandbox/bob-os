@@ -20,6 +20,8 @@ Without the CLI, open `<server-url>/console/` and paste the token when the conso
 
 The status bar at the bottom shows, from left to right: the health of the server, its version, the project, who you are (your member name and role, or `installation key`), the stack, and the sandbox backend. Each item has an icon and a tooltip. With an admin key or the installation key, a click on the project opens the list of projects, and you switch the project there.
 
+Every table shows 25 rows a page. The header row stays in place while the rows scroll, and the arrows below the table move between pages. On the list pages (Sessions, Agents, Environments, Deployments, Memory, Members) the table fills the window and only its rows scroll. To scroll with the keyboard, click the table or move to it with Tab, then use the arrow keys or Page Up and Page Down.
+
 ## Home
 
 Home shows first what needs you:
@@ -43,7 +45,7 @@ Keyboard shortcuts on Home:
 
 ## Sessions
 
-**Sessions** lists every session of the project with its state, agent, turns and cost. **Started by** names the member who started each session, and **Mine** shows only your own. Forks are listed under the session they were forked from: a session with forks shows how many it has, and its arrow shows or hides them. A fork whose original is not in the list is shown on its own. A group of sessions moves to the top when any session in it changes. **New session** asks for the agent, the environment, the repository and the first message. With a repository, it also asks what Bob can push, and it shows if the vault has a `GIT_TOKEN`. **Memory stores** attaches up to 8 memory stores, each **Read and write** or **Read only**.
+**Sessions** lists every session of the project with its state, agent, turns and cost. **Started by** names the member who started each session, and **Mine** shows only your own. Forks are listed under the session they were forked from: a session with forks shows how many it has, and its arrow shows or hides them. A fork whose original is not in the list is shown on its own. A group of sessions moves to the top when any session in it changes, and it counts as one row for the pages. **Load at most** sets how many of the newest sessions the console loads; the pages divide those. **New session** asks for the agent, the environment, the repository and the first message. With a repository, it also asks what Bob can push, and it shows if the vault has a `GIT_TOKEN`. **Memory stores** attaches up to 8 memory stores, each **Read and write** or **Read only**.
 
 Open a session to work with it:
 

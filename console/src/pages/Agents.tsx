@@ -1,3 +1,4 @@
+import { ScrollTable } from "../components/ScrollTable";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { Badge, Button, Empty, ErrorBox, Loading, PageHeader, RawJson, Token } from "../components/ui";
@@ -14,7 +15,7 @@ export function Agents() {
   const archived = all.filter((a) => a.archived).length;
 
   return (
-    <div className="page">
+    <div className="page page-fill">
       <PageHeader
         title="Agents"
         subtitle="Create and manage Bob agents"
@@ -27,21 +28,20 @@ export function Agents() {
       )}
       <ErrorBox error={agents.error} title="Cannot load the agents" onRetry={agents.reload} />
       {agents.loading ? <Loading label="Loading agents" /> : rows.length ? (
-        <div className="table-wrap">
-          <table className="table">
-            <thead><tr><th>Agent</th><th>Description</th><th className="num">Version</th><th>Updated</th></tr></thead>
-            <tbody>
-              {rows.map((a) => (
+        <ScrollTable
+          label="Agents"
+          pageKey={showArchived}
+          items={rows}
+          head={<tr><th>Agent</th><th>Description</th><th className="num">Version</th><th>Updated</th></tr>}
+          row={(a) => (
                 <tr key={a.id}>
                   <td className="cell-token"><Link className="row-title mono" to={`/agents/${encodeURIComponent(a.id)}`}><Token text={a.id} /></Link> {a.archived && <Badge>archived</Badge>}</td>
                   <td className="muted cell-text">{a.description}</td>
                   <td className="num mono">v{a.version}</td>
                   <td className="nowrap" title={a.updated_at ?? ""}>{ago(a.updated_at)}</td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+          )}
+        />
       ) : !agents.error && (
         <Empty title="No agents yet">
           Create one with <strong>Create agent</strong>: fill in a form, or start from a template or a file. Or run <code>bobos apply examples/hello</code>.
