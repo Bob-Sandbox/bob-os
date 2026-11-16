@@ -598,3 +598,75 @@ def test_admin_key_create(admin_env, capsys):
     assert "schema version 3, 1 projects, 1 active keys" in capsys.readouterr().out
     assert admin(["version"]) == 0
     assert "schema in database: 3" in capsys.readouterr().out
+
+
+# -- review fixes ---------------------------------------------------------------------------
+
+
+async def _stream_ends(who, sid) -> None:
+    async with who.stream("GET", f"/v1/sessions/{sid}/events/stream?after=0") as response:
+        assert response.status_code == 200
+        async for _ in response.aiter_lines():
+            pass
+
+
+async def test_an_open_stream_ends_when_its_key_is_revoked_or_its_project_archived(database_url, monkeypatch):
+    from bobos_server import sessions
+
+    monkeypatch.setattr(sessions, "KEEPALIVE_SECONDS", 0.3)
+    async with running_app(make_settings(database_url)) as client:
+        inst, ada, dana, _, dana_key = await make_project(client)
+        await setup_agent(inst)
+        s = (await dana.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one"})).json()
+        await wait_idle(dana, s["id"])
+        # A project key, revoked while its stream is open.
+        reader = asyncio.create_task(_stream_ends(dana, s["id"]))
+        await asyncio.sleep(0.5)
+        assert not reader.done()
+        await ada.delete(f"/v1/keys/{dana_key['id']}")
+        await asyncio.wait_for(reader, 3)
+        # The installation key, when the project of the call is archived.
+        reader = asyncio.create_task(_stream_ends(inst, s["id"]))
+        await asyncio.sleep(0.5)
+        assert not reader.done()
+        await client.post("/v1/projects/payments/archive")
+        await asyncio.wait_for(reader, 3)
+
+
+async def test_no_session_starts_in_an_archived_project(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        inst, ada, _, _, _ = await make_project(client)
+        await setup_agent(inst)
+        s = (await ada.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "one"})).json()
+        await wait_idle(ada, s["id"])
+        manager = client.app.state.bobos.sessions
+        with client.app.state.bobos.engine.begin() as conn:  # archived after the caller was let in
+            conn.execute(text("UPDATE bobos.projects SET archived = true WHERE name = 'payments'"))
+        from bobos_server.projects import installation
+
+        with pytest.raises(Exception) as caught:
+            await manager.create(installation("payments"), {"agent": "pr-reviewer", "message": "x"})
+        assert getattr(caught.value, "code", None) == "project_not_found"
+        with pytest.raises(Exception) as caught:
+            await manager.send(s["id"], "again")
+        assert getattr(caught.value, "code", None) == "project_not_found"
+        with client.app.state.bobos.engine.connect() as conn:
+            assert conn.execute(text("SELECT count(*) FROM bobos.sessions WHERE project = 'payments'")).scalar() == 1
+
+
+async def test_a_project_and_its_default_environment_are_made_together(database_url, monkeypatch):
+    async with running_app(make_settings(database_url)) as client:
+        environments = client.app.state.bobos.environments
+        real = environments._write
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("the environment write failed")
+
+        monkeypatch.setattr(environments, "_write", broken)
+        with pytest.raises(RuntimeError):
+            await client.post("/v1/projects", json={"name": "payments"})
+        error(await client.get("/v1/projects/payments"), 404, "project_not_found")
+        monkeypatch.setattr(environments, "_write", real)
+        assert (await client.post("/v1/projects", json={"name": "payments"})).status_code == 200
+        envs = (await as_key(client, TOKEN, "payments").get("/v1/environments")).json()["environments"]
+        assert [e["name"] for e in envs] == ["default"]

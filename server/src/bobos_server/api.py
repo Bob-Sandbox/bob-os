@@ -5,13 +5,14 @@ from __future__ import annotations
 import hmac
 import re
 import json
+import time
 from typing import Any
 
 from fastapi import APIRouter, Body, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from bobos_server import __version__, db, stack
+from bobos_server import __version__, db, sessions, stack
 from bobos_server.console import is_console_path
 from bobos_server.errors import ApiError, error_body
 from bobos_server.projects import DEFAULT, Identity, Projects, installation
@@ -228,9 +229,8 @@ async def list_projects(request: Request) -> dict:
 async def create_project(request: Request, body: Any = Body(...)) -> dict:
     installation_key(request, "create projects")
     s = _state(request)
-    project = await db.off_loop(s.projects.create, _object(body))
-    await db.off_loop(s.environments.ensure_default, project["name"])
-    return project
+    # The project and its default environment in one transaction.
+    return await db.off_loop(s.projects.create, _object(body), s.environments.ensure_default)
 
 
 @router.get("/projects/{name}")
@@ -469,12 +469,20 @@ async def stream(request: Request, session_id: str, after: int | None = Query(No
     if after is None:
         last = request.headers.get("last-event-id")
         after = int(last) if last and last.isdigit() else 0
-    await manager.get(caller(request).project, session_id)  # 404 before the stream starts, also for another project
+    who = caller(request)
+    await manager.get(who.project, session_id)  # 404 before the stream starts, also for another project
+    keys = _state(request).projects
 
     async def body():
+        checked = time.monotonic()
         async for event in manager.follow(session_id, after):
             if await request.is_disconnected():
                 return
+            # A revoked key or an archived project ends the stream: checked about once a keepalive.
+            if time.monotonic() - checked >= sessions.KEEPALIVE_SECONDS:
+                if not await db.off_loop(keys.allowed, who):
+                    return
+                checked = time.monotonic()
             if event.get("type") == "_keepalive":
                 yield ": keepalive\n\n"
                 continue

@@ -11,7 +11,7 @@ import re
 import secrets as pysecrets
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -98,6 +98,20 @@ class Projects:
         self._touch(row["id"])
         return Identity(row["project"], row["role"], row["id"], row["name"], False)
 
+    def active(self, key_id: str) -> bool:
+        """Whether a key still works: not revoked, and its project not archived."""
+        k, p = db.api_keys, db.projects
+        with self.engine.connect() as conn:
+            row = conn.execute(select(k.c.revoked_at, p.c.archived).join(p, p.c.name == k.c.project)
+                               .where(k.c.id == key_id)).first()
+        return row is not None and row.revoked_at is None and not row.archived
+
+    def allowed(self, who: Identity) -> bool:
+        """Whether the identity of a call still holds (for a long call such as an event stream)."""
+        if who.installation:
+            return who.project == DEFAULT or self.is_open(who.project)
+        return self.active(who.member_id)
+
     def _touch(self, key_id: str) -> None:
         moment = time.monotonic()
         if moment - self._touched.get(key_id, -TOUCH_SECONDS) < TOUCH_SECONDS:
@@ -115,7 +129,8 @@ class Projects:
         return {"name": row["name"], "description": row["description"], "archived": row["archived"],
                 "created_at": db.iso(row["created_at"]), "members": members}
 
-    def create(self, body: dict[str, Any]) -> dict[str, Any]:
+    def create(self, body: dict[str, Any], then: Callable[[str, Any], None] | None = None) -> dict[str, Any]:
+        """Create a project. `then(name, conn)` runs in the same transaction (its default environment)."""
         name = check_project_name(body.get("name"))
         description = body.get("description") or ""
         if not isinstance(description, str):
@@ -125,6 +140,8 @@ class Projects:
                                               created_at=db.now()).on_conflict_do_nothing()
             if conn.execute(stmt.returning(db.projects.c.name)).first() is None:
                 raise ApiError(409, "project_exists", f"Project {name!r} exists")
+            if then is not None:
+                then(name, conn)
         return self.get(name)
 
     def list(self, only: str | None = None) -> list[dict[str, Any]]:

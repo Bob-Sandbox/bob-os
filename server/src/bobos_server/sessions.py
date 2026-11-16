@@ -56,6 +56,17 @@ GIT_USERNAME = "GIT_USERNAME"
 PUSH_RULES = ("branches", "session", "all", "off")
 # How long archive waits for a live turn to stop before it ends the session anyway.
 ARCHIVE_WAIT_SECONDS = 60.0
+# A quiet event stream sends a keepalive this often.
+KEEPALIVE_SECONDS = 15.0
+
+
+def _require_open(conn: Any, project: str) -> None:
+    """Refuse a write into an archived project. The shared lock holds off `archive` until the
+    transaction ends, so a session cannot start in a project that is being archived."""
+    archived = conn.execute(select(db.projects.c.archived).where(db.projects.c.name == project)
+                            .with_for_update(read=True)).scalar()
+    if archived is not False:
+        raise ApiError(404, "project_not_found", f"Project {project!r} not found")
 
 
 def _event(row: Any) -> dict[str, Any]:
@@ -91,6 +102,7 @@ class SessionStore:
 
     def insert(self, values: dict[str, Any]) -> None:
         with self.engine.begin() as conn:
+            _require_open(conn, values["project"])
             conn.execute(db.sessions.insert().values(**values))
 
     def get(self, session_id: str) -> dict[str, Any] | None:
@@ -126,11 +138,13 @@ class SessionStore:
         updates: dict[str, Any] | None = None,
         expect_run: str | None = None,
         fn: Any = None,
+        open_project: bool = False,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Append events and update the session in one transaction.
 
         `fn(row) -> (items, updates)` computes them from the locked row instead, for changes
-        that depend on the current state. Returns the new row and the stored events.
+        that depend on the current state. With `open_project`, the session's project must not be
+        archived. Returns the new row and the stored events.
         """
         with self.engine.begin() as conn:
             row = conn.execute(
@@ -139,6 +153,8 @@ class SessionStore:
             if row is None:
                 raise not_found("Session", session_id)
             row = dict(row)
+            if open_project:
+                _require_open(conn, row["project"])
             if expect_run is not None and row["run_id"] != expect_run:
                 return row, []
             if fn is not None:
@@ -264,11 +280,11 @@ class SessionManager:
     # -- helpers ------------------------------------------------------------
 
     async def _append(self, session_id: str, items: list[tuple[str, dict]], updates: dict | None = None,
-                      expect_run: str | None = None, fn: Any = None) -> dict[str, Any]:
+                      expect_run: str | None = None, fn: Any = None, open_project: bool = False) -> dict[str, Any]:
         redact = self._redactors.get(session_id)
         if redact is not None and fn is None:
             items = [(kind, redact(data)) for kind, data in items]
-        row, stored = await db.off_loop(self.store.append, session_id, items, updates, expect_run, fn)
+        row, stored = await db.off_loop(self.store.append, session_id, items, updates, expect_run, fn, open_project)
         for event in stored:
             self.bus.publish(session_id, event)
         return row
@@ -415,7 +431,8 @@ class SessionManager:
         self._requests[session_id] = request
         self._redactors[session_id] = redact
         try:
-            row = await self._append(session_id, [], fn=redacted)
+            # A turn starts only in an open project: `archive` refuses a project with a live turn.
+            row = await self._append(session_id, [], fn=redacted, open_project=True)
         except BaseException:
             if previous is None:
                 self._requests.pop(session_id, None)
@@ -631,7 +648,7 @@ class SessionManager:
                    "data": {"mid_message": mid_message}}
             while True:
                 try:
-                    item = await asyncio.wait_for(queue.get(), 15)
+                    item = await asyncio.wait_for(queue.get(), KEEPALIVE_SECONDS)
                 except asyncio.TimeoutError:
                     row = await self._row(session_id)
                     async for event in backlog(row["last_seq"]):
