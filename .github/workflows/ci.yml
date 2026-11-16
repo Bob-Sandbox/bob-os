@@ -62,7 +62,7 @@ jobs:
           all='^(\.github/workflows/ci\.yml|VERSION)$'
           touched() { if printf '%s\n' "$files" | grep -Eq "$all|$1"; then echo true; else echo false; fi; }
           {
-            echo "cli=$(touched '^(cli|deploy|examples)/')"
+            echo "cli=$(touched '^(cli|deploy|examples|skills)/')"
             echo "console=$(touched '^(console|examples)/')"
             echo "runtime=$(touched '^(runtime|examples)/')"
             echo "sandbox=$(touched '^(sandbox|runtime)/')"
