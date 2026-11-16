@@ -1,6 +1,6 @@
 # Bob OS: an architecture for self-hosted, managed IBM Bob agents
 
-Technical white paper. Bob OS 0.4.0, November 2026.
+Technical white paper. Bob OS 0.5.0, November 2026.
 
 ## Abstract
 
@@ -59,7 +59,7 @@ Bob OS differs from those platforms in one structural way. Their agent loop runs
 
 Sections 2 and 3 give the background and the design goals. Sections 4 to 8 describe the system and follow one turn through it. Sections 9 to 12 describe the sandbox and its controls. Section 13 describes projects and members, which let several people share one installation, and section 14 analyses the security of the whole. Sections 15 and 16 cover the clients and the delivery. Section 17 reports how the design was tested, and section 18 states what it does not do.
 
-The paper describes the code of release 0.4.0. Code excerpts are from that release and are shortened where marked.
+The paper describes the code of release 0.5.0. Code excerpts are from that release and are shortened where marked.
 
 ## 2. Background
 
@@ -1139,7 +1139,7 @@ Four settings are required: the API token, the vault key, the database password 
 
 ```mermaid
 flowchart LR
-    T["Tag v0.4.0"] --> C["Check: tag equals VERSION"]
+    T["Tag v0.5.0"] --> C["Check: tag equals VERSION"]
     C --> I["Build both images<br/>amd64 + arm64, scan, provenance"]
     I --> E["Start the bundle with the new images<br/>and fake Bob"]
     E --> A["API smoke test"]
@@ -1171,7 +1171,7 @@ The safety suite (`e2e/security/`) tests the controls of section 14.2 against a 
 | Git | The token is absent from the turn's environment, `/proc`, the volumes and the engine configuration. Push refusals, and the firewall rule for the proxy's user. |
 | Projects | A key of one project cannot read, change or start anything of another project, on every kind of route. The role rules. A session gets its starter's secret before the project secret, and no other member's secret. Revoked keys, keys of an archived project, and the stored hash of a token. |
 
-The projects group has 108 checks. It was added after release 0.4.1, with the code of section 13, and it has not yet run in the release pipeline. On a stack built from that code, with Podman, the whole suite passed 396 checks with no failure. One run skipped the 10 checks that inspect the firewall helper container, because that container had already ended; a second run of that group passed all of its 48 checks.
+The projects group has 108 checks. It was added in release 0.5.0, with the code of section 13. Before that release, on a stack built from that code, with Podman, the whole suite passed 396 checks with no failure. One run skipped the 10 checks that inspect the firewall helper container, because that container had already ended; a second run of that group passed all of its 48 checks.
 
 The same code was also tested for the upgrade of an existing installation. A stack on the released 0.4.1 server, with an agent, an environment, two secrets and a session, was moved to the new server. The migration ran, the old agent, environment and secrets were in the project `default`, and the old session took a second turn.
 

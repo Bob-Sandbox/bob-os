@@ -77,7 +77,7 @@ bobos login https://bobos.example.com --name team-payments
 ```
 
 ```text
-Success: Logged in to https://bobos.example.com as server "team-payments" (version 0.4.1). Project payments, role member, member eve. It is now the current server.
+Success: Logged in to https://bobos.example.com as server "team-payments" (version 0.5.0). Project payments, role member, member eve. It is now the current server.
 ```
 
 The CLI stores the project of the key, so the member needs no `projects use`. A project key works only in its own project.
