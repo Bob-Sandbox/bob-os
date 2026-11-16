@@ -201,7 +201,7 @@ const ICONS: Record<string, ReactNode> = {
 function QuickActions({ latest, onNew }: { latest?: Session; onNew: () => void }) {
   const tiles: { key: string; icon: string; label: string; hint: string; to?: string; onClick?: () => void; disabled?: boolean }[] = [
     { key: "n", icon: "session", label: "New session", hint: "Give an agent a task", onClick: onNew },
-    { key: "a", icon: "agent", label: "Create agent", hint: "Write an agent.md", to: "/agents/new" },
+    { key: "a", icon: "agent", label: "Create agent", hint: "A form or a template", to: "/agents/new" },
     { key: "f", icon: "apply", label: "Apply files", hint: "Folders or YAML", to: "/apply" },
     { key: "s", icon: "secret", label: "Add secret", hint: "Keys for the vault", to: "/secrets" },
     { key: "l", icon: "latest", label: "Open latest", hint: latest ? latest.title || "Untitled session" : "No session yet", to: latest ? sessionLink(latest) : undefined, disabled: !latest },
