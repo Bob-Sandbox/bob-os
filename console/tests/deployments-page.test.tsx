@@ -40,7 +40,10 @@ function fakeApi(rows: Deployment[], dryRun: (body: NewDeployment) => Deployment
         if (r instanceof Error) throw r;
         return r;
       }
-      list.push(dep(body.name, { message: body.message, schedule: { cron: body.schedule.cron, timezone: body.schedule.timezone ?? "UTC" } }));
+      const next = dep(body.name, { message: body.message, schedule: { cron: body.schedule.cron, timezone: body.schedule.timezone ?? "UTC" }, agent_version: body.agent_version ?? 2 });
+      const i = list.findIndex((d) => d.name === body.name);
+      if (i >= 0) list[i] = next;
+      else list.push(next);
       return { ...created({ name: body.name }), dry_run: undefined, upcoming_runs_at: undefined };
     }),
     agents: vi.fn(async () => [{ id: "hello", name: "hello", description: "", version: 2, updated_at: null, archived: false }]),
@@ -102,7 +105,7 @@ afterEach(() => {
 describe("the deployments table", () => {
   it("shows one compact row per deployment, without the message or the description", async () => {
     await render(fakeApi([dep("nightly")]));
-    expect([...host.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["Enabled", "Name", "Cron", "Agent", "Next run", "Updated at"]);
+    expect([...host.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["Enabled", "Name", "Cron", "Agent", "Next run", "Updated at", ""]);
     const row = host.querySelector("tbody tr")!;
     expect(row.textContent).toContain("nightly");
     expect(row.textContent).toContain("0 9 * * 1-5");
@@ -212,5 +215,63 @@ describe("the new-deployment panel", () => {
     expect(text()).toContain("Discard the new deployment?");
     await click(button("Discard"));
     await until(() => !host.querySelector(".side-panel"));
+  });
+});
+
+describe("editing a deployment", () => {
+  const edit = async (api: ReturnType<typeof fakeApi>, name: string, caller: Caller = ADMIN) => {
+    await render(api, caller);
+    await click($(`[aria-label='Edit ${name}']`));
+    await until(() => host.querySelector(".side-panel"));
+  };
+  const message = () => $<HTMLTextAreaElement>("textarea[placeholder^='What should Bob do']");
+
+  it("opens the panel prefilled, with the name locked and the row highlighted", async () => {
+    await edit(fakeApi([dep("nightly", { agent_version: 1 })]), "nightly");
+    expect($("[role=dialog]").getAttribute("aria-label")).toBe("Edit deployment");
+    const name = $<HTMLInputElement>("input[placeholder='Enter deployment name']");
+    expect(name.value).toBe("nightly");
+    expect(name.readOnly).toBe(true);
+    expect($<HTMLInputElement>("input[placeholder^='e.g., 0 * * * *']").value).toBe("0 9 * * 1-5");
+    expect(message().value).toBe("Secret plan for nightly");
+    expect($<HTMLTextAreaElement>("textarea[placeholder='What the deployment is for']").value).toBe("About nightly");
+    expect(host.querySelector("tbody tr.row-draft")!.textContent).toContain("nightly");
+    expect(text()).not.toContain("New deployment");
+    expect(button("Save").disabled).toBe(true);
+  });
+
+  it("saves with the pinned version, lists the changes first, and refreshes", async () => {
+    const api = fakeApi([dep("nightly", { agent_version: 1 })], (b) => created({ name: b.name, action: "update", changes: ["message"] }));
+    await edit(api, "nightly");
+    await type(message(), "A new plan.");
+    await until(() => text().includes("Save changes: message."));
+    const [preview] = api.applyDeployment.mock.calls.at(-1)!;
+    expect(preview).toMatchObject({ name: "nightly", agent_version: 1 });
+    const loads = api.deployments.mock.calls.length;
+    await click(button("Save"));
+    await until(() => !host.querySelector(".side-panel"));
+    const [body, dry] = api.applyDeployment.mock.calls.at(-1)!;
+    expect(dry).toBe(false);
+    expect(body).toMatchObject({ name: "nightly", agent_version: 1, message: "A new plan.", schedule: { cron: "0 9 * * 1-5", timezone: "America/Chicago" } });
+    await until(() => api.deployments.mock.calls.length > loads);
+  });
+
+  it("tells an admin who is not the owner that they become the owner", async () => {
+    await edit(fakeApi([dep("theirs", { owner: { id: "key_bob", name: "bob" } })]), "theirs");
+    expect(text()).toContain("You will become the owner of this deployment, in place of bob");
+  });
+
+  it("does not say so to the owner", async () => {
+    await edit(fakeApi([dep("mine")]), "mine");
+    expect(text()).not.toContain("You will become the owner");
+  });
+
+  it("cannot edit an archived deployment, or one the caller does not own", async () => {
+    await render(fakeApi([dep("old", { state: "archived" }), dep("theirs")]), MEMBER);
+    await click($(".table-bar input[type=checkbox]"));
+    await until(() => host.querySelector("[aria-label='Edit old']"));
+    expect($<HTMLButtonElement>("[aria-label='Edit old']").disabled).toBe(true);
+    expect($("[aria-label='Edit old']").title).toMatch(/archived/);
+    expect($<HTMLButtonElement>("[aria-label='Edit theirs']").disabled).toBe(true);
   });
 });

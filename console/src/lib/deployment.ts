@@ -1,7 +1,7 @@
 /** The new-deployment form: its checks, its presets, its time zones and its apply body. */
 
-import type { NewDeployment } from "./api";
-import { DEFAULT_PUSH, type PushRule } from "./git";
+import type { Deployment, NewDeployment } from "./api";
+import { DEFAULT_PUSH, PUSH_RULES, type PushRule } from "./git";
 
 /** The server's rule for a deployment name (`manifest.NAME`). */
 const NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -74,6 +74,16 @@ export const emptyForm = (timezone: string = browserZone()): DeploymentForm => (
   name: "", cron: "", agent: "", environment: "default", message: "", description: "", timezone,
   agentVersion: "", repo: "", ref: "", push: DEFAULT_PUSH,
 });
+
+/** The form of an existing deployment, for an edit. It keeps the pinned agent version. */
+export function formOf(d: Deployment): DeploymentForm {
+  const push = PUSH_RULES.find((r) => r.id === d.repository?.push)?.id ?? DEFAULT_PUSH;
+  return {
+    name: d.name, cron: d.schedule.cron, agent: d.agent, environment: d.environment, message: d.message,
+    description: d.description, timezone: d.schedule.timezone, agentVersion: String(d.agent_version),
+    repo: d.repository?.url ?? "", ref: d.repository?.ref ?? "", push,
+  };
+}
 
 /** The body of `POST /v1/deployments/apply`. Empty optional fields are left out. */
 export function deploymentBody(f: DeploymentForm): NewDeployment {

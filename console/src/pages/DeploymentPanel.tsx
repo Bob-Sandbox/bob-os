@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useCaller } from "../components/Layout";
 import { Button, Confirm, ErrorBox, Field, Notice, Select } from "../components/ui";
 import { useUnsavedGuard } from "../components/UnsavedGuard";
-import type { DeploymentApplyResult } from "../lib/api";
-import { CRON_PRESETS, deploymentBody, emptyForm, isDirty, nameError, previewBody, timeZones, utcOffset, type DeploymentForm } from "../lib/deployment";
+import type { Deployment, DeploymentApplyResult } from "../lib/api";
+import { CRON_PRESETS, deploymentBody, emptyForm, formOf, isDirty, nameError, previewBody, timeZones, utcOffset, type DeploymentForm } from "../lib/deployment";
 import { shortDateTime } from "../lib/format";
 import { PUSH_RULES, type PushRule } from "../lib/git";
 import { useAction, useApi, useAsync } from "../lib/hooks";
@@ -12,22 +13,32 @@ export const PREVIEW_DELAY_MS = 400;
 
 type Preview = { result: DeploymentApplyResult; named: boolean } | { error: Error };
 
+/** The parts of a deployment that an apply can change, as the panel names them. */
+const CHANGE_LABELS: Record<string, string> = {
+  description: "description", agent: "agent", agent_version: "agent version", environment: "environment",
+  repository: "repository", message: "message", schedule: "schedule",
+};
+
 /**
- * The side panel that creates a deployment: a form for `POST /v1/deployments/apply`. A dry run
- * of the form, a short time after each edit, shows the next fire times, the server's error,
- * and whether the name is taken (then Create updates that deployment).
+ * The side panel that creates a deployment, or edits one (`editing`): a form for
+ * `POST /v1/deployments/apply`. An edit applies the same name again, which updates the
+ * deployment; there is no rename. A dry run of the form, a short time after each edit, shows
+ * the next fire times, the server's error, and what the apply changes.
  */
-export function NewDeploymentPanel({ onClose, onCreated }: { onClose: () => void; onCreated: (name: string) => void }) {
+export function DeploymentPanel({ editing, onClose, onSaved }: { editing?: Deployment; onClose: () => void; onSaved: (name: string) => void }) {
   const api = useApi();
+  const caller = useCaller();
   const agents = useAsync(() => api.agents(), []);
   const envs = useAsync(() => api.environments(), []);
-  const [f, setF] = useState<DeploymentForm>(() => emptyForm());
+  const [initial] = useState<DeploymentForm>(() => (editing ? formOf(editing) : emptyForm()));
+  const [f, setF] = useState<DeploymentForm>(initial);
   const set = <K extends keyof DeploymentForm>(k: K, v: DeploymentForm[K]) => setF((p) => ({ ...p, [k]: v }));
   const [advanced, setAdvanced] = useState(false);
   const [asking, setAsking] = useState(false);
   const action = useAction();
 
-  const live = (agents.data ?? []).filter((a) => !a.archived);
+  // The agents to choose from; an edit also keeps its own agent in the list.
+  const live = (agents.data ?? []).filter((a) => !a.archived || a.id === initial.agent);
   const chosen = f.agent || live[0]?.id || "";
   const form = { ...f, agent: chosen };
   const latest = live.find((a) => a.id === chosen)?.version;
@@ -52,8 +63,8 @@ export function NewDeploymentPanel({ onClose, onCreated }: { onClose: () => void
     return () => clearTimeout(timer);
   }, [previewKey, api]);
 
-  const dirty = isDirty(f);
-  const guard = useUnsavedGuard(dirty, "the new deployment");
+  const dirty = editing ? JSON.stringify(f) !== JSON.stringify(initial) : isDirty(f);
+  const guard = useUnsavedGuard(dirty, editing ? "the edits to the deployment" : "the new deployment");
   // Close, or ask first when the form has edits. Escape does the same, unless a menu or a
   // dialog is open: they close themselves first.
   const close = () => (dirty ? setAsking(true) : onClose());
@@ -61,7 +72,7 @@ export function NewDeploymentPanel({ onClose, onCreated }: { onClose: () => void
   closeRef.current = close;
   const body = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    body.current?.querySelector<HTMLElement>("input")?.focus();
+    body.current?.querySelector<HTMLElement>("input:not([readonly])")?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector(".modal-backdrop")) closeRef.current();
     };
@@ -70,38 +81,50 @@ export function NewDeploymentPanel({ onClose, onCreated }: { onClose: () => void
   }, []);
 
   const badName = nameError(f.name.trim());
-  const canCreate = !action.busy && !!f.name.trim() && !badName && !!f.cron.trim() && !!chosen && !!f.message.trim();
+  const canCreate = !action.busy && !!f.name.trim() && !badName && !!f.cron.trim() && !!chosen && !!f.message.trim() && (!editing || dirty);
   const creating = useRef(false);
   const create = async () => {
     if (creating.current || !canCreate) return;
     creating.current = true;
     const r = await action.run(() => api.applyDeployment(deploymentBody(form), false));
     creating.current = false;
-    if (r) onCreated(r.name);
+    if (r) onSaved(r.name);
   };
 
-  // The name is the user's and the dry run did not create: Create updates that deployment.
+  // The name is the user's and the dry run did not create: the apply updates that deployment.
   const taken = preview && "result" in preview && preview.named && preview.result.action !== "create" ? preview.result : undefined;
   // A blank message went to the preview as a stand-in, so a change of the message is not known yet.
-  const changes = (taken?.changes ?? []).filter((c) => c !== "message" || f.message.trim());
+  // The owner is told apart, below.
+  const changes = (taken?.changes ?? []).filter((c) => (c !== "message" || f.message.trim()) && c !== "owner").map((c) => CHANGE_LABELS[c] ?? c);
+  const title = editing ? "Edit deployment" : "New deployment";
 
   return (
-    <aside className="side-panel" role="dialog" aria-label="New deployment">
+    <aside className="side-panel" role="dialog" aria-label={title}>
       <div className="side-panel-head">
-        <h2>New deployment</h2>
+        <h2>{title}</h2>
         <button type="button" className="icon-btn" aria-label="Close" onClick={close}>×</button>
       </div>
       <div className="side-panel-body" ref={body}>
-        <Field label="Name" hint={badName && <span className="error-text">{badName}</span>}>
-          <input value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="Enter deployment name" spellCheck={false} />
+        <Field label="Name" hint={editing ? "A deployment cannot be renamed." : badName && <span className="error-text">{badName}</span>}>
+          <input value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="Enter deployment name" spellCheck={false} readOnly={!!editing} />
         </Field>
-        {taken && (
+        {editing && editing.owner.id !== caller.member.id && (
+          <Notice tone="warning">
+            <div>You will become the owner of this deployment, in place of {editing.owner.name}: its runs will start as you, use your secrets and count as your cost.</div>
+          </Notice>
+        )}
+        {editing && dirty && taken && (
+          <div className="schedule-preview muted" aria-live="polite">
+            {taken.action === "unchanged" ? "Save changes nothing." : `Save changes: ${changes.join(", ") || "the owner"}.`}
+          </div>
+        )}
+        {!editing && taken && (
           <Notice tone="warning">
             <div>
               A deployment named <code>{taken.name}</code> already exists.{" "}
               {taken.action === "unchanged" ? "It has these settings, so Create changes nothing."
                 : !changes.length ? "Create updates it."
-                : <>Create updates it: {changes.join(", ")}{changes.includes("owner") ? ", and you become its owner" : ""}.</>}
+                : <>Create updates it: {changes.join(", ")}{taken.changes.includes("owner") ? ", and you become its owner" : ""}.</>}
             </div>
           </Notice>
         )}
@@ -174,14 +197,14 @@ export function NewDeploymentPanel({ onClose, onCreated }: { onClose: () => void
             </div>
           )}
         </div>
-        <ErrorBox error={action.error} title="The deployment was not created" />
+        <ErrorBox error={action.error} title={editing ? "The deployment was not saved" : "The deployment was not created"} />
       </div>
       <div className="side-panel-foot">
         <Button onClick={close}>Cancel</Button>
-        <Button variant="primary" onClick={create} disabled={!canCreate}>{action.busy ? "Creating…" : "Create"}</Button>
+        <Button variant="primary" onClick={create} disabled={!canCreate}>{editing ? (action.busy ? "Saving…" : "Save") : action.busy ? "Creating…" : "Create"}</Button>
       </div>
       {asking && (
-        <Confirm title="Discard the new deployment?" confirmLabel="Discard" danger onClose={() => setAsking(false)}
+        <Confirm title={editing ? "Discard the edits?" : "Discard the new deployment?"} confirmLabel="Discard" danger onClose={() => setAsking(false)}
           onConfirm={async () => onClose()}>
           The form has edits. If you close it, they are lost.
         </Confirm>

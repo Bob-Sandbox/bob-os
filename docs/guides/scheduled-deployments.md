@@ -282,7 +282,7 @@ A firing that fell due while the server was stopped is not made up. When the ser
 
 ## The console
 
-The console's **Deployments** page lists the deployments with an **Enabled** switch that pauses and unpauses them, the schedule, the agent version and the next run. **Create deployment** opens a panel that creates a deployment from a form and shows its next runs as you type. A deployment's page shows the schedule and the next runs in your browser's time, what each session gets (agent version, environment, repository, and the owner it runs as), the first message, and the runs with a link to each session. **Run now**, **Pause**, **Unpause** and **Archive** do what the commands do; they are turned off for a member who is not the owner or an admin. See [The console](console.md).
+The console's **Deployments** page lists the deployments with an **Enabled** switch that pauses and unpauses them, the schedule, the agent version and the next run. **Create deployment** opens a panel that creates a deployment from a form and shows its next runs as you type. **Edit** opens the same panel for an existing deployment. A deployment's page shows the schedule and the next runs in your browser's time, what each session gets (agent version, environment, repository, and the owner it runs as), the first message, and the runs with a link to each session. **Run now**, **Pause**, **Unpause** and **Archive** do what the commands do; they are turned off for a member who is not the owner or an admin. See [The console](console.md).
 
 ## Next steps
 
