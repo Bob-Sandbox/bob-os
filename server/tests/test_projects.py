@@ -659,14 +659,14 @@ def test_a_pre_0_2_database_with_data_is_adopted_and_moved_to_default(database_u
     engine.dispose()
 
 
-def test_migration_to_version_9_makes_project_admins_members(database_url, monkeypatch):
+def test_migration_to_version_10_makes_project_admins_members(database_url, monkeypatch):
     _version(monkeypatch, database_url, 8)
     engine = create_engine(database_url)
     with engine.begin() as conn:  # keys as a 0.5 server made them
         for key_id, name, role in (("key_000000000001", "ada", "admin"), ("key_000000000002", "dana", "member")):
             conn.execute(text("INSERT INTO bobos.api_keys VALUES (:id, 'default', :n, :r, :h, 'bobos_xxxxxx',"
                               " now(), NULL, NULL)"), {"id": key_id, "n": name, "r": role, "h": key_id * 4})
-    assert migrations.migrate(engine) == ["9: admin keys of the installation"]
+    assert migrations.migrate(engine) == ["9: source of a forked session", "10: admin keys of the installation"]
     with engine.connect() as conn:
         assert conn.execute(text("SELECT name, role FROM bobos.api_keys ORDER BY name")).all() == [
             ("ada", "member"), ("dana", "member")]
@@ -712,7 +712,7 @@ def test_admin_create(admin_env, capsys):
     assert admin(["doctor"]) == 0
     assert "schema version 10, 1 projects, 0 active keys, 1 active admin keys" in capsys.readouterr().out
     assert admin(["version"]) == 0
-    assert "schema in database: 9" in capsys.readouterr().out
+    assert "schema in database: 10" in capsys.readouterr().out
 
 
 # -- review fixes ---------------------------------------------------------------------------
