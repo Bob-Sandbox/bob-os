@@ -3,6 +3,7 @@ import { registerApply } from "./commands/apply.js";
 import { registerConsole } from "./commands/console.js";
 import { registerLocal } from "./commands/local.js";
 import { registerPlatform } from "./commands/platform.js";
+import { registerProjects } from "./commands/projects.js";
 import { registerResources } from "./commands/resources.js";
 import { registerServers } from "./commands/servers.js";
 import { registerSessions } from "./commands/sessions.js";
@@ -20,7 +21,7 @@ export function createProgram(): Command {
     .version(cliVersion(), "-V, --cli-version", "print the CLI version")
     .option("--server <name>", "the server to use for this command (default: the current one, or BOBOS_SERVER)")
     .option("--stack <name>", "the local stack (default: bobos, or BOBOS_STACK); for other commands, its server")
-    .addOption(new Option("-p, --project <name>", "old name of --stack").hideHelp())
+    .option("--project <name>", "the project for this command (default: the server's project, or BOBOS_PROJECT)")
     .option("--no-color", "disable color output")
     .option("--json [fields]", "print the raw API result as JSON; with a comma list (e.g. --json id,state), only those fields")
     .addOption(
@@ -38,8 +39,6 @@ export function createProgram(): Command {
   program.on("option:no-color", () => disableColor());
 
   program.hook("preAction", (_program, actionCmd) => {
-    const o = actionCmd.optsWithGlobals();
-    if (o.project && !o.stack) info("Note: --project is now --stack.");
     // A pre-0.2 config moves to the new form before any command reads it.
     for (const m of migrateOldConfig()) {
       info(`Note: moved the old config of stack "${m.stack}" to the server "${m.server}"; the old file is kept as ${m.backup}.`);
@@ -58,6 +57,7 @@ export function createProgram(): Command {
   });
 
   registerServers(program);
+  registerProjects(program);
   registerPlatform(program);
   registerLocal(program);
   registerApply(program);

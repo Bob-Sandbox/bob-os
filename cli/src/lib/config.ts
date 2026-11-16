@@ -12,6 +12,8 @@ export interface Server {
   name: string;
   url: string;
   token?: string;
+  /** The project to work in (docs/PROJECTS.md section 10). None: the project of the token, or `default`. */
+  project?: string;
 }
 
 /** `~/.bobos/config.json`: the servers and the name of the current one. No vault key. */

@@ -133,12 +133,13 @@ describe("bobos local up --dry-run", () => {
     expect(plan.files.find((f: any) => f.path.endsWith(".env")).content).toContain("BOBOS_ENGINE_SOCKET=/var/run/docker.sock");
   });
 
-  it("`bobos up --project` is an alias of `bobos local up --stack`, with a note", async () => {
-    const { cli, dir } = setup();
-    const r = await cli(["up", "-p", STACK, "--dry-run"]);
+  it("--project is no longer an alias of --stack", async () => {
+    const { cli } = setup();
+    expect((await cli(["up", "-p", STACK, "--dry-run"])).stderr).toMatch(/unknown option '-p'/);
+    const r = await cli(["up", "--project", STACK, "--dry-run"]);
     expect(r.code).toBe(0);
-    expect(r.stderr).toContain("Note: --project is now --stack.");
-    expect(JSON.parse(r.stdout)).toMatchObject({ stack: STACK, dir });
+    expect(r.stderr).not.toContain("--stack");
+    expect(JSON.parse(r.stdout)).toMatchObject({ stack: "bobos" });
   });
 });
 

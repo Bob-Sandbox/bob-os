@@ -1,8 +1,8 @@
 import type { Command } from "commander";
 import { ApiClient, ApiError } from "../lib/api.js";
 import { findServer, loadConfig, saveConfig, upsertServer, validateName } from "../lib/config.js";
-import { act } from "../lib/context.js";
-import { outputList, reportMutation } from "../lib/output.js";
+import { act, targetOf } from "../lib/context.js";
+import { outputDetail, outputList, reportMutation } from "../lib/output.js";
 import { hiddenInput, readStdin } from "../lib/prompt.js";
 
 /** True for a host name or address that never leaves this machine. */
@@ -75,20 +75,87 @@ export async function verifyServer(url: string, token: string): Promise<{ versio
   return health;
 }
 
+/** The identity of a call: `GET /v1/me` (docs/PROJECTS.md section 2). */
+export interface Me {
+  project: string;
+  role: string;
+  member: { id: string; name: string };
+  installation: boolean;
+}
+
+/** `GET /v1/me`, or undefined for a server from before projects, which has no such route. */
+export async function getMe(client: ApiClient): Promise<Me | undefined> {
+  try {
+    return await client.get<Me>("/v1/me");
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404 && err.code !== "project_not_found") return undefined;
+    throw err;
+  }
+}
+
 async function login(cmd: Command, rawUrl: string, opts: { name?: string; tokenStdin?: boolean; insecure?: boolean }) {
   const url = checkLoginUrl(rawUrl, opts.insecure);
   const name = validateName(opts.name ?? nameFromUrl(url), "server");
   const token = await readToken(opts.tokenStdin);
   const info = await verifyServer(url, token);
+  const asked = (cmd.optsWithGlobals().project as string | undefined) || process.env.BOBOS_PROJECT || undefined;
+  let me: Me | undefined;
+  try {
+    me = await getMe(new ApiClient({ url, token, project: asked }));
+  } catch (err) {
+    throw new Error(`${(err as Error).message} Nothing was saved.`);
+  }
+  // A project key stores its project. The installation key stores one only when it was asked for.
+  const project = me && !me.installation ? me.project : asked;
   const config = loadConfig();
-  upsertServer(config, { name, url, token });
+  upsertServer(config, { name, url, token, ...(project ? { project } : {}) });
   config.current = name;
   saveConfig(config);
   reportMutation(
     cmd,
-    { name, url, current: true, version: info.version ?? null },
-    `Logged in to ${url} as server "${name}"${info.version ? ` (version ${info.version})` : ""}. It is now the current server.`,
+    { name, url, current: true, version: info.version ?? null, project: me?.project ?? null, role: me?.role ?? null, member: me?.member.name ?? null },
+    `Logged in to ${url} as server "${name}"${info.version ? ` (version ${info.version})` : ""}.` +
+      (me ? ` Project ${me.project}, role ${me.role}, member ${me.member.name}.` : "") +
+      " It is now the current server.",
   );
+}
+
+async function whoami(cmd: Command) {
+  const target = targetOf(cmd);
+  const me = await getMe(new ApiClient(target));
+  if (!me) throw new Error(`The server at ${target.url} has no projects: it is older than this CLI.`);
+  outputDetail(cmd, me as unknown as Record<string, unknown>, {
+    labels: ["Server", "Project", "Role", "Member", "Key"],
+    keys: ["server", "project", "role", "member", "key"],
+    display: {
+      server: `${target.name} · ${target.url}`,
+      project: me.project,
+      role: me.role,
+      member: me.member.name,
+      key: me.installation ? "the installation key" : `a key of the project (${me.member.id})`,
+    },
+  });
+}
+
+/** `projects use`: store the project on the current server entry. */
+export async function useProject(cmd: Command, project: string) {
+  const target = targetOf(cmd);
+  if (target.name === "BOBOS_API_URL") {
+    throw new Error("BOBOS_API_URL is set, so there is no server entry to store the project on. Set BOBOS_PROJECT instead.");
+  }
+  const client = new ApiClient({ ...target, project: undefined });
+  const me = await getMe(client);
+  if (!me) throw new Error(`The server at ${target.url} has no projects: it is older than this CLI.`);
+  if (!me.installation && me.project !== project) {
+    throw new Error(`The token of server "${target.name}" is a key of the project ${me.project}. A project key works only in its own project.`);
+  }
+  // Checks that the project exists, with the server's message if it does not.
+  if (me.installation) await client.get(`/v1/projects/${encodeURIComponent(project)}`);
+  const config = loadConfig();
+  const server = findServer(config, target.name)!;
+  server.project = project;
+  saveConfig(config);
+  reportMutation(cmd, { server: target.name, project }, `Server "${target.name}" now works in the project ${project}.`);
 }
 
 async function logout(cmd: Command, name: string | undefined) {
@@ -110,6 +177,11 @@ export function registerServers(program: Command): void {
     .option("--token-stdin", "read the token from stdin")
     .option("--insecure", "allow plain http to a host that is not this machine")
     .action(act(async (url: string, opts, cmd: Command) => login(cmd, url, opts)));
+
+  program
+    .command("whoami")
+    .description("Show the server, the project, the role and the member name")
+    .action(act(async (_opts, cmd: Command) => whoami(cmd)));
 
   program
     .command("logout [name]")

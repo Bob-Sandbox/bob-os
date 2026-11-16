@@ -149,22 +149,27 @@ export function registerSessions(program: Command): void {
     .option("--agent <agent>", "only this agent")
     .option("--state <state>", "only this state: running, idle or ended")
     .option("--limit <n>", "at most this many")
+    .option("--mine", "only the sessions that you started")
     .action(
       act(async (opts, cmd: Command) => {
         const res = await clientOf(cmd).get<{ sessions: Session[] }>("/v1/sessions", {
           agent: opts.agent,
           state: opts.state,
           limit: opts.limit,
+          mine: opts.mine ? true : undefined,
         });
         const rows = (res.sessions ?? []) as unknown as Record<string, unknown>[];
+        // Who started each session; a server from before projects does not say.
+        const by = rows.some((r) => r.created_by);
         await outputList(cmd, res, {
           rows,
-          columns: ["ID", "AGENT", "STATE", "TITLE", "TURNS", "COST", "UPDATED"],
-          keys: ["id", "agent", "state", "title", "turns", "cost", "updated_at"],
+          columns: ["ID", "AGENT", "STATE", ...(by ? ["BY"] : []), "TITLE", "TURNS", "COST", "UPDATED"],
+          keys: ["id", "agent", "state", ...(by ? ["created_by"] : []), "title", "turns", "cost", "updated_at"],
           hints: {
             id: { protected: true },
             agent: { protected: true },
             state: { format: (_v, row) => sessionStateText(String(row.state ?? ""), row.reason as string | null) },
+            created_by: { format: (v) => String((v as { name?: string } | undefined)?.name ?? ""), priority: 1 },
             title: { priority: 1 },
             cost: { format: (_v, row) => money((row.usage as { total_cost?: number } | undefined)?.total_cost) },
             updated_at: { format: fmt.relativeTime, priority: 2 },
