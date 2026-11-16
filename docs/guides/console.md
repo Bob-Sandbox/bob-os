@@ -73,7 +73,9 @@ Open a session to work with it:
 
 ## Deployments
 
-**Deployments** lists the deployments with their state, schedule, next run and owner. Open one to see its next runs, what each session gets, the first message and the runs, with a link to each session. **Run now**, **Pause**, **Unpause** and **Archive** work for the owner and admins. Create and change deployments with `bobos apply`; see [Scheduled deployments](scheduled-deployments.md).
+**Deployments** lists the agents that run on a schedule, one row each: **Enabled**, the name, the cron expression with the offset of its time zone, the agent and its version, the next run and the last change. The **Enabled** switch pauses and unpauses a deployment. Its owner and every admin can use it. Open a deployment to see its message, its next runs and its runs, and to run, pause or archive it.
+
+**Create deployment** opens a panel beside the table. Fill in the name, the cron expression (or pick a preset), the agent and the environment, the first message, an optional description and the time zone. A few moments after each edit, the panel shows the next three runs, or the server's reason why the deployment cannot apply. When the name is taken, the panel says so: **Create** then updates that deployment. **Advanced configuration** holds the agent version (by default the latest one), a repository, its branch and the push rule. **Create** does what `bobos apply` does with a `deployments/<name>.md` file; see [Scheduled deployments](scheduled-deployments.md).
 
 ## Apply
 

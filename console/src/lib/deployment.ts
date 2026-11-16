@@ -1,0 +1,115 @@
+/** The new-deployment form: its checks, its presets, its time zones and its apply body. */
+
+import type { NewDeployment } from "./api";
+import { DEFAULT_PUSH, type PushRule } from "./git";
+
+/** The server's rule for a deployment name (`manifest.NAME`). */
+const NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** Why the name is not valid, or undefined when it is (or is still empty). */
+export function nameError(name: string): string | undefined {
+  if (!name || NAME.test(name)) return undefined;
+  return "Use 1 to 63 lowercase letters, digits and dashes. Start and end with a letter or a digit.";
+}
+
+export const CRON_PRESETS: { label: string; cron: string }[] = [
+  { label: "Every hour", cron: "0 * * * *" },
+  { label: "Every day 09:00", cron: "0 9 * * *" },
+  { label: "Weekdays 09:00", cron: "0 9 * * 1-5" },
+  { label: "Mondays 09:00", cron: "0 9 * * 1" },
+];
+
+/** The browser's time zone, or UTC. */
+export function browserZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+/** The offset of a zone at a moment, such as "UTC−6", "UTC+5:30" or "UTC". */
+export function utcOffset(zone: string, at: Date = new Date()): string {
+  try {
+    const part = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "shortOffset" })
+      .formatToParts(at).find((p) => p.type === "timeZoneName")?.value ?? "";
+    const m = part.match(/^GMT([+-])(\d{1,2})(?::(\d{2}))?$/);
+    if (!m || (Number(m[2]) === 0 && !m[3])) return "UTC";
+    return `UTC${m[1] === "-" ? "−" : "+"}${Number(m[2])}${m[3] ? `:${m[3]}` : ""}`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The IANA zones of the browser, sorted by name. UTC and `current` (the browser's zone, which
+ * can be an alias that the list leaves out) are always in it.
+ */
+export function timeZones(current: string = browserZone()): string[] {
+  let zones: string[] = [];
+  try {
+    zones = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.("timeZone") ?? [];
+  } catch {
+    zones = [];
+  }
+  return [...new Set([...zones, "UTC", current])].sort();
+}
+
+export interface DeploymentForm {
+  name: string;
+  cron: string;
+  agent: string;
+  environment: string;
+  message: string;
+  description: string;
+  timezone: string;
+  /** "" for the latest version. */
+  agentVersion: string;
+  repo: string;
+  ref: string;
+  push: PushRule;
+}
+
+export const emptyForm = (timezone: string = browserZone()): DeploymentForm => ({
+  name: "", cron: "", agent: "", environment: "default", message: "", description: "", timezone,
+  agentVersion: "", repo: "", ref: "", push: DEFAULT_PUSH,
+});
+
+/** The body of `POST /v1/deployments/apply`. Empty optional fields are left out. */
+export function deploymentBody(f: DeploymentForm): NewDeployment {
+  const body: NewDeployment = {
+    name: f.name.trim(), agent: f.agent, message: f.message.trim(),
+    schedule: { cron: f.cron.trim(), timezone: f.timezone },
+  };
+  if (f.description.trim()) body.description = f.description.trim();
+  if (f.environment && f.environment !== "default") body.environment = f.environment;
+  if (f.agentVersion) body.agent_version = Number(f.agentVersion);
+  const url = f.repo.trim();
+  if (url) {
+    const ref = f.ref.trim();
+    body.repository = { url, ...(ref ? { ref } : {}), push: f.push };
+  }
+  return body;
+}
+
+/** The stand-in name of a preview while the name is empty or not valid. */
+export const PREVIEW_NAME = "preview";
+
+/**
+ * The body of the dry run that previews the schedule. The server checks the name and the
+ * message before the schedule, so a blank or bad name and a blank message get stand-ins:
+ * the preview then reports on the schedule, the agent and the environment. `named` says
+ * whether the name is the user's, so that an "update" answer means the name is taken.
+ */
+export function previewBody(f: DeploymentForm): { body: NewDeployment; named: boolean } {
+  const body = deploymentBody(f);
+  const named = !!body.name && !nameError(body.name);
+  if (!named) body.name = PREVIEW_NAME;
+  if (!body.message) body.message = "Preview.";
+  return { body, named };
+}
+
+/** Whether the form differs from an empty one (the time zone and push rule do not count). */
+export function isDirty(f: DeploymentForm): boolean {
+  return !!(f.name.trim() || f.cron.trim() || f.message.trim() || f.description.trim() || f.repo.trim() || f.ref.trim());
+}

@@ -442,7 +442,7 @@ The console is the web UI of Bob OS. It follows two models: the Omnara dashboard
 | **Agents** | Sees the configured agents. Opens one to see its definition, its versions, and its sessions. Creates or changes an agent in a form or in a manifest editor. |
 | **Sessions** | Sees all sessions and their states. Opens one to chat with it, read its event log, stop it, and answer approval requests. |
 | **Environments** | Sees and manages environments. |
-| **Deployments** | Sees each deployment's state, schedule and next run, pauses, runs and archives it, and follows its runs to their sessions. |
+| **Deployments** | Sees each deployment's state, schedule and next run. Creates one in a side panel that previews its next runs. Pauses and unpauses it from the table, runs and archives it, and follows its runs to their sessions. |
 | **Secrets** | Adds and removes secrets in the vault. A value cannot be read back. |
 | **Usage** | Sees the cost and the activity of agents and sessions. |
 

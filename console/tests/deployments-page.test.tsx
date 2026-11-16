@@ -1,0 +1,216 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CallerContext } from "../src/components/Layout";
+import type { Caller } from "../src/lib/access";
+import { ApiError, type Api, type Deployment, type DeploymentApplyResult, type NewDeployment } from "../src/lib/api";
+import { ApiContext } from "../src/lib/hooks";
+import { Deployments } from "../src/pages/Deployments";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const ADMIN: Caller = { project: "p", role: "admin", member: { id: "key_ada", name: "ada" }, installation: false, legacy: false };
+const MEMBER: Caller = { ...ADMIN, role: "member", member: { id: "key_bob", name: "bob" } };
+
+const dep = (name: string, over: Partial<Deployment> = {}): Deployment => ({
+  name, project: "p", description: `About ${name}`, agent: "hello", agent_version: 2, environment: "default", repository: null,
+  message: `Secret plan for ${name}`, schedule: { cron: "0 9 * * 1-5", timezone: "America/Chicago" }, state: "active", paused_reason: null,
+  owner: { id: "key_ada", name: "ada" }, next_run_at: "2026-11-17T15:00:00Z", created_at: "2026-11-16T10:00:00Z", updated_at: "2026-11-16T10:00:00Z", ...over,
+});
+
+const created = (over: Partial<DeploymentApplyResult> = {}): DeploymentApplyResult => ({
+  name: "preview", action: "create", changes: [], agent_version: 2, warnings: [], dry_run: true,
+  upcoming_runs_at: ["2026-11-17T15:00:00Z", "2026-11-18T15:00:00Z", "2026-11-19T15:00:00Z", "2026-11-20T15:00:00Z"], ...over,
+});
+
+function fakeApi(rows: Deployment[], dryRun: (body: NewDeployment) => DeploymentApplyResult | Error = () => created()) {
+  const list = [...rows];
+  const api = {
+    deployments: vi.fn(async () => list.map((d) => ({ ...d }))),
+    setDeployment: vi.fn(async (name: string, what: string) => {
+      const d = list.find((x) => x.name === name)!;
+      d.state = what === "pause" ? "paused" : what === "unpause" ? "active" : "archived";
+      return d;
+    }),
+    applyDeployment: vi.fn(async (body: NewDeployment, dry: boolean) => {
+      if (dry) {
+        const r = dryRun(body);
+        if (r instanceof Error) throw r;
+        return r;
+      }
+      list.push(dep(body.name, { message: body.message, schedule: { cron: body.schedule.cron, timezone: body.schedule.timezone ?? "UTC" } }));
+      return { ...created({ name: body.name }), dry_run: undefined, upcoming_runs_at: undefined };
+    }),
+    agents: vi.fn(async () => [{ id: "hello", name: "hello", description: "", version: 2, updated_at: null, archived: false }]),
+    environments: vi.fn(async () => [{ name: "default", image: "i", status: "ready" as const }]),
+    agentVersions: vi.fn(async () => [{ version: 1, created_at: null }, { version: 2, created_at: null }]),
+  };
+  return api;
+}
+
+let root: Root | undefined;
+let host: HTMLDivElement;
+
+async function render(api: ReturnType<typeof fakeApi>, caller: Caller = ADMIN) {
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const router = createMemoryRouter([{ path: "*", element: <Deployments /> }], { initialEntries: ["/deployments"] });
+  await act(async () => {
+    root!.render(
+      <ApiContext.Provider value={api as unknown as Api}>
+        <CallerContext.Provider value={caller}>
+          <RouterProvider router={router} />
+        </CallerContext.Provider>
+      </ApiContext.Provider>,
+    );
+  });
+  await until(() => !host.querySelector(".loading"));
+}
+
+/** Let effects, timers and promises run until `ok` holds (at most about 3 seconds). */
+async function until(ok: () => unknown) {
+  for (let i = 0; i < 150; i++) {
+    if (ok()) return;
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+  }
+  throw new Error("timed out");
+}
+
+const $ = <T extends Element = HTMLElement>(sel: string) => host.querySelector<T>(sel)!;
+const text = () => host.textContent ?? "";
+const button = (label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
+const click = (el: Element) => act(async () => { (el as HTMLElement).click(); });
+
+/** Type into a React-controlled input or textarea. */
+async function type(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+afterEach(() => {
+  act(() => root?.unmount());
+  root = undefined;
+  host?.remove();
+});
+
+describe("the deployments table", () => {
+  it("shows one compact row per deployment, without the message or the description", async () => {
+    await render(fakeApi([dep("nightly")]));
+    expect([...host.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["Enabled", "Name", "Cron", "Agent", "Next run", "Updated at"]);
+    const row = host.querySelector("tbody tr")!;
+    expect(row.textContent).toContain("nightly");
+    expect(row.textContent).toContain("0 9 * * 1-5");
+    expect(row.textContent).toContain("v2");
+    expect($(".table-wrap").textContent).not.toContain("Secret plan");
+    expect($(".table-wrap").textContent).not.toContain("About nightly");
+    expect(row.querySelector("[title='Time zone: America/Chicago']")).not.toBeNull();
+  });
+
+  it("pauses and unpauses with the Enabled switch", async () => {
+    const api = fakeApi([dep("nightly"), dep("weekly", { state: "paused" })]);
+    await render(api);
+    const sw = (name: string) => $(`[aria-label='Enabled: ${name}']`);
+    expect(sw("nightly").getAttribute("aria-checked")).toBe("true");
+    expect(sw("weekly").getAttribute("aria-checked")).toBe("false");
+    await click(sw("nightly"));
+    await until(() => sw("nightly").getAttribute("aria-checked") === "false");
+    expect(api.setDeployment).toHaveBeenCalledWith("nightly", "pause");
+    await click(sw("weekly"));
+    await until(() => sw("weekly").getAttribute("aria-checked") === "true");
+    expect(api.setDeployment).toHaveBeenCalledWith("weekly", "unpause");
+  });
+
+  it("disables the switch of an archived deployment and of one the caller may not change", async () => {
+    await render(fakeApi([dep("old", { state: "archived" }), dep("theirs")]), MEMBER);
+    await click($(".table-bar input[type=checkbox]"));
+    await until(() => host.querySelector("[aria-label='Enabled: old']"));
+    expect($<HTMLButtonElement>("[aria-label='Enabled: old']").disabled).toBe(true);
+    expect($<HTMLButtonElement>("[aria-label='Enabled: theirs']").disabled).toBe(true);
+    expect($("[aria-label='Enabled: theirs']").title).toMatch(/Only ada/);
+  });
+});
+
+describe("the new-deployment panel", () => {
+  const open = async (api = fakeApi([dep("nightly")])) => {
+    await render(api);
+    await click(button("Create deployment"));
+    await until(() => host.querySelector(".side-panel"));
+    return api;
+  };
+  const cron = () => $<HTMLInputElement>("input[placeholder^='e.g., 0 * * * *']");
+
+  it("opens beside the table, with a placeholder row at the top", async () => {
+    await open();
+    expect($("[role=dialog]").getAttribute("aria-label")).toBe("New deployment");
+    const first = host.querySelector("tbody tr")!;
+    expect(first.className).toBe("row-draft");
+    expect(first.textContent).toContain("New deployment");
+    expect(first.textContent).toContain("–");
+    expect(button("Create")).toBeDefined();
+    await click(button("Cancel"));
+    expect(host.querySelector(".side-panel")).toBeNull();
+    expect(host.querySelector(".row-draft")).toBeNull();
+  });
+
+  it("fills the cron expression from a preset", async () => {
+    await open();
+    await click(button("Weekdays 09:00"));
+    expect(cron().value).toBe("0 9 * * 1-5");
+  });
+
+  it("previews the next three fire times with a dry run", async () => {
+    const api = await open();
+    await type(cron(), "0 * * * *");
+    await until(() => text().includes("Next runs"));
+    const [body, dry] = api.applyDeployment.mock.calls.at(-1)!;
+    expect(dry).toBe(true);
+    expect(body).toMatchObject({ name: "preview", agent: "hello", schedule: { cron: "0 * * * *" } });
+    expect($(".schedule-preview").textContent!.split("·")).toHaveLength(3);
+  });
+
+  it("shows the server's error inline when the dry run fails", async () => {
+    await open(fakeApi([], () => new ApiError("schedule.cron '0 0 30 2 *' never fires", 422, "invalid_schedule")));
+    await type(cron(), "0 0 30 2 *");
+    await until(() => text().includes("never fires"));
+    expect($(".schedule-preview").className).toContain("error-text");
+  });
+
+  it("warns before Create when the name is taken", async () => {
+    await open(fakeApi([dep("nightly")], (b) => created(b.name === "nightly" ? { name: "nightly", action: "update", changes: ["message", "schedule"] } : {})));
+    await type($<HTMLInputElement>("input[placeholder='Enter deployment name']"), "nightly");
+    await type(cron(), "0 * * * *");
+    await until(() => text().includes("already exists"));
+    expect(text()).toContain("Create updates it (message, schedule)");
+  });
+
+  it("creates the deployment, closes the panel and highlights the new row", async () => {
+    const api = await open(fakeApi([]));
+    await type($<HTMLInputElement>("input[placeholder='Enter deployment name']"), "every-minute");
+    await type(cron(), "* * * * *");
+    await type($<HTMLTextAreaElement>("textarea[placeholder^='What should Bob do']"), "Say hello.");
+    const loads = api.deployments.mock.calls.length;
+    await click(button("Create"));
+    await until(() => !host.querySelector(".side-panel"));
+    const [body, dry] = api.applyDeployment.mock.calls.at(-1)!;
+    expect(dry).toBe(false);
+    expect(body).toMatchObject({ name: "every-minute", agent: "hello", message: "Say hello.", schedule: { cron: "* * * * *" } });
+    await until(() => host.querySelector(".row-fresh"));
+    expect(api.deployments.mock.calls.length).toBeGreaterThan(loads);
+    expect($(".row-fresh").textContent).toContain("every-minute");
+  });
+
+  it("asks before it discards edits", async () => {
+    await open();
+    await type(cron(), "0 * * * *");
+    await click(button("Cancel"));
+    expect(text()).toContain("Discard the new deployment?");
+    await click(button("Discard"));
+    await until(() => !host.querySelector(".side-panel"));
+  });
+});

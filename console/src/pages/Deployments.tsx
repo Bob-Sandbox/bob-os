@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useCaller } from "../components/Layout";
 import { Badge, Button, Confirm, Empty, ErrorBox, Facts, Loading, Notice, PageHeader, RawJson, Token } from "../components/ui";
 import { deploymentBlock } from "../lib/access";
 import type { Deployment } from "../lib/api";
-import { ago, dateTime } from "../lib/format";
+import { utcOffset } from "../lib/deployment";
+import { ago, dateTime, shortDateTime } from "../lib/format";
 import { useAction, useApi, useAsync } from "../lib/hooks";
+import { NewDeploymentPanel } from "./NewDeploymentPanel";
 
 /** Active, paused (by a person or after an error) or archived. */
 export function DeploymentState({ d }: { d: Pick<Deployment, "state" | "paused_reason"> }) {
@@ -23,52 +25,114 @@ const schedule = (d: Deployment) => (
   <span className="mono">{d.schedule.cron} <span className="muted">({d.schedule.timezone})</span></span>
 );
 
+/** On: active. Off: paused. A click pauses or unpauses. */
+function EnabledSwitch({ d, block, busy, onToggle }: { d: Deployment; block?: string; busy: boolean; onToggle: () => void }) {
+  const on = d.state === "active";
+  const failed = d.state === "paused" && d.paused_reason?.type === "error";
+  const title = d.state === "archived" ? "Archived: it cannot run again."
+    : block ?? (failed ? `Paused after a failed run: ${d.paused_reason?.error?.message ?? "see the deployment"}. Turn on to unpause.`
+      : on ? "Active. Turn off to pause." : "Paused. Turn on to unpause.");
+  return (
+    <button type="button" role="switch" aria-checked={on} aria-label={`Enabled: ${d.name}`} title={title}
+      className={`switch${on ? " switch-on" : ""}${failed ? " switch-error" : ""}`}
+      disabled={d.state === "archived" || !!block || busy}
+      onClick={(e) => { e.stopPropagation(); onToggle(); }}>
+      <span className="switch-knob" aria-hidden />
+    </button>
+  );
+}
+
+const COLUMNS = ["Enabled", "Name", "Cron", "Agent", "Next run", "Updated at"];
+
 export function Deployments() {
   const api = useApi();
+  const caller = useCaller();
   const deps = useAsync(() => api.deployments(), [], { pollMs: 10000 });
   const [showArchived, setShowArchived] = useState(false);
+  const [creating, setCreating] = useState(false);
+  // The deployment just created: its row is highlighted for a moment.
+  const [fresh, setFresh] = useState<string>();
+  const toggle = useAction();
+  const [toggling, setToggling] = useState<string>();
+  useEffect(() => {
+    if (!fresh) return;
+    const t = setTimeout(() => setFresh(undefined), 4000);
+    return () => clearTimeout(t);
+  }, [fresh]);
   const all = deps.data ?? [];
   const rows = all.filter((d) => showArchived || d.state !== "archived");
   const archived = all.filter((d) => d.state === "archived").length;
+  const flip = (d: Deployment) => {
+    setToggling(d.name);
+    toggle.run(async () => {
+      await api.setDeployment(d.name, d.state === "active" ? "pause" : "unpause");
+      deps.reload();
+    }).finally(() => setToggling(undefined));
+  };
   return (
     <div className="page">
       <PageHeader
         title="Deployments"
-        subtitle="Agents that run on a schedule. Each run starts an ordinary session as the member who applied the deployment. Apply a deployments/<name>.md file with bobos apply."
+        subtitle="Agents that run on a schedule. Each run starts an ordinary session as the member who created the deployment."
       />
-      {archived > 0 && (
-        <div className="toolbar">
-          <label className="check"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived deployments ({archived})</label>
-        </div>
-      )}
+      <ErrorBox error={toggle.error} title="The deployment did not change" />
       <ErrorBox error={deps.error} title="Cannot load the deployments" onRetry={deps.reload} />
-      {deps.loading ? <Loading label="Loading deployments" /> : rows.length ? (
-        <div className="table-wrap">
-          <table className="table">
-            <thead><tr><th>Deployment</th><th>State</th><th>Agent</th><th>Schedule</th><th>Next run</th><th>Owner</th></tr></thead>
-            <tbody>
-              {rows.map((d) => (
-                <tr key={d.name}>
-                  <td>
-                    <Link className="row-title mono" to={`/deployments/${encodeURIComponent(d.name)}`}>{d.name}</Link>
-                    {d.description && <div className="row-sub">{d.description}</div>}
-                  </td>
-                  <td><DeploymentState d={d} /></td>
-                  <td className="mono cell-token"><Link to={`/agents/${encodeURIComponent(d.agent)}`}><Token text={d.agent} /></Link> <span className="muted">v{d.agent_version}</span></td>
-                  <td>{schedule(d)}</td>
-                  <td className="nowrap" title={d.next_run_at ?? ""}>{d.next_run_at ? dateTime(d.next_run_at) : <span className="muted">none</span>}</td>
-                  <td>{d.owner.name}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <div className={`split${creating ? " split-open" : ""}`}>
+        <div className="split-main">
+          <div className="table-wrap">
+            <div className="table-bar">
+              {/* Any member of the project can apply a deployment, as the API allows. */}
+              <Button variant="primary" small onClick={() => setCreating(true)} disabled={creating}>Create deployment</Button>
+              {archived > 0 && (
+                <label className="check small"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived ({archived})</label>
+              )}
+            </div>
+            {deps.loading ? <div className="table-bar-body"><Loading label="Loading deployments" /></div> : rows.length || creating ? (
+              <table className="table table-compact">
+                <thead><tr>{COLUMNS.map((c) => <th key={c}>{c}</th>)}</tr></thead>
+                <tbody>
+                  {creating && (
+                    <tr className="row-draft">
+                      <td><span className="switch" aria-hidden /></td>
+                      <td className="row-title">New deployment</td>
+                      {COLUMNS.slice(2).map((c) => <td key={c} className="muted">–</td>)}
+                    </tr>
+                  )}
+                  {rows.map((d) => (
+                    <tr key={d.name} className={d.name === fresh ? "row-fresh" : undefined}>
+                      <td><EnabledSwitch d={d} block={deploymentBlock(caller, d)} busy={toggling === d.name} onToggle={() => flip(d)} /></td>
+                      <td className="cell-clip"><Link className="row-title mono" to={`/deployments/${encodeURIComponent(d.name)}`} title={d.name}>{d.name}</Link></td>
+                      <td title={`Time zone: ${d.schedule.timezone}`}>
+                        <span className="mono">{d.schedule.cron}</span> <span className="muted small">{d.schedule.timezone === "UTC" ? "UTC" : utcOffset(d.schedule.timezone)}</span>
+                      </td>
+                      <td><Link className="mono" to={`/agents/${encodeURIComponent(d.agent)}`}>{d.agent}</Link> <span className="muted">v{d.agent_version}</span></td>
+                      <td className="cell-clip" title={d.next_run_at ? dateTime(d.next_run_at) : undefined}>{d.next_run_at ? shortDateTime(d.next_run_at) : <span className="muted">–</span>}</td>
+                      <td className="muted" title={dateTime(d.updated_at)}>{ago(d.updated_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : !deps.error && (
+              <div className="table-bar-body">
+                <Empty title="No deployments yet">
+                  Create one here, or write a <code>deployments/&lt;name&gt;.md</code> file and run <code>bobos apply</code>.
+                </Empty>
+              </div>
+            )}
+          </div>
+          {deps.data && <RawJson value={{ deployments: all }} label="bobos deployments list" />}
         </div>
-      ) : !deps.error && (
-        <Empty title="No deployments yet">
-          Write a <code>deployments/&lt;name&gt;.md</code> file and run <code>bobos apply</code>, for example <code>bobos apply examples/scheduled</code>.
-        </Empty>
-      )}
-      {deps.data && <RawJson value={{ deployments: all }} label="bobos deployments list" />}
+        {creating && (
+          <NewDeploymentPanel
+            onClose={() => setCreating(false)}
+            onCreated={(name) => {
+              setCreating(false);
+              setFresh(name);
+              deps.reload();
+            }}
+          />
+        )}
+      </div>
     </div>
   );
 }

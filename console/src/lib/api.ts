@@ -161,6 +161,7 @@ export class Api {
   deploymentRuns = (name: string, failed = false) =>
     this.get<{ runs: DeploymentRun[] }>(`/v1/deployments/${enc(name)}/runs`, { failed: failed || undefined }).then((r) => r.runs);
   /** pause, unpause or archive. */
+  applyDeployment = (body: NewDeployment, dryRun: boolean) => this.post<DeploymentApplyResult>("/v1/deployments/apply", body, { dry_run: dryRun });
   setDeployment = (name: string, action: "pause" | "unpause" | "archive") => this.post<Deployment>(`/v1/deployments/${enc(name)}/${action}`);
   runDeployment = (name: string) => this.post<DeploymentRun>(`/v1/deployments/${enc(name)}/run`);
 }
@@ -411,6 +412,30 @@ export interface Deployment {
   upcoming_runs_at?: string[];
   created_at: string;
   updated_at: string;
+}
+
+/** The body of `POST /v1/deployments/apply`: a deployment file as JSON. */
+export interface NewDeployment {
+  name: string;
+  description?: string;
+  agent: string;
+  agent_version?: number;
+  environment?: string;
+  repository?: { url: string; ref?: string; push?: string };
+  schedule: { cron: string; timezone?: string };
+  message: string;
+}
+
+export interface DeploymentApplyResult {
+  name: string;
+  action: "create" | "update" | "unchanged";
+  changes: string[];
+  /** The agent version the deployment pins (null in a dry run before the agent exists). */
+  agent_version: number | null;
+  warnings: string[];
+  dry_run?: boolean;
+  /** Dry run only: the next fire times. */
+  upcoming_runs_at?: string[];
 }
 
 export interface DeploymentRun {
