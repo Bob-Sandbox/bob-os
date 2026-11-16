@@ -80,7 +80,7 @@ See [Projects and members](../guides/projects-and-members.md).
 
 ## Deployments
 
-A deployment runs an agent on a schedule. For a step-by-step guide, see [Scheduled deployments](../guides/scheduled-deployments.md). It is a file `deployments/<name>.md`: the YAML header holds `name`, `agent`, `schedule` and the optional `description`, `agent_version`, `environment` and `repository`, and the Markdown body is the first message.
+A deployment runs an agent on a schedule. For a step-by-step guide, see [Scheduled deployments](../guides/scheduled-deployments.md). It is a file `deployments/<name>.md`: the YAML header holds `name`, `agent`, `schedule` and the optional `description`, `agent_version`, `environment`, `repository` and `context`, and the Markdown body is the first message. `context` is a map of keys and values that each run adds to its first message as JSON; `deployments get` shows it.
 
 A deployment runs the agent version that `agent_version` names. Without `agent_version`, it runs the version that is current when you apply it, and each apply moves it to the latest version.
 

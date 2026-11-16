@@ -568,6 +568,7 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       const next: Json = {
         name, description: body.description ?? "", agent: body.agent, agent_version: pin ?? a?.versions.at(-1)!.version ?? null,
         environment: body.environment ?? "default", repository: body.repository ?? null, message: body.message,
+        context: body.context ?? null,
         schedule: { cron, timezone: body.schedule.timezone ?? "UTC" }, state: prev?.state ?? "active",
         paused_reason: prev?.paused_reason ?? null, owner: { ...who.member }, next_run_at: "2030-01-01T02:00:00Z",
         created_at: prev?.created_at ?? now(), updated_at: now(),

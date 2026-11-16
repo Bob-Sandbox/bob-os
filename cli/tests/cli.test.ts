@@ -190,7 +190,8 @@ describe("deployments", () => {
     expect(r.code).toBe(0);
     expect(r.stderr).toMatch(/Created deployment weekday-hello \(agent version 1\)/);
     const sent = mock.requests.filter((q) => q.path === "/v1/deployments/apply").at(-1)!;
-    expect(sent.body).toMatchObject({ name: "weekday-hello", agent: "hello", schedule: { cron: "0 9 * * 1-5", timezone: "America/Chicago" } });
+    expect(sent.body).toMatchObject({ name: "weekday-hello", agent: "hello", schedule: { cron: "0 9 * * 1-5", timezone: "America/Chicago" },
+      context: { audience: "new contributors", sentences: 3 } });
     expect(sent.body!.message).toMatch(/^Read the README/);
     r = await cli(["apply", join(EXAMPLES, "scheduled"), "--yes"]);
     expect(json(r.stdout).applied).toEqual([]);
@@ -268,6 +269,7 @@ describe("deployments", () => {
     r = await cli(["deployments", "get", "weekday-hello", "-o", "table"]);
     expect(r.stdout).toMatch(/Next runs:\s+2030-01-01T02:00:00Z, 2030-01-02T02:00:00Z/);
     expect(r.stdout).toMatch(/Read the README/);
+    expect(r.stdout).toMatch(/context \(added to each run's first message\):\n\{\n  "audience": "new contributors",\n  "sentences": 3\n\}/);
     r = await cli(["deployments", "pause", "weekday-hello", "-o", "table"]);
     expect(r.stderr).toMatch(/Paused deployment weekday-hello/);
     expect(json((await cli(["deployments", "get", "weekday-hello"])).stdout).upcoming_runs_at).toEqual([]);

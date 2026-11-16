@@ -45,6 +45,7 @@ Read the README of the repository and summarize what the project is in three sen
 | `repository` | no | `{url, ref, push}`, as `--repo`, `--ref` and `--push` of `bobos sessions start`. `url` is an HTTPS git URL without a user name or password. `push` is `branches` (default), `session`, `all` or `off`. A private repository needs a `GIT_TOKEN` secret of the owner or the project. |
 | `schedule.cron` | yes | Five fields: minute, hour, day of month, month, day of week. `0 9 * * 1-5` is 9:00 from Monday to Friday. At most 120 characters. |
 | `schedule.timezone` | no | An IANA time zone, such as `America/Chicago` or `Europe/Berlin`. Default: `UTC`. |
+| `context` | no | Keys and values for each run, such as `{team: web, labels: [bug]}`. Each run adds them to the first message as a JSON block. At most 16 KB. |
 | The body | yes | The first message: the task. It must not be empty. Do not put a `message` key in the header. |
 
 Any other key is refused. A schedule that never fires, such as `0 0 30 2 *` (30 February), is refused too:
