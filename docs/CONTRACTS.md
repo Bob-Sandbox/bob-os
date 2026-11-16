@@ -285,11 +285,15 @@ Each event: `{"seq": 12, "session_id": "...", "type": "...", "created_at": "..."
 | `agent.tool_result` | `{"tool_call_id", "tool", "output", "is_error"}` (output cut to 16 KB) |
 | `approval.requested` | `{"approval_id", "tool", "input"}` |
 | `session.state` | `{"state", "reason"}` |
-| `turn.completed` | `{"stop_reason", "usage": {...}, "workspace": {"branch", "changed_files"}, "warnings"?}`. `warnings` (a list of strings, only when there are any) says, for example, why the sandbox stopped the turn, how Bob OS resumed Bob's conversation, or which message from the sandbox Bob OS shortened or left out because it broke a protocol limit. |
+| `turn.completed` | `{"stop_reason", "usage": {...}, "workspace": {"branch", "changed_files"}, "warnings"?}`. `warnings` (a list of strings, only when there are any) says, for example, why the sandbox stopped the turn, how Bob OS resumed Bob's conversation, or which message from the sandbox Bob OS shortened or left out because it broke a protocol limit, or which event of the turn the database refused, so that Bob OS left it out (`Bob OS could not store an event of this turn and left it out (<type>: <error>)`). |
 | `session.error` | `{"message"}` |
 | `repository.pushed` | `{"refs": [{"ref", "old", "new", "created"}], "repository", "turn"}`: the git proxy forwarded a push and the git host reported each ref as updated. `new` is all zeros for a deleted ref (push rule `all`). |
 | `repository.push_refused` | `{"refs": [{"ref", "old", "new", "created"}], "reason", "repository", "turn"}`: the push rule refused a push; nothing went to the git host. `refs` is empty when the push was refused before git sent its ref list (push rule `off`). `reason` starts with `Bob OS:`. |
 | `repository.pull_request` | `{"number", "url", "title", "head", "base", "repository", "turn"}`: the git host created a pull request (`bobos-pr create`). |
+
+Text that Postgres cannot store never reaches an event: Bob OS replaces each NUL character (U+0000) and each lone UTF-16 surrogate with U+FFFD (`�`), in every string of `data`, keys included. It does this in its one event writer, so every event type is covered, and the stream carries the same text as the stored event (also in `agent.message_delta`). The session object's `answer` and `pending_approvals` get the same replacement.
+
+A turn does not end because the database refuses one of its events. Bob OS leaves that event out and adds a `turn.completed` warning. An approval request is the exception: nobody could answer it, so the turn fails. When the database refuses the end of the turn, the session becomes `idle (error)` with a `session.error`; the turn still counts in `turns` and `usage`.
 
 ---
 

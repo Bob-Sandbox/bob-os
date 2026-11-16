@@ -253,6 +253,15 @@ def test_redactor_bytes():
     assert Redactor({"K": "abcd1234"}).bytes(b"\xff abcd1234 \xfe") == b"\xff [secret:K] \xfe"
 
 
+def test_storable_replaces_what_postgres_refuses_in_values_and_keys():
+    from bobos_server.sessions import storable
+
+    data = {"out\x00": ["a\x00b", {"k": "\x00\x00"}, ("\ud800",)], "n": 3, "none": None, "ok": "a\U0001F600\x01b"}
+    assert storable(data) == {"out\ufffd": ["a\ufffdb", {"k": "\ufffd\ufffd"}, ["\ufffd"]], "n": 3, "none": None,
+                              "ok": "a\U0001F600\x01b"}
+    assert storable("plain") == "plain" and storable(None) is None
+
+
 def test_native_runner_passes_the_redactor_to_the_agent():
     from bobos_server.config import Settings
     from bobos_server.runner import NativeRunner, TurnRequest

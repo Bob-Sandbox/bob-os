@@ -710,3 +710,89 @@ async def test_a_delete_leaves_the_usage_report_unchanged(database_url):
             rows = conn.execute(text("SELECT * FROM bobos.deleted_usage")).mappings().all()
         assert {tuple(sorted(r.keys())) for r in rows} == {("agent", "cost", "day", "member", "project", "sessions", "turns")}
         assert sum(r["sessions"] for r in rows) == 2 and sum(r["turns"] for r in rows) == 3
+
+
+# -- text and events the database refuses (issue #47) ----------------------------------------------
+
+
+def _refuse(client, event_type):
+    """Make the database refuse every new event of one type, as it refuses an event it cannot store."""
+    from sqlalchemy import text
+
+    name = "refuse_" + event_type.replace(".", "_")
+    with client.app.state.bobos.engine.begin() as conn:
+        conn.execute(text(f"ALTER TABLE bobos.events ADD CONSTRAINT {name} CHECK (type <> '{event_type}') NOT VALID"))
+
+
+async def test_a_nul_in_a_turn_is_stored_and_streamed_as_a_replacement_character(database_url):
+    async with running_app(make_settings(database_url), runner=FakeRunner()) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "first"})).json()
+        await wait_idle(client, s["id"])
+        streamed = []
+
+        async def read():
+            async with client.stream("GET", f"/v1/sessions/{s['id']}/events/stream?after=0") as response:
+                async for line in response.aiter_lines():
+                    if line.startswith("data: "):
+                        streamed.append(json.loads(line[6:]))
+                        if streamed[-1]["type"] == "session.state" and streamed[-1]["data"]["state"] == "ended":
+                            return
+
+        reader = asyncio.create_task(read())
+        await asyncio.sleep(0.3)
+        # NUL: the tool call, its result and the answer hold NUL characters, also in a key.
+        r = await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "NUL\x00 please"})
+        assert r.status_code == 200
+        s = await wait_idle(client, s["id"])
+        assert s["reason"] == "end_turn" and s["turns"] == 2 and s["usage"]["total_cost"] == 0.02
+        await client.post(f"/v1/sessions/{s['id']}/archive")
+        await asyncio.wait_for(reader, 10)
+        page = await client.get(f"/v1/sessions/{s['id']}/events")
+        assert "\\u0000" not in page.text
+        events = page.json()["events"]
+        second = events[[e["type"] for e in events].index("user.message", 1):]
+        data = {e["type"]: e["data"] for e in second}
+        assert data["user.message"]["text"] == "NUL\ufffd please"
+        assert data["agent.tool_call"]["input"] == {"command": "printf 'a\\0b'", "arg\ufffd": "x\ufffd"}
+        assert data["agent.tool_result"]["output"] == "a\ufffdb"
+        assert data["agent.message"]["text"] == "Done with turn 2.\ufffd"
+        assert (await client.get(f"/v1/sessions/{s['id']}/result")).json()["answer"] == "Done with turn 2.\ufffd"
+        # The stream carries what is stored, and its deltas carry the same text.
+        stored = {e["seq"]: (e["type"], e["data"]) for e in events}
+        live = [(e["seq"], e["type"], e["data"]) for e in streamed if "seq" in e]
+        assert live and all(stored[seq] == (kind, d) for seq, kind, d in live)
+        deltas = "".join(e["data"]["text"] for e in streamed if e["type"] == "agent.message_delta")
+        assert "Done with turn 2.\ufffd" in deltas and "\x00" not in deltas
+
+
+async def test_an_event_the_database_refuses_is_left_out_and_the_turn_goes_on(database_url):
+    async with running_app(make_settings(database_url), runner=FakeRunner()) as client:
+        await setup_agent(client)
+        _refuse(client, "agent.tool_result")
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "hello"})).json()
+        s = await wait_idle(client, s["id"])
+        assert s["reason"] == "end_turn" and s["turns"] == 1 and s["usage"]["total_cost"] == 0.01
+        events = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
+        assert "agent.tool_result" not in types(events) and "session.error" not in types(events)
+        done = [e["data"] for e in events if e["type"] == "turn.completed"][0]
+        assert done["stop_reason"] == "end_turn" and done["usage"]["cost"] == 0.01
+        assert any("agent.tool_result" in w and "could not store" in w for w in done["warnings"])
+        assert (await client.get(f"/v1/sessions/{s['id']}/result")).json()["answer"] == "Done with turn 1."
+        # The session takes the next turn.
+        await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "again"})
+        assert (await wait_idle(client, s["id"]))["turns"] == 2
+
+
+async def test_when_the_end_of_a_turn_is_refused_its_usage_and_state_are_still_stored(database_url):
+    async with running_app(make_settings(database_url), runner=FakeRunner()) as client:
+        await setup_agent(client)
+        _refuse(client, "turn.completed")
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "hello"})).json()
+        s = await wait_idle(client, s["id"])
+        assert s["state"] == "idle" and s["reason"] == "error"
+        assert s["turns"] == 1 and s["usage"]["total_cost"] == 0.01
+        events = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
+        assert types(events)[-2:] == ["session.error", "session.state"]
+        assert "could not store the end of this turn" in events[-2]["data"]["message"]
+        assert events[-1]["data"] == {"state": "idle", "reason": "error"}

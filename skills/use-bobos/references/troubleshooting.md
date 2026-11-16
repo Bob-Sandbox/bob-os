@@ -49,6 +49,9 @@ Contents: starting the stack, connecting, permissions, sessions, memory stores, 
 | Session is `idle (error)` | `bobos sessions events <id> -o wide` shows the error line, which starts with `!`. Send a message to try again; the workspace is kept. `Invalid or expired API key` means the user must set `BOB_API_KEY` again. |
 | `Bob could not resume this session's conversation` | Bob lost or still locks its conversation. Send the next message: it starts a new Bob conversation in the same workspace. Bob does not remember the earlier turns; files and branch are unchanged. |
 | Stop reason `cancelled` and nobody interrupted | The sandbox stopped the turn, often because the machine is short of memory. The warning is under the `turn.completed` line. Run fewer sessions at once, or give the machine more memory. |
+| `�` in a tool result or a message | The text had a NUL character (binary output, `/proc/<pid>/cmdline`, `find -print0`). The database cannot store a NUL, so Bob OS shows `�` in its place. Nothing to fix. |
+| `warning: Bob OS could not store an event of this turn and left it out` | The database refused one event. The turn went on; only that event is missing. The server log has the error. |
+| `Bob OS could not store the end of this turn` | The session is `idle (error)`. The usage counts the turn, but its answer and changed-file list are not stored. The workspace is kept. Send the next message. |
 | `[TIMED OUT after <n>s]` in a tool result | Bob Shell ended a long command (default 30 s, at most 270 s). Tell Bob in the message how long the command takes, or to run it in the background and read its output file. |
 | `The session is working on a turn` (`session_busy`) | `bobos sessions send` and `bobos sessions push` need an idle session. Wait, or `bobos sessions interrupt <id>`. |
 | `Approval <id> is not pending on this session` | Already answered, or the turn ended. `bobos sessions get <id>`. |
