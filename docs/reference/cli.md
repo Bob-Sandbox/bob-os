@@ -80,7 +80,7 @@ See [Projects and members](../guides/projects-and-members.md).
 
 ## Deployments
 
-`deploy` is an alias of `deployments`. A deployment runs an agent on a schedule; see SPEC.md, "Deployments".
+A deployment runs an agent on a schedule; see SPEC.md, "Deployments".
 
 | Command | Options | Does |
 |---|---|---|

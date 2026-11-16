@@ -1,4 +1,5 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runCli, tempHome } from "./helpers.js";
 import { startMockServer, type MockServer } from "./mock-server.js";
@@ -199,6 +200,25 @@ describe("deployments", () => {
     expect(r.stderr).toMatch(/not only deployments/);
   });
 
+  it("applies an agent and its deployment from one folder, and moves the deployment to a new agent version", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bobos-dep-"));
+    mkdirSync(join(dir, "agents", "sched"), { recursive: true });
+    mkdirSync(join(dir, "deployments"));
+    writeFileSync(join(dir, "agents", "sched", "agent.md"), "---\nname: sched\n---\nYou help.");
+    writeFileSync(join(dir, "deployments", "sched-daily.md"), "---\nname: sched-daily\nagent: sched\nschedule: {cron: \"0 6 * * *\"}\n---\nCheck.");
+    let r = await cli(["apply", dir, "--yes"]);
+    expect(r.code).toBe(0);
+    expect(json(r.stdout).applied.map((a: any) => `${a.kind}:${a.name}:${a.action}`)).toEqual(["agent:sched:create", "deployment:sched-daily:create"]);
+    expect(json((await cli(["deployments", "get", "sched-daily"])).stdout).agent_version).toBe(1);
+    writeFileSync(join(dir, "agents", "sched", "agent.md"), "---\nname: sched\n---\nYou help carefully.");
+    r = await cli(["apply", dir, "--dry-run"]);
+    expect(json(r.stdout).plan.map((p: any) => `${p.kind}:${p.action}:${(p.changes ?? []).join(",")}`)).toEqual([
+      "agent:update:instructions", "deployment:update:agent_version"]);
+    r = await cli(["apply", dir, "--yes"]);
+    expect(r.code).toBe(0);
+    expect(json((await cli(["deployments", "get", "sched-daily"])).stdout).agent_version).toBe(2);
+  });
+
   it("lists, gets, pauses, runs, unpauses and lists runs", async () => {
     await setupAgent();
     await cli(["deployments", "apply", DEP, "--yes"]);
@@ -224,8 +244,10 @@ describe("deployments", () => {
     r = await cli(["deployments", "run", "weekday-hello"]);
     expect(r.code).toBe(1);
     expect(r.stderr).toMatch(/archived/);
-    expect(json((await cli(["deployments", "list"])).stdout).deployments[0].state).toBe("archived");
-    expect((await cli(["deployments", "list", "-o", "table"])).stderr).toMatch(/No items found/);
+    const listed = json((await cli(["deployments", "list"])).stdout).deployments;
+    expect(listed.find((d: any) => d.name === "weekday-hello").state).toBe("archived");
+    expect((await cli(["deployments", "list", "-o", "table"])).stdout).not.toMatch(/weekday-hello/);
+    expect((await cli(["deployments", "list", "--all", "-o", "table"])).stdout).toMatch(/weekday-hello\s+archived/);
   });
 });
 

@@ -150,7 +150,8 @@ PY
 pass "result --patch"
 
 # 8. A deployment on a one-minute schedule fires and links its run to a session; pause stops it;
-#    run-now works while paused.
+#    run-now works while paused. Not with real Bob: it starts two more sessions.
+if [ "$real" != 1 ]; then
 mkdir -p "$work/deployments"
 cat > "$work/deployments/e2e-every-minute.md" <<'MD'
 ---
@@ -165,7 +166,7 @@ bobos deployments apply "$work/deployments/e2e-every-minute.md" --yes >/dev/null
 [ "$(bobos deployments get e2e-every-minute --json | field 'len(d["upcoming_runs_at"])')" = 5 ] || fail "deployments get"
 run=""
 for _ in $(seq 1 60); do
-    run="$(bobos deployments runs e2e-every-minute --json | field '(d["runs"] or [{}])[-1].get("session_id") or ""')"
+    run="$(bobos deployments runs e2e-every-minute --json | field 'next((r["session_id"] for r in d["runs"] if r["session_id"]), "")')"
     [ -n "$run" ] && break
     sleep 2
 done
@@ -187,6 +188,7 @@ done
 [ "$(bobos deployments runs e2e-every-minute --json | field 'len(d["runs"])')" = "$((fired + 1))" ] || fail "a paused deployment fired"
 bobos deployments archive e2e-every-minute >/dev/null
 pass "a paused deployment does not fire; archive"
+fi
 
 # 9. Stop (only the stack this script started).
 if [ "$external" = 0 ] && [ "${BOBOS_E2E_KEEP:-0}" != 1 ]; then

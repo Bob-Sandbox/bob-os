@@ -7,8 +7,8 @@ and writes a deployment run: the session id, or the error that stopped it.
 
 The poller claims due deployments with `FOR UPDATE SKIP LOCKED` and moves `next_run_at` to the
 next occurrence after now in the same transaction, so one occurrence fires once, and missed
-occurrences are never made up. An occurrence missed by more than `MISSED_AFTER` (the server
-was down or stalled) is skipped without a run.
+occurrences are never made up. An occurrence missed by more than 60 seconds, or two poll
+intervals if that is longer (the server was down or stalled), is skipped without a run.
 
 The cron and time zone code is Agno's (`agno.scheduler.cron`); the Agno schedule tables and
 executor are not used (the executor records no session id for /v1/sessions, and it signs every
@@ -46,7 +46,7 @@ UNFIXABLE = ("agent_archived", "environment_archived", "not_found", "project_not
 # The parts an apply reports as changed, in this order.
 CHANGES = ("description", "agent", "agent_version", "environment", "repository", "message", "schedule", "owner")
 UPCOMING = 5
-# An occurrence older than this is skipped, not fired late.
+# An occurrence older than this (or than two poll intervals, if longer) is skipped, not fired late.
 MISSED_AFTER = timedelta(seconds=60)
 DEFAULT_POLL_SECONDS = 15.0
 
@@ -136,6 +136,7 @@ class Deployments:
                  sessions: SessionManager) -> None:
         self.engine, self.agents, self.environments, self.sessions = engine, agents, environments, sessions
         self._task: asyncio.Task | None = None
+        self.missed_after = MISSED_AFTER
 
     # -- store (synchronous; called off the event loop) ---------------------------
 
@@ -284,7 +285,7 @@ class Deployments:
                 row = dict(row)
                 conn.execute(update(d).where(d.c.project == row["project"], d.c.name == row["name"])
                              .values(next_run_at=next_after(row["cron"], row["timezone"], now)))
-                if now - row["next_run_at"] > MISSED_AFTER:
+                if now - row["next_run_at"] > self.missed_after:
                     log.info("deployment %s/%s missed its run at %s; not made up", row["project"], row["name"],
                              db.iso(row["next_run_at"]))
                     continue
@@ -376,6 +377,7 @@ class Deployments:
             await asyncio.sleep(interval)
 
     def start(self, interval: float = DEFAULT_POLL_SECONDS) -> None:
+        self.missed_after = max(MISSED_AFTER, timedelta(seconds=2 * interval))
         self._task = asyncio.create_task(self._loop(interval), name="deployments")
 
     async def stop(self) -> None:

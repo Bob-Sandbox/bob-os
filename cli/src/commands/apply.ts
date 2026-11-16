@@ -109,6 +109,14 @@ export async function apply(
 
   const plan = [];
   for (const def of defs) plan.push(await applyOne(client, def, true));
+  // A deployment pins the agent's current version. Its dry run comes before the agent is
+  // applied, so when the same apply creates or changes its agent, it moves to the new version.
+  const changed = new Set(plan.filter((p) => p.kind === "agent" && p.action !== "unchanged").map((p) => p.name));
+  for (const [i, def] of defs.entries()) {
+    if (def.kind === "deployment" && plan[i].action === "unchanged" && changed.has(String(def.payload.agent))) {
+      plan[i] = { ...plan[i], action: "update", changes: ["agent_version"] };
+    }
+  }
 
   if (opts.dryRun) {
     if (json) printJson({ dry_run: true, plan: plan.map(({ result, ...p }) => p) });

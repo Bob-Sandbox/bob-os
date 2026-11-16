@@ -232,7 +232,7 @@ Pause, unpause, run and archive need the owner or an admin (403 `forbidden`). Th
 }
 ```
 
-The run object: `{"id": "drun_...", "deployment", "trigger": "schedule|manual", "scheduled_at", "agent_version", "session_id", "error": null | {"code", "message"}, "created_at"}`. Error codes that pause the deployment: `agent_archived`, `environment_archived`, `not_found` (the agent, its version or the environment), `project_not_found`, `owner_revoked`. Every other error, for example `too_many_sandboxes`, `environment_not_ready` or `missing_bob_api_key`, fails the run only. An occurrence missed by more than 60 seconds (the server was down) is skipped without a run.
+The run object: `{"id": "drun_...", "deployment", "trigger": "schedule|manual", "scheduled_at", "agent_version", "session_id", "error": null | {"code", "message"}, "created_at"}`. Error codes that pause the deployment: `agent_archived`, `environment_archived`, `not_found` (the agent, its version or the environment), `project_not_found`, `owner_revoked`. Every other error, for example `too_many_sandboxes`, `environment_not_ready` or `missing_bob_api_key`, fails the run only. An occurrence missed by more than 60 seconds, or by two poll intervals if that is longer (the server was down), is skipped without a run.
 
 ### Sessions
 

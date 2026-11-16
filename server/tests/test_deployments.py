@@ -130,6 +130,19 @@ async def test_missed_occurrences_are_not_made_up(database_url):
         assert (await client.get("/v1/deployments/nightly-review/runs")).json()["runs"] == []
 
 
+async def test_a_long_poll_interval_does_not_skip_late_occurrences(database_url):
+    # With a poll every 120 s an occurrence is claimed up to 120 s late; it still fires.
+    async with running_app(make_settings(database_url, deployment_poll_seconds=120)) as client:
+        await setup_agent(client)
+        await client.post("/v1/deployments/apply", json=DEPLOYMENT)
+        due(client, ago=timedelta(seconds=100))
+        [run] = await fire(client)
+        assert run["session_id"]
+        await wait_idle(client, run["session_id"])
+        due(client, ago=timedelta(seconds=300))
+        assert await fire(client) == []
+
+
 async def test_pause_unpause_without_backfill_and_run_now_while_paused(database_url):
     async with running_app(settings(database_url)) as client:
         await setup_agent(client)

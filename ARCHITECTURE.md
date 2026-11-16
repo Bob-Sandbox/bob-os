@@ -967,6 +967,8 @@ A role is the only source of permissions. The table states the rules in full.
 | Send a message to a session, or push its branch | only the member who started it | only the member who started it |
 | Interrupt a session, answer its approvals, archive it | only sessions they started | every session |
 | List, create and revoke the keys of the project | no | yes |
+| Apply a deployment, and become its owner | yes | yes |
+| Pause, unpause, run now and archive a deployment | only deployments they own | every deployment |
 
 Two of these rules follow from the design of the earlier sections. Only an admin changes environments, because an environment sets the network rules, and the network rules are the main control on where a secret can go (section 12.2). Only the starter sends a message to a session, an admin included, because a turn runs with the starter's Bob API key and a message from another person would spend that member's credits.
 

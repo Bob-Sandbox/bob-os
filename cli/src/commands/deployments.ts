@@ -44,7 +44,7 @@ export function deploymentStateText(d: Pick<Deployment, "state" | "paused_reason
 const schedule = (d: Deployment) => `${d.schedule.cron} (${d.schedule.timezone})`;
 
 export function registerDeployments(program: Command): void {
-  const deps = program.command("deployments").alias("deploy").description("Run agents on a schedule");
+  const deps = program.command("deployments").description("Run agents on a schedule");
 
   deps
     .command("apply <path>")
