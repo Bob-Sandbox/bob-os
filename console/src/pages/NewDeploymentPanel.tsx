@@ -117,7 +117,7 @@ export function NewDeploymentPanel({ onClose, onCreated }: { onClose: () => void
               </button>
             ))}
           </div>
-          <SchedulePreview cron={!!f.cron.trim()} preview={preview} />
+          <SchedulePreview cron={!!f.cron.trim() && !!chosen} preview={preview} />
         </div>
 
         <div className="field-group">
