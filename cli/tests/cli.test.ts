@@ -226,6 +226,14 @@ describe("deployments", () => {
     r = await cli(["apply", dir, "--yes"]);
     expect(r.code).toBe(0);
     expect(json((await cli(["deployments", "get", "sched-daily"])).stdout).agent_version).toBe(2);
+    // With `agent_version:` in its header, the deployment keeps that version when the agent changes.
+    writeFileSync(join(dir, "deployments", "sched-daily.md"), "---\nname: sched-daily\nagent: sched\nagent_version: 1\nschedule: {cron: \"0 6 * * *\"}\n---\nCheck.");
+    writeFileSync(join(dir, "agents", "sched", "agent.md"), "---\nname: sched\n---\nYou help very carefully.");
+    r = await cli(["apply", dir, "--yes"]);
+    expect(r.code).toBe(0);
+    const sent = mock.requests.filter((q) => q.path === "/v1/deployments/apply").at(-1)!;
+    expect(sent.body!.agent_version).toBe(1);
+    expect(json((await cli(["deployments", "get", "sched-daily"])).stdout).agent_version).toBe(1);
   });
 
   it("restores an archived agent in the same apply without moving or re-applying its deployment", async () => {
