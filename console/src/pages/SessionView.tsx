@@ -361,7 +361,7 @@ export function MemoryEventRow({ item }: { item: Extract<Item, { kind: "memory_u
   );
 }
 
-function ToolRow({ item }: { item: Extract<Item, { kind: "tool" }> }) {
+export function ToolRow({ item }: { item: Extract<Item, { kind: "tool" }> }) {
   if (item.sub) return <SubagentRow item={item} group={item.sub} />;
   return <PlainToolRow item={item} />;
 }
