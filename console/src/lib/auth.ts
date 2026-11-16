@@ -66,3 +66,23 @@ export function watchTokenHash(onToken: (token: string) => void): () => void {
   window.addEventListener("hashchange", listener);
   return () => window.removeEventListener("hashchange", listener);
 }
+
+const PROJECT_KEY = "bobos.console.project";
+
+/** The project chosen in this tab with the installation key, kept like the token. */
+export function readProject(): string | undefined {
+  try {
+    return sessionStorage.getItem(PROJECT_KEY) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function storeProject(project: string | undefined): void {
+  try {
+    if (project) sessionStorage.setItem(PROJECT_KEY, project);
+    else sessionStorage.removeItem(PROJECT_KEY);
+  } catch {
+    // without storage the choice lives only in memory for this page
+  }
+}
