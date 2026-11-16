@@ -2,7 +2,7 @@
 
 Find the first words of the error message. Each entry gives the cause and the fix.
 
-Contents: starting the stack, connecting, permissions, sessions, apply.
+Contents: starting the stack, connecting, permissions, sessions, memory stores, apply.
 
 ## Starting the stack
 
@@ -54,6 +54,16 @@ Contents: starting the stack, connecting, permissions, sessions, apply.
 | `Approval <id> is not pending on this session` | Already answered, or the turn ended. `bobos sessions get <id>`. |
 | `push_not_allowed` | The session is read-only (`--push off`). |
 | `too_many_sandboxes` | The server runs its maximum number of sandboxes. Wait for other turns to end. |
+
+## Memory stores
+
+| Message or symptom | Cause and fix |
+|---|---|
+| `Memory store '<name>' not found` or `is archived` | The store is missing or archived; an archived store cannot be attached. `bobos memory list --all`. |
+| `memory_unsupported` | The server uses the `agno` sandbox backend. Memory stores need the native backend. Ask the operator. |
+| `! memory <store>: refused <path> (<reason>)` in the events | Bob OS did not save that change. `read_only`: the store is attached read only or archived. Other reasons: [memory.md](memory.md#events). |
+| `! memory <store>: conflict on <path>` | The store changed first and kept its version. Read it with `bobos memory cat <store> <path>`. |
+| `store_in_use` on `bobos memory delete` | A session that is not ended has the store. Archive those sessions, or archive the store instead. |
 
 ## Apply and output
 

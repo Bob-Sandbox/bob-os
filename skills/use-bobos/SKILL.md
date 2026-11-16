@@ -1,6 +1,6 @@
 ---
 name: use-bobos
-description: Operates Bob OS, the self-hosted managed-agent platform for IBM Bob, with the bobos CLI. Covers servers and login, projects and member keys, the local stack (bobos local up, down, upgrade, logs), status and usage, sessions (start, follow, send messages, approve or deny tool calls, interrupt, read results and patches, push, archive, delete), sandboxes, secrets in the vault, the web console, JSON output, exit codes and troubleshooting. Use it when the user mentions Bob OS, bobos, a Bob agent session, a managed agent, a sandbox, an approval, the vault, or a Bob OS error message. Writing or changing an agent.md manifest or an environment YAML file belongs to the build-bobos-agent skill. Scheduled deployments, cron schedules and deployment runs belong to the schedule-bobos-agent skill.
+description: Operates Bob OS, the self-hosted managed-agent platform for IBM Bob, with the bobos CLI. Covers servers and login, projects and member keys, the local stack (bobos local up, down, upgrade, logs), status and usage, sessions (start, follow, send messages, approve or deny tool calls, interrupt, read results and patches, push, archive, delete), sandboxes, secrets in the vault, memory stores (create, import, attach with --memory, versions, restore, redact, archive), the web console, JSON output, exit codes and troubleshooting. Use it when the user mentions Bob OS, bobos, a Bob agent session, a managed agent, a sandbox, an approval, the vault, a memory store or agent memory, or a Bob OS error message. Writing or changing an agent.md manifest or an environment YAML file belongs to the build-bobos-agent skill. Scheduled deployments, cron schedules and deployment runs belong to the schedule-bobos-agent skill.
 license: MIT
 compatibility: Requires the bobos CLI (Node.js 22 or later) and a Bob OS server. The local stack needs Podman or Docker with compose.
 metadata:
@@ -25,6 +25,7 @@ Bob OS runs custom IBM Bob agents as managed agents on infrastructure that the u
 | Session | One task for one agent: an environment, an optional git repository, and messages. Each message starts one turn. |
 | Sandbox | The container of one turn. Each turn gets a new container on the same two volumes, so the workspace and Bob's conversation carry over. |
 | Vault | The encrypted store for secrets. A value can be set and deleted, never read back. |
+| Memory store | A collection of text files that sessions attach, so that an agent keeps what it learns from one session to the next. |
 
 A session is `running` while a turn works, `idle` between turns (with a reason such as `end_turn` or `awaiting_approval`), and `ended` after archive.
 
@@ -34,7 +35,7 @@ You run `bobos` without a terminal. This changes its behavior:
 
 - **Output is JSON by default** when stdout is not a terminal. Add `-o wide` for the human view with every column in full (`-o table` can hide columns that do not fit `COLUMNS`), or `--json id,state` for only some fields. Put `--json` after the command: `bobos sessions list --json id,state`. Before the command, `--json` takes the command name as its field list.
 - **Progress and `Success:` lines go to stderr.** Stdout holds only the result.
-- **Commands that ask a question need a flag.** `bobos apply` needs `--dry-run` or `--yes`. `bobos sessions delete`, `bobos keys revoke`, `bobos projects archive` and `bobos local down --volumes` need `--yes`. Add `--yes` only after the user confirms (see Safety rules).
+- **Commands that ask a question need a flag.** `bobos apply` needs `--dry-run` or `--yes`. `bobos sessions delete`, `bobos keys revoke`, `bobos projects archive`, `bobos memory delete`, `bobos memory redact` and `bobos local down --volumes` need `--yes`. Add `--yes` only after the user confirms (see Safety rules).
 - **Commands that read a hidden value cannot run for the user.** `bobos secrets set` and `bobos login` read a secret from a hidden prompt or stdin. Give the user the command to type in their own terminal.
 - **`bobos sessions events <id> --follow` never returns by itself.** Do not use it to wait. See "Wait for a turn" below.
 - Choose the server and project per command with `--server <name>` and `--project <name>`, placed after the command. See [references/servers-projects-keys.md](references/servers-projects-keys.md).
@@ -83,7 +84,7 @@ bobos sessions start pr-reviewer --repo https://github.com/octocat/Hello-World \
     --message "Review the most recent commit" --json id,state
 ```
 
-Other options: `--ref`, `--push <branches|session|all|off>`, `--read-only`, `--env`, `--title`, `--agent-version`. Run `bobos sessions start --help` for details.
+Other options: `--ref`, `--push <branches|session|all|off>`, `--read-only`, `--env`, `--title`, `--agent-version`, and `--memory <store>[:read_only]` to attach a memory store. Run `bobos sessions start --help` for details.
 
 **Wait for a turn.** With stdin closed, `bobos sessions connect` prints the event log as plain lines and returns when the session is idle or ended, or when an approval waits:
 
@@ -124,6 +125,7 @@ States, reasons, push rules, the event types and who may do what are in [referen
 | Start, stop, upgrade a stack on this machine | `bobos local up`, `bobos local down`, `bobos local status`, `bobos local logs`, `bobos local upgrade` | [references/local-stack.md](references/local-stack.md) |
 | Servers, projects, member keys | `bobos login`, `bobos servers use`, `bobos projects create`, `bobos keys create` | [references/servers-projects-keys.md](references/servers-projects-keys.md) |
 | Secrets | `bobos secrets list`, `bobos secrets set`, `bobos secrets delete` | [references/secrets.md](references/secrets.md) |
+| Memory stores | `bobos apply memory/<name>.yaml`, `bobos memory import`, `ls`, `cat`, `put`, `rm`, `versions`, `restore`, `redact`, `archive`, `delete`; `sessions start --memory <store>` | [references/memory.md](references/memory.md) |
 | Cost | `bobos usage --days 7 -o wide` (tables per agent, member and day) | |
 | Running sandboxes | `bobos sandboxes list`, `bobos sandboxes stop <session-id>` | |
 | Agents and environments (read only) | `bobos agents list`, `bobos agents versions <id>`, `bobos environments list`, `bobos environments get <name>` | build-bobos-agent skill |
@@ -131,7 +133,7 @@ States, reasons, push rules, the event types and who may do what are in [referen
 
 ## The console
 
-`bobos console` opens the web console in the browser, signed in with the current server's token. The token travels in the URL fragment. Do not run `bobos console --print`: it prints a URL that contains the token. Tell the user to run `bobos console` themselves. The console has pages for Home (approvals and errors first), Sessions, Agents, Environments, Deployments, Apply, Secrets, Usage, Members (admins), and Platform (installation key). It cannot start, stop or upgrade the stack.
+`bobos console` opens the web console in the browser, signed in with the current server's token. The token travels in the URL fragment. Do not run `bobos console --print`: it prints a URL that contains the token. Tell the user to run `bobos console` themselves. The console has pages for Home (approvals and errors first), Sessions, Agents, Environments, Deployments, Memory, Apply, Secrets, Usage, Members (admins), and Platform (installation key). It cannot start, stop or upgrade the stack.
 
 ## Safety rules
 
@@ -139,6 +141,7 @@ States, reasons, push rules, the event types and who may do what are in [referen
   - `bobos sessions archive <id>` deletes the workspace volumes. `bobos sessions delete <id> --yes` removes the session, its events and result for good.
   - `bobos agents archive <id>` and `bobos environments archive <name>` stop new sessions.
   - `bobos secrets delete <NAME>` removes a value that cannot be recovered.
+  - `bobos memory rm <store> <path>` and `bobos memory archive <store>` run without a prompt; archive cannot be undone. `bobos memory delete <store> --yes` removes a store and its versions for good. `bobos memory redact <store> <version> --yes` removes a version's content for good.
   - `bobos sandboxes stop <session-id>` stops a running turn.
   - `bobos keys revoke <id> --yes` stops a member's key at once. `bobos projects archive <name> --yes` stops every key of a project.
   - `bobos local down --volumes --yes` deletes the database, all agents, sessions and secrets of the stack.

@@ -49,6 +49,7 @@ Error: The run failed: No BOB_API_KEY secret is stored for dana or for project d
 | `not_found` | Pauses itself. | The agent, its version or the environment is gone. Fix the file and apply it. Then unpause. |
 | `project_not_found` | Pauses itself. | The project is archived. Ask the operator. |
 | `owner_revoked` | Pauses itself. | The owner's key was revoked. A member with a working key applies the deployment again and becomes the owner. Then unpause. |
+| `store_archived`, `store_not_found` | Pauses itself. | A memory store in `memory_stores` was archived or deleted. Remove it from the file, or point to another store, and apply the deployment. Then unpause. |
 | `missing_bob_api_key` | Only this run fails. | The owner stores `BOB_API_KEY` (`bobos secrets set BOB_API_KEY --mine`), or an admin stores a project key. |
 | `environment_not_ready` | Only this run fails. | The environment is building or failed. `bobos environments get <name>`. |
 | `too_many_sandboxes` | Only this run fails. | The server was full. Usually no action; move the schedule if it repeats. |

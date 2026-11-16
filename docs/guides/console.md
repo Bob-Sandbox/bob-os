@@ -1,6 +1,6 @@
 # The console
 
-The console is the web UI of Bob OS. It does the same work as the `bobos` CLI, through the same API: start and follow sessions, answer approvals, edit agents and environments, manage secrets, and see the usage. The server serves it at `/console/`.
+The console is the web UI of Bob OS. It does the same work as the `bobos` CLI, through the same API: start and follow sessions, answer approvals, edit agents and environments, manage memory stores and secrets, and see the usage. The server serves it at `/console/`.
 
 ![The Home page](../images/console-home.png)
 
@@ -43,7 +43,7 @@ Keyboard shortcuts on Home:
 
 ## Sessions
 
-**Sessions** lists every session of the project with its state, agent, turns and cost. **Started by** names the member who started each session, and **Mine** shows only your own. **New session** asks for the agent, the environment, the repository and the first message. With a repository, it also asks what Bob can push, and it shows if the vault has a `GIT_TOKEN`.
+**Sessions** lists every session of the project with its state, agent, turns and cost. **Started by** names the member who started each session, and **Mine** shows only your own. **New session** asks for the agent, the environment, the repository and the first message. With a repository, it also asks what Bob can push, and it shows if the vault has a `GIT_TOKEN`. **Memory stores** attaches up to 8 memory stores, each **Read and write** or **Read only**.
 
 Open a session to work with it:
 
@@ -91,7 +91,13 @@ A dry run after each edit says what **Create environment** will do, for example 
 
 **Deployments** lists the agents that run on a schedule, one row each: **Enabled**, the name, the cron expression with the offset of its time zone, the agent and its version, the next run and the last change. The **Enabled** switch pauses and unpauses a deployment. Its owner and every admin can use it. Open a deployment to see its message, its next runs and its runs, and to run, pause or archive it.
 
-**Create deployment** opens a panel beside the table. Fill in the name, the cron expression (or pick a preset), the agent and the environment, the first message, an optional context (a JSON object that each run adds to its first message; **Format** indents it), an optional description and the time zone. A few moments after each edit, the panel shows the next three runs, or the server's reason why the deployment cannot apply. When the name is taken, the panel says so: **Create** then updates that deployment. **Advanced configuration** holds the agent version (by default the latest one), a repository, its branch and the push rule. **Edit**, on a row or on a deployment's page, opens the same panel with the deployment's settings, for its owner and admins. The name cannot change. Before you save, the panel lists what will change, and when you are not the owner it says that you become the owner: the runs then start as you and use your secrets. **Create** and **Save** do what `bobos apply` does with a `deployments/<name>.md` file; see [Scheduled deployments](scheduled-deployments.md).
+**Create deployment** opens a panel beside the table. Fill in the name, the cron expression (or pick a preset), the agent and the environment, the first message, an optional context (a JSON object that each run adds to its first message; **Format** indents it), an optional description and the time zone. A few moments after each edit, the panel shows the next three runs, or the server's reason why the deployment cannot apply. When the name is taken, the panel says so: **Create** then updates that deployment. **Memory stores (optional)** attaches memory stores to each run, as the `memory_stores` key does. **Advanced configuration** holds the agent version (by default the latest one), a repository, its branch and the push rule. **Edit**, on a row or on a deployment's page, opens the same panel with the deployment's settings, for its owner and admins. The name cannot change. Before you save, the panel lists what will change, and when you are not the owner it says that you become the owner: the runs then start as you and use your secrets. **Create** and **Save** do what `bobos apply` does with a `deployments/<name>.md` file; see [Scheduled deployments](scheduled-deployments.md).
+
+## Memory
+
+**Memory** lists the memory stores of the project with their number of memories. **Status** shows active, archived or all stores. **Create memory store** asks for a name and a description; Bob reads the description in every session that attaches the store.
+
+Open a store to browse its memories as a tree of files. Select a file to read it, **Edit** it or **Delete** it. **Add memory** creates one. **History** lists the versions of a memory, with the session or member that made each, and **Store history** lists every change of the store. **Restore** makes an old version current again; **Redact** removes an old version's content for good (admins). The actions menu archives the store, or deletes it (admins). An archived store is read only. A session's page shows its attached stores, and its transcript shows what Bob OS saved, refused or dropped in a conflict, with links to the memories. See [Memory stores](memory.md).
 
 ## Apply
 

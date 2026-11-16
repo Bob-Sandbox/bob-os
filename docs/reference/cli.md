@@ -56,7 +56,7 @@ See [Projects and members](../guides/projects-and-members.md).
 
 | Command | Options | Does |
 |---|---|---|
-| `apply <path>` | `--dry-run`, `-y, --yes`, `--wait` | Creates or updates agents, environments and deployments. `<path>` is an agent folder, an `agent.md`, an environment `.yaml`, a deployment `.md` (in a `deployments` folder, or with a `schedule` in its header), or a project folder (`environments/*.yaml`, `agents/<name>/agent.md`, `<name>/agent.md`, `deployments/*.md`). Shows the plan (`+` create, `~` update with the changed parts, `=` unchanged) and asks first. Without a terminal it needs `--yes` or `--dry-run`. `--wait` waits until every environment image is built, with progress on stderr. |
+| `apply <path>` | `--dry-run`, `-y, --yes`, `--wait` | Creates or updates agents, environments, deployments and memory stores. `<path>` is an agent folder, an `agent.md`, an environment `.yaml`, a memory store file `memory/<name>.yaml`, a deployment `.md` (in a `deployments` folder, or with a `schedule` in its header), or a project folder (`memory/*.yaml`, `environments/*.yaml`, `agents/<name>/agent.md`, `<name>/agent.md`, `deployments/*.md`, applied in that order). Shows the plan (`+` create, `~` update with the changed parts, `=` unchanged) and asks first. Without a terminal it needs `--yes` or `--dry-run`. `--wait` waits until every environment image is built, with progress on stderr. |
 
 ## Agents
 
@@ -80,7 +80,7 @@ See [Projects and members](../guides/projects-and-members.md).
 
 ## Deployments
 
-A deployment runs an agent on a schedule. For a step-by-step guide, see [Scheduled deployments](../guides/scheduled-deployments.md). It is a file `deployments/<name>.md`: the YAML header holds `name`, `agent`, `schedule` and the optional `description`, `agent_version`, `environment`, `repository` and `context`, and the Markdown body is the first message. `context` is a map of keys and values that each run adds to its first message as JSON; `deployments get` shows it.
+A deployment runs an agent on a schedule. For a step-by-step guide, see [Scheduled deployments](../guides/scheduled-deployments.md). It is a file `deployments/<name>.md`: the YAML header holds `name`, `agent`, `schedule` and the optional `description`, `agent_version`, `environment`, `repository`, `context` and `memory_stores` (the memory stores each session attaches: `{store, access, instructions}`), and the Markdown body is the first message. `context` is a map of keys and values that each run adds to its first message as JSON; `deployments get` shows it.
 
 A deployment runs the agent version that `agent_version` names. Without `agent_version`, it runs the version that is current when you apply it, and each apply moves it to the latest version.
 
@@ -95,6 +95,26 @@ A deployment runs the agent version that `agent_version` names. Without `agent_v
 | `deployments archive <name>` | | Stops the deployment for good. |
 | `deployments runs <name>` | `--failed`, `--limit <n>` | Lists the runs, newest first, with their sessions or errors. |
 
+## Memory stores
+
+A memory store keeps text files from one session to the next. For a step-by-step guide, see [Memory stores](../guides/memory.md). A store is a file `memory/<name>.yaml` with `name` and an optional `description`, applied with `apply`. `<path>` is a memory path such as `/conventions/testing.md`; the leading `/` may be left out.
+
+| Command | Options | Does |
+|---|---|---|
+| `memory list` | `--all` | Lists the stores with their number of memories, size and description. `--all` includes archived ones. |
+| `memory get <store>` | | Shows a store. |
+| `memory ls <store> [prefix]` | `--depth <0\|1>` | Lists the memories under a path prefix (default `/`). `--depth 1` lists only the children, with folders. |
+| `memory cat <store> <path>` | | Prints the content of a memory. With `--json`, the memory as JSON. |
+| `memory put <store> <path>` | `--file <file>`, `--if-sha <sha256>` | Creates or replaces a memory from the file, or from stdin without `--file`. `--if-sha` writes only if the memory's current sha256 is that one. |
+| `memory rm <store> <path>` | | Deletes a memory. Its versions stay. |
+| `memory import <store> <folder>` | | Puts every text file of the folder into the store, at `/<path in the folder>`. Dot files are left out; links, files that are not UTF-8 text or are larger than 100 KB, and invalid names are skipped with a warning. |
+| `memory export <store> <folder>` | | Writes each memory to `<folder>/<path>`. |
+| `memory versions <store> [path]` | `--limit <n>` (default 50) | Lists the versions, newest first, with the session or member that made each. With a path, of one memory. |
+| `memory restore <store> <version>` | | Makes an old version the current content of its memory, as a new version. |
+| `memory redact <store> <version>` | `-y, --yes` | Removes the content of an old version for good. Admin only. Asks first unless `--yes`. |
+| `memory archive <store>` | | Makes the store read only; new sessions cannot attach it. Cannot be undone. The store's creator or an admin. |
+| `memory delete <store>` | `-y, --yes` | Deletes the store, its memories and its versions for good. Admin only. Asks first unless `--yes`. Refused while a session that is not ended has the store. |
+
 ## Secrets
 
 | Command | Options | Does |
@@ -107,7 +127,7 @@ A deployment runs the agent version that `agent_version` names. Without `agent_v
 
 | Command | Options | Does |
 |---|---|---|
-| `sessions start <agent>` | `-m, --message <text>`, `--repo <url>`, `--ref <ref>`, `--push <branches\|session\|all\|off>`, `--read-only`, `--env <environment>`, `--title <title>`, `--agent-version <n>`, `--connect` | Starts a session. See [Run sessions](../guides/run-sessions.md#start-a-session). |
+| `sessions start <agent>` | `-m, --message <text>`, `--repo <url>`, `--ref <ref>`, `--push <branches\|session\|all\|off>`, `--read-only`, `--env <environment>`, `--title <title>`, `--agent-version <n>`, `--memory <store>[:read_only\|:read_write]` (repeatable), `--connect` | Starts a session. `--memory` attaches a [memory store](../guides/memory.md), read and write by default; at most 8. See [Run sessions](../guides/run-sessions.md#start-a-session). |
 | `sessions list` | `--agent <agent>`, `--state <running\|idle\|ended>`, `--limit <n>`, `--mine` | Lists the sessions of the project, newest first, with the member who started each (`BY`). `--mine`: only your own. |
 | `sessions get <id>` | | Shows a session and its pending approvals. |
 | `sessions connect <id>` | | Attaches the terminal: follow, talk, approve. |

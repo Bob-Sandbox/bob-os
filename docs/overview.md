@@ -19,6 +19,7 @@ Bob OS runs custom IBM Bob agents without a person at the keyboard. You describe
 | **Environment** | What the sandbox contains and what it can reach: extra packages, variables, secrets, network rules. The `default` environment is the base image unchanged. |
 | **Session** | One task: an agent, an environment, an optional git repository and your first message. A session has turns: one turn for each message you send. |
 | **Event** | One entry in a session's log: a message, a tool call, an approval request, a state change. |
+| **Memory store** | Text files that sessions attach, so that an agent keeps what it learns from one session to the next. See [Memory stores](guides/memory.md). |
 | **Vault** | The encrypted store for secrets such as `BOB_API_KEY`. You can set a value but never read it back. |
 | **Console** | The web UI at `<server>/console/`. |
 | **Project** | A separate workspace for one team, with its own agents, environments, secrets, sessions and usage. Every installation has the project `default`. |

@@ -1,12 +1,13 @@
 # The examples
 
-The folder [`examples/`](../../examples/) holds three agents and two environments. Each one shows a part of Bob OS. Apply all of them at once:
+The folder [`examples/`](../../examples/) holds three agents, two environments and a memory store. Each one shows a part of Bob OS. Apply all of them at once:
 
 ```bash
 bobos apply examples --yes --wait
 ```
 
 ```text
++ memory store team-notes (create)
 + environment node-gh (create)
 + environment python-dev (create)
 + agent app-builder (create)
@@ -23,6 +24,7 @@ bobos apply examples --yes --wait
 | [`app-builder`](#app-builder) | Agent | An agent that works alone and opens a pull request. |
 | [`python-dev`](#python-dev) | Environment | Python packages on top of the base image. |
 | [`node-gh`](#node-gh) | Environment | The GitHub CLI on top of the base image. |
+| [`team-notes`](#team-notes) | Memory store | A store that sessions attach, so that the agent keeps what it learns. |
 
 ## hello
 
@@ -96,7 +98,19 @@ Expected result: Bob writes `NOTES.md` and prints a pytest version. `bobos sessi
 
 [`examples/environments/node-gh.yaml`](../../examples/environments/node-gh.yaml) adds the GitHub CLI `gh` to the base image (which has Node 22 and git), and sets `CI=1` and `GH_PROMPT_DISABLED=1`. The `app-builder` example uses it.
 
+## team-notes
+
+[`examples/memory/team-notes.yaml`](../../examples/memory/team-notes.yaml) is a memory store: a name and a description, nothing else. It starts empty. Attach it to a session, and ask Bob to write a note:
+
+```bash
+bobos sessions start hello --memory team-notes \
+    --message "Our team writes commit messages in the imperative mood. Save this in your memory store as /conventions/commits.md." --connect
+```
+
+Expected result: when the turn ends, the event log shows `· memory team-notes: created /conventions/commits.md`, and `bobos memory cat team-notes /conventions/commits.md` prints the note. A second session with `--memory team-notes` can read it. [Memory stores](memory.md) walks through the rest.
+
 ## Next steps
 
 - [Define an agent](define-an-agent.md): build your own agent, step by step.
 - [Configure an environment](configure-an-environment.md): write your own environment.
+- [Memory stores](memory.md): fill, attach and audit a memory store.

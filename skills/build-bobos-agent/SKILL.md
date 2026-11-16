@@ -1,6 +1,6 @@
 ---
 name: build-bobos-agent
-description: Creates and changes Bob OS agents and environments. Covers the agent folder and its agent.md manifest (header keys, instructions, tool groups, skills, rules, hooks, subagents, modes, MCP servers, secrets, approval and limits), environment YAML files (packages, variables, secrets, network rules, custom base images), bobos apply with a dry run first, agent versions, and testing an agent with a session and fixing it. Use it when the user wants to build, write, edit, debug or test a Bob agent, a managed agent, an agent.md file, a Bob OS environment, sandbox packages or sandbox network rules. Operating sessions, secrets, servers and the local stack belongs to the use-bobos skill. Running an agent on a schedule (deployments, cron) belongs to the schedule-bobos-agent skill.
+description: Creates and changes Bob OS agents and environments. Covers the agent folder and its agent.md manifest (header keys, instructions, tool groups, skills, rules, hooks, subagents, modes, MCP servers, secrets, approval and limits), instructions for agents that use a memory store, environment YAML files (packages, variables, secrets, network rules, custom base images), bobos apply with a dry run first, agent versions, and testing an agent with a session and fixing it. Use it when the user wants to build, write, edit, debug or test a Bob agent, a managed agent, an agent.md file, a Bob OS environment, sandbox packages or sandbox network rules. Operating sessions, secrets, servers and the local stack belongs to the use-bobos skill. Running an agent on a schedule (deployments, cron) belongs to the schedule-bobos-agent skill.
 license: MIT
 compatibility: Requires the bobos CLI (Node.js 22 or later) and a Bob OS server. Applying an environment needs the admin role in the project.
 metadata:
@@ -153,9 +153,23 @@ Workflow:
 
 With `--wait`, a failed build exits with code 1 and prints the end of the build log. `bobos environments get node-tools -o wide` shows the status and the full log. A session can use an environment only when its status is `ready`. Each turn uses the environment as it is at that moment, so a change applies to the next turn of every session that uses it.
 
+## Agents that use a memory store
+
+A memory store keeps files from one session to the next (use-bobos skill, `references/memory.md`). The agent does not name a store: `agent.md` has no memory key. A session attaches stores with `bobos sessions start --memory <store>[:read_only]`, and a deployment with `memory_stores`. Bob OS then writes a rule for Bob that names each store, its folder (`.bobos/memory/<store>/` in the workspace), its access, the store's `description`, and the deployment's per-store `instructions`.
+
+Write the instructions so that they work with or without a store:
+
+- **Say what to keep.** For example: conventions of the repository, commands that work, mistakes not to repeat. Say what not to keep: task output, long logs, anything the repository already says.
+- **Say how to name files.** One topic per file, with a stable path such as `/conventions/testing.md` or `/repos/<repo>/build.md`. Tell Bob to update the file for a topic, not to add a new one each session.
+- **Never secrets.** Tell Bob never to write a token, password or key into memory. Bob OS removes known secret values from saved changes, but not a changed form of one.
+- **Read before work.** Tell Bob to read the store first and to keep each file short. A memory is at most 100 KB; files that break the rules are refused.
+- **Use read-only stores for reference material.** Text that Bob reads can steer it. A read-and-write store that untrusted input reaches (an issue, a pull request, a web page) can carry an injected instruction into every later session. Attach shared reference stores with `:read_only`, and give write access only to the agent that curates the store.
+
+The store's `description` (in `memory/<name>.yaml`) reaches every session that attaches it: put there what the store holds and how to use it. Put agent-specific guidance in the agent's instructions, or in the deployment's `instructions` for that store.
+
 ## Apply a whole project folder
 
-`bobos apply <folder>` also takes a project folder. It applies `environments/*.yaml` first, then `agents/<name>/agent.md` and `<name>/agent.md`, then `deployments/*.md`. Use a dry run first: it also shows deployments that move to a new agent version.
+`bobos apply <folder>` also takes a project folder. It applies `memory/*.yaml` and `environments/*.yaml` first, then `agents/<name>/agent.md` and `<name>/agent.md`, then `deployments/*.md`. Use a dry run first: it also shows deployments that move to a new agent version.
 
 ## The console
 

@@ -1,6 +1,6 @@
 # Sessions in detail
 
-Contents: start options, the repository and the branch, states and reasons, approvals, the event log, results, push rules, who can do what, limits, what survives between turns, archive and delete.
+Contents: start options, memory stores, the repository and the branch, states and reasons, approvals, the event log, results, push rules, who can do what, limits, what survives between turns, archive and delete.
 
 ## Start options
 
@@ -15,9 +15,14 @@ Contents: start options, the repository and the branch, states and reasons, appr
 | `--env <environment>` | The environment. Default: `default`. It must have the status `ready`. |
 | `--title <title>` | A title for lists. Default: the first line of the message. |
 | `--agent-version <n>` | An older agent version. Default: the newest. |
+| `--memory <store>[:read_only\|:read_write]` | Attach a memory store. Default access: `read_write`. Repeatable, at most 8. See [memory.md](memory.md). |
 | `--connect` | Attach the terminal at once. Use it only when the user runs the command in their own terminal. |
 
 The session starts only when every secret it needs is in the vault: `BOB_API_KEY`, the agent's `secrets` and the environment's `secrets`.
+
+## Memory stores
+
+`--memory team-notes` puts the store into the sandbox as the folder `<workspace>/.bobos/memory/team-notes/`, and Bob OS saves Bob's changes to it when each turn ends. The stores cannot change while the session lives. The event log gets `memory.updated`, `memory.refused` and `memory.conflict` events. Memory files are never in the session branch or the patch. Details, commands and problems: [memory.md](memory.md).
 
 ## The repository and the session branch
 
@@ -63,6 +68,7 @@ An approved command runs with Bob's rights, secrets and network. Approval contro
 | `turn.completed` | Stop reason, usage and cost of the turn, and warnings. |
 | `session.error` | An error of the turn. |
 | `repository.pushed`, `repository.push_refused`, `repository.pull_request` | Pushes, refused pushes and pull requests. |
+| `memory.updated`, `memory.refused`, `memory.conflict` | Changes to an attached memory store that Bob OS saved, refused, or dropped because the store changed first. See [memory.md](memory.md#events). |
 
 `-o wide` renders the log as readable lines. `--follow` keeps the stream open and never returns by itself; do not use it from an agent.
 
@@ -106,7 +112,7 @@ The agent's `limits` count for the whole session, over all turns. `max_turns` co
 | Bob's home folder with its conversation record | Files in `/tmp` |
 | The event log in the database | Running processes, such as a dev server |
 
-Tools that Bob needs on every turn belong in the environment (build-bobos-agent skill).
+Tools that Bob needs on every turn belong in the environment (build-bobos-agent skill). A memory store folder is written again from the store at each turn start, so Bob's changes there carry over through the store, not as files (see [memory.md](memory.md#when-changes-are-saved)).
 
 ## Archive and delete
 

@@ -396,7 +396,7 @@ A memory store is a collection of text files in a project. A user attaches store
 - **The server decides what a store keeps.** The sandbox has only a copy. Bob OS refuses changes to a read-only store, links, binary files and files over 100 KB, and removes secret values before it saves a change.
 - **The store wins a conflict.** If a memory changed in the store after a session got its copy, Bob OS keeps the store's version and records the conflict in the session's events.
 - **Memory is not work.** Memory files never go into the session's branch, its patch or a pull request.
-- **Changes save at turn boundaries.** Bob OS saves changes when a turn ends. It saves what a failed turn left when the next turn starts. Another session sees a change after the turn that made it ends.
+- **Changes save at turn boundaries.** Bob OS saves changes when a turn ends. If a turn fails before it saves, its changes stay in the folder, and the next turn saves them when it ends, unless the store changed first. Another session sees a change after the turn that made it ends.
 - **Limits.** A memory is at most 100 KB. A store holds at most 2,000 memories and 20 MB.
 
 ### Differences from Claude Managed Agents
