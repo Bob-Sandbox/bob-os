@@ -290,6 +290,49 @@ async def test_the_message_is_redacted_as_in_sessions(database_url):
         assert "tok-very-secret-123" not in json.dumps(session)
 
 
+async def test_the_context_goes_with_each_run(database_url):
+    async with running_app(settings(database_url)) as client:
+        await setup_agent(client)
+        context = {"team": "web", "labels": ["bug", "p1"], "limit": 5}
+        r = (await client.post("/v1/deployments/apply?dry_run=true", json={**DEPLOYMENT, "context": context})).json()
+        assert r["action"] == "create"
+        await client.post("/v1/deployments/apply", json={**DEPLOYMENT, "context": context})
+        assert (await client.get("/v1/deployments/nightly-review")).json()["context"] == context
+        due(client)
+        runs = await fire(client)
+        events = (await client.get(f"/v1/sessions/{runs[0]['session_id']}/events")).json()["events"]
+        text_ = events[0]["data"]["text"]
+        assert text_.startswith(DEPLOYMENT["message"] + "\n\nContext for this run (from deployment nightly-review):\n```json\n")
+        assert json.loads(text_.split("```json\n")[1].split("\n```")[0]) == context
+        # A manual run sends the same message.
+        run = (await client.post("/v1/deployments/nightly-review/run")).json()
+        events = (await client.get(f"/v1/sessions/{run['session_id']}/events")).json()["events"]
+        assert events[0]["data"]["text"] == text_
+        # A re-apply replaces the context, and the dry run names it as a change; none removes it.
+        r = (await client.post("/v1/deployments/apply?dry_run=true", json={**DEPLOYMENT, "context": {"team": "api"}})).json()
+        assert r["changes"] == ["context"]
+        await client.post("/v1/deployments/apply", json={**DEPLOYMENT, "context": {"team": "api"}})
+        assert (await client.get("/v1/deployments/nightly-review")).json()["context"] == {"team": "api"}
+        r = (await client.post("/v1/deployments/apply", json=DEPLOYMENT)).json()
+        assert r["changes"] == ["context"]
+        assert (await client.get("/v1/deployments/nightly-review")).json()["context"] is None
+        # Not an object, or too large, is refused.
+        for bad in ([1, 2], "team=web", 3, {"big": "x" * (16 * 1024)}):
+            error(await client.post("/v1/deployments/apply", json={**DEPLOYMENT, "context": bad}), 422, "invalid_request")
+
+
+async def test_the_context_is_redacted(database_url):
+    async with running_app(settings(database_url)) as client:
+        await setup_agent(client)
+        await client.put("/v1/secrets/DEPLOY_TOKEN", json={"value": "tok-very-secret-123"})
+        await client.post("/v1/deployments/apply", json={**DEPLOYMENT, "context": {
+            "token": "tok-very-secret-123", "nested": [{"tok-very-secret-123": "a tok-very-secret-123 b"}]}})
+        got = (await client.get("/v1/deployments/nightly-review")).text
+        listed = (await client.get("/v1/deployments")).text
+        for body in (got, listed):
+            assert "tok-very-secret-123" not in body and "[secret:DEPLOY_TOKEN]" in body
+
+
 async def test_pause_unpause_without_backfill_and_run_now_while_paused(database_url):
     async with running_app(settings(database_url)) as client:
         await setup_agent(client)

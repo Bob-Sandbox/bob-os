@@ -348,10 +348,13 @@ agent: hello
 environment: default
 repository: {url: https://github.com/org/repo, push: branches}
 schedule: {cron: "0 2 * * *", timezone: America/Chicago}
+context: {labels: [bug, p1], team: web}
 ---
 
 Triage the open issues and write a summary.
 ```
+
+The optional `context` is a set of keys and values, as the JSON payload of a scheduled run. Each run adds it to the first message, after the message, as a block of JSON.
 
 ### Runs
 
@@ -364,6 +367,7 @@ Each firing writes a **deployment run**. It records whether the firing was sched
 - **Pause, unpause, run now, archive.** Pause stops the firings, and running sessions continue. Run now starts a session at once, also while the deployment is paused. Archive is final: an archived deployment cannot change again. The owner and every admin can do these four.
 - **No backfill.** A firing that was missed while the deployment was paused or the server was down is not made up. After unpause, the schedule continues at its next time.
 - **Failures.** An error that can pass, such as a full server, fails the run, and the schedule fires again at its next time. An error that the next firing cannot fix, such as an archived agent or environment or a revoked owner key, fails the run and pauses the deployment, with the reason. The user fixes the cause and unpauses it.
+- **Context.** The context is a JSON object of at most 16 KB. Applying the file again replaces it. The API hides secret values in it, as in the message.
 - **Approvals.** A scheduled session of an agent with `approval: ask` waits idle for a person, as any session does. The console and the CLI show it as waiting.
 - **Time.** The schedule is a five-field cron expression with minute resolution, in an IANA time zone, by the wall clock of that zone. On the day the clocks move forward, a time that does not exist fires at the next valid time: 02:30 fires at 03:00. On the day the clocks move back, a time that occurs twice fires twice. A schedule that never fires, such as 30 February, is refused.
 

@@ -25,6 +25,7 @@ call with one server-wide token).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import secrets as pysecrets
 from datetime import datetime, timedelta, timezone
@@ -44,7 +45,8 @@ from bobos_server.vault import Redactor
 
 log = logging.getLogger("bobos.deployments")
 
-KEYS = ("name", "description", "agent", "agent_version", "environment", "repository", "schedule", "message")
+KEYS = ("name", "description", "agent", "agent_version", "environment", "repository", "schedule", "message",
+        "context")
 STATES = ("active", "paused", "archived")
 TRIGGERS = ("schedule", "manual")
 # Errors that the next firing cannot fix by itself: the run fails and the deployment pauses.
@@ -52,7 +54,8 @@ TRIGGERS = ("schedule", "manual")
 # the run only, and the schedule fires again at its next time.
 UNFIXABLE = ("agent_archived", "environment_archived", "not_found", "project_not_found", "owner_revoked")
 # The parts an apply reports as changed, in this order.
-CHANGES = ("description", "agent", "agent_version", "environment", "repository", "message", "schedule", "owner")
+CHANGES = ("description", "agent", "agent_version", "environment", "repository", "message", "context", "schedule",
+           "owner")
 UPCOMING = 5
 # An occurrence that fell due more than this before the server started is skipped, not fired late.
 MISSED_AFTER = timedelta(seconds=60)
@@ -63,6 +66,8 @@ RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0, 8.0)
 # An incomplete run older than this that no task of this server holds is completed as failed.
 STALE_RUN = timedelta(seconds=120)
 CRON_MAX = 120
+# The largest context, as compact JSON in UTF-8.
+CONTEXT_MAX = 16 * 1024
 
 
 def check_cron(expr: Any) -> str:
@@ -105,6 +110,36 @@ def upcoming(cron: str, tz: str, after: datetime, count: int = UPCOMING) -> list
     return times
 
 
+def check_context(value: Any) -> dict[str, Any] | None:
+    """The optional context: a JSON object of at most CONTEXT_MAX bytes. An empty one is none."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ApiError(422, "invalid_request", "context must be a JSON object, such as {\"team\": \"web\"}")
+    if len(json.dumps(value, separators=(",", ":")).encode()) > CONTEXT_MAX:
+        raise ApiError(422, "invalid_request", f"context must be at most {CONTEXT_MAX // 1024} KB as JSON")
+    return value or None
+
+
+def first_message(name: str, message: str, context: dict[str, Any] | None) -> str:
+    """The first message of a run: the deployment's message, then its context as a JSON block."""
+    if not context:
+        return message
+    block = json.dumps(context, indent=2, ensure_ascii=False)
+    return f"{message}\n\nContext for this run (from deployment {name}):\n```json\n{block}\n```"
+
+
+def _redact_json(value: Any, text: Any) -> Any:
+    """Every string of a JSON value (keys too) with `text` applied."""
+    if isinstance(value, str):
+        return text(value)
+    if isinstance(value, list):
+        return [_redact_json(v, text) for v in value]
+    if isinstance(value, dict):
+        return {text(k): _redact_json(v, text) for k, v in value.items()}
+    return value
+
+
 def public(row: dict[str, Any], redact: Redactor | None = None) -> dict[str, Any]:
     """The deployment as the API shows it. `redact` removes secret values from the text, as a
     session's title and messages are."""
@@ -113,6 +148,7 @@ def public(row: dict[str, Any], redact: Redactor | None = None) -> dict[str, Any
         "name": row["name"], "project": row["project"], "description": text(row["description"]),
         "agent": row["agent"], "agent_version": row["agent_version"], "environment": row["environment"],
         "repository": row["repository"], "message": text(row["message"]),
+        "context": _redact_json(row["context"], text) if row["context"] else None,
         "schedule": {"cron": row["cron"], "timezone": row["timezone"]},
         "state": row["state"], "paused_reason": row["paused_reason"],
         "owner": {"id": row["owner"], "name": row["owner_name"]},
@@ -161,6 +197,7 @@ def _check(body: dict[str, Any]) -> dict[str, Any]:
     return {"name": name, "description": description, "agent": agent, "agent_version": agent_version,
             "environment": environment,
             "repository": check_repository(body.get("repository")), "message": message.strip(),
+            "context": check_context(body.get("context")),
             "cron": cron, "timezone": tz}
 
 
@@ -444,7 +481,8 @@ class Deployments:
         if agent["archived"]:
             raise ApiError(409, "agent_archived", f"Agent {row['agent']!r} is archived")
         body = {"agent": row["agent"], "agent_version": row["agent_version"],
-                "environment": row["environment"], "message": row["message"]}
+                "environment": row["environment"],
+                "message": first_message(row["name"], row["message"], row["context"])}
         if row["repository"]:
             body["repository"] = row["repository"]
         return (await self.sessions.create(who, body))["id"]
