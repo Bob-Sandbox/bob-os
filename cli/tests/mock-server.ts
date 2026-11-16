@@ -399,6 +399,7 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
       return send(res, 200, {
         totals: { sessions: sum("sessions"), turns: sum("turns"), cost: sum("cost") },
         by_agent: byAgent,
+        by_member: [{ member: "dana", sessions: sum("sessions"), turns: sum("turns"), cost: sum("cost") }],
         by_day: [{ date: "2026-11-14", sessions: sum("sessions"), turns: sum("turns"), cost: sum("cost") }],
         days: Number(url.searchParams.get("days") ?? 30),
       });

@@ -66,6 +66,11 @@ async function usage(cmd: Command, opts: { days?: string; agent?: string }) {
     print("");
     await writeTable(byAgent, spec("AGENT", "agent"));
   }
+  const byMember = (u.by_member ?? []) as Record<string, unknown>[];
+  if (byMember.length > 0) {
+    print("");
+    await writeTable(byMember, spec("MEMBER", "member"));
+  }
   const byDay = ((u.by_day ?? []) as Record<string, unknown>[]).map((d) => ({ ...d, date: d.date ?? d.day }));
   if (byDay.length > 0) {
     print("");

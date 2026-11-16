@@ -96,6 +96,7 @@ async def test_revoked_keys_and_keys_of_archived_projects_stop_at_once(database_
         assert (await client.get("/v1/projects/payments")).json()["members"] == 2
         archived = (await client.post("/v1/projects/payments/archive")).json()
         assert archived["archived"] is True and archived["name"] == "payments"
+        assert archived["members"] == 0  # its keys do not work any more
         error(await ada.get("/v1/me"), 401, "unauthorized")
         error(await inst.get("/v1/me"), 404, "project_not_found")
         # The data stays.

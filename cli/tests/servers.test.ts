@@ -151,6 +151,8 @@ describe("platform commands", () => {
     expect(t.stdout).toMatch(/Cost: +\$1\.75/);
     expect(t.stdout).toMatch(/AGENT +SESSIONS +TURNS +COST/);
     expect(t.stdout).toMatch(/pr-reviewer +1 +4 +\$1\.25/);
+    expect(t.stdout).toMatch(/MEMBER +SESSIONS +TURNS +COST/);
+    expect(t.stdout).toMatch(/dana +3 +7 +\$1\.75/);
     expect(t.stdout).toMatch(/2026-11-14/);
     expect((await runCli(["usage", "--days", "x"], { env: env() })).stderr).toMatch(/Invalid --days/);
   });

@@ -124,7 +124,8 @@ class Projects:
 
     def _public(self, conn: Any, row: Any) -> dict[str, Any]:
         k = db.api_keys
-        members = conn.execute(select(func.count()).select_from(k).where(
+        # The keys of an archived project do not work, so it has no members.
+        members = 0 if row["archived"] else conn.execute(select(func.count()).select_from(k).where(
             k.c.project == row["name"], k.c.revoked_at.is_(None))).scalar_one()
         return {"name": row["name"], "description": row["description"], "archived": row["archived"],
                 "created_at": db.iso(row["created_at"]), "members": members}

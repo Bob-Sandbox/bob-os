@@ -125,8 +125,8 @@ function StatusBar({ onSignOut, onSwitchProject }: { onSignOut: () => void; onSw
       {hasMembers(caller) && (canManageProjects(caller)
         ? <ProjectSwitcher caller={caller} onSwitch={onSwitchProject} inStatusBar />
         : <span className="statusbar-item" title="Project">Project <span className="mono">{caller.project}</span></span>)}
-      {hasMembers(caller) && <span className="statusbar-item" title="Member">{caller.installation ? "installation key" : `${caller.member.name} · ${caller.role}`}</span>}
-      {health?.project && <span className="statusbar-item statusbar-optional mono" title="Stack">{health.project}</span>}
+      {hasMembers(caller) && <span className="statusbar-item" title={caller.installation ? "You are signed in with the installation key: an admin of every project" : "Your member name and role in this project"}>{caller.installation ? "installation key" : `${caller.member.name} · ${caller.role}`}</span>}
+      {health?.project && <span className="statusbar-item statusbar-optional" title="The Bob OS installation that this console talks to">Stack <span className="mono">{health.project}</span></span>}
       {health?.backend && <span className="statusbar-item statusbar-optional">{health.backend} sandboxes</span>}
       {health?.runner === "fake" && <span className="statusbar-item statusbar-accent">fake runner</span>}
       <span className="statusbar-spacer" />
