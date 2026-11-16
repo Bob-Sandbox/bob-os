@@ -10,6 +10,8 @@ from typing import Any
 MAX_TOOL_OUTPUT = 16 * 1024
 # The git proxy's events (CONTRACTS section 3, Events).
 GIT_EVENTS = ("repository.pushed", "repository.push_refused", "repository.pull_request")
+# The fields of `subagent.completed` besides `subagent` (CONTRACTS section 3, Events).
+SUBAGENT_RESULT_FIELDS = ("subagent_id", "stop_reason", "is_error", "duration_ms", "num_turns", "num_tool_calls", "cost")
 
 
 @dataclass
@@ -141,15 +143,55 @@ class Translator:
             # What the turn's git proxy did (bobos_sandbox.agent.GitEvent).
             if custom == "bobos_git" and meta.get("type") in GIT_EVENTS and isinstance(meta.get("data"), dict):
                 return self._flush() + [Out(meta["type"], _plain(meta["data"]))]
+            # The work of one of Bob's subagents (bobos_agent.agent.BobSubagentEvent).
+            if custom == "bob_subagent" and isinstance(meta.get("event"), dict):
+                return self._flush() + self._subagent(meta["event"])
             return []
         if name == "RunPaused":
             approval = approval_from_paused(event, self.run_id or str(_get(event, "run_id") or ""))
             if approval is None:
                 return self._flush()
-            return self._flush() + [Out("approval.requested", {
-                "approval_id": approval["id"], "tool_call_id": approval["tool_call_id"],
-                "tool": approval["tool"], "input": approval["input"],
+            data = {"approval_id": approval["id"], "tool_call_id": approval["tool_call_id"],
+                    "tool": approval["tool"], "input": approval["input"]}
+            if approval.get("subagent"):
+                data["subagent"] = approval["subagent"]
+            return self._flush() + [Out("approval.requested", data)]
+        return []
+
+    def _subagent(self, event: dict[str, Any]) -> list[Out]:
+        """A subagent's turn event as Bob OS events with `data.subagent`. Never the session's answer."""
+        link = event.get("subagent")
+        if not isinstance(link, dict):
+            return []
+        link = {k: _plain(link.get(k)) for k in ("name", "call_id", "at") if k in link}
+        kind = event.get("type")
+        if kind == "message":
+            text = _text(event.get("text"))
+            return [Out("agent.message", {"text": text, "subagent": link})] if text.strip() else []
+        if kind == "tool_call":
+            call_id = str(event.get("tool_call_id") or "")
+            tool = str(event.get("tool") or "tool")
+            self.tools[call_id] = tool
+            return [Out("agent.tool_call", {"tool_call_id": call_id, "tool": tool,
+                                            "input": _plain(event.get("input") or {}), "subagent": link})]
+        if kind == "tool_result":
+            call_id = str(event.get("tool_call_id") or "")
+            result = event.get("output")
+            return [Out("agent.tool_result", {
+                "tool_call_id": call_id,
+                "tool": str(event.get("tool") or self.tools.get(call_id) or "tool"),
+                "output": _cut(_text(self.redact(result) if self.redact else result)),
+                "is_error": bool(event.get("is_error")),
+                "subagent": link,
             })]
+        if kind == "subagent":
+            data = {"subagent": link, **{k: _plain(event.get(k)) for k in SUBAGENT_RESULT_FIELDS}}
+            outs = [Out("subagent.completed", data)]
+            if data.get("is_error"):
+                why = f" ({data['stop_reason']})" if data.get("stop_reason") else ""
+                outs.append(Out("session.error", {"message": f"The subagent {link.get('name')} failed{why}",
+                                                  "subagent": link}))
+            return outs
         return []
 
     def finish(self, run: Any) -> tuple[list[Out], Outcome]:
@@ -199,9 +241,15 @@ def approval_from_paused(event: Any, run_id: str = "") -> dict[str, Any] | None:
     if chosen is None and call_id is None:
         return None
     tool_call_id = str(call_id or _get(chosen, "tool_call_id"))
-    return {
+    approval = {
         "id": approval_id(run_id, tool_call_id),
         "tool_call_id": tool_call_id,
         "tool": str(_get(chosen, "tool_name") or _get(request, "tool_name") or "tool"),
         "input": _plain(_get(chosen, "tool_args") if chosen is not None else _get(request, "tool_args")) or {},
     }
+    # A subagent's tool call: the runtime names the subagent in the request (`{"name", "call_id"}`).
+    native = _get(request, "native")
+    link = _get(native, "subagent") if native is not None else None
+    if isinstance(link, dict):
+        approval["subagent"] = {"name": _plain(link.get("name")), "call_id": _plain(link.get("call_id"))}
+    return approval

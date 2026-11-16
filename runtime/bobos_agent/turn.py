@@ -17,6 +17,13 @@ Events (each a dict with `type`):
 - `{"type": "tool_result", "tool_call_id", "tool", "output", "is_error"}`
 - `{"type": "usage", "cost"}`: the cost of the turn, once, at the end.
 
+A subagent's work (bob-agent-sdk reports it, see its README) comes as the same `tool_call` and
+`tool_result` with a `subagent` key, `{"name", "call_id", "at"}` (`call_id` is the
+`spawn_subagent` tool call; `at` is when Bob recorded it, ISO 8601 UTC), and as:
+- `{"type": "message", "text", "subagent"}`: a whole message of a subagent.
+- `{"type": "subagent", "subagent": {"name", "call_id"}, "subagent_id", "stop_reason", "is_error",
+  "duration_ms", "num_turns", "num_tool_calls", "cost"}`: how a subagent ended, at the end of the turn.
+
 `session_data` is the session's own record and is updated in place:
 `bob_session_id` and `bob_session_cwd` (Bob's conversation, for resume) and
 `bobos` (the workspace: repository, branch, base commit, path) and `bobos_usage`
@@ -32,9 +39,10 @@ turn counts the totals in session data (`bobos_usage`).
 `turn.output["usage"]` carries Bob's usage on every way a turn ends, also when it is
 cancelled or fails after Bob started (`Turn._query`).
 
-`approve(tool, input, tool_call_id) -> bool` is awaited when Bob asks for
+`approve(tool, input, tool_call_id, subagent) -> bool` is awaited when Bob asks for
 approval and the definition says `approval: ask`. Without it, such requests
-are refused.
+are refused. `subagent` is None for the agent's own call, else `{"name", "call_id"}`
+(either can be None when several subagents run at once).
 
 `memory` is the session's memory stores with their files (CONTRACTS section 6):
 `[{"store_id", "name", "access", "description", "instructions", "files": {path: content}}]`.
@@ -50,6 +58,7 @@ import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field, fields
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -61,6 +70,7 @@ from bobos_agent.memory import EDIT_TOOLS, RULE as MEMORY_RULE, Memory
 from bobos_agent.workspace import Workspace
 
 PUSH_COMMAND = "/bobos:push"
+SPAWN_TOOL = "spawn_subagent"
 SESSION_KEY = "bob_session_id"
 CWD_KEY = "bob_session_cwd"
 WORKSPACE_KEY = "bobos"
@@ -83,7 +93,7 @@ SETTLE_SECONDS = 20.0
 # so the commands Bob runs (same uid) cannot ptrace it or read its /proc entries.
 NODUMP_LIBRARY = "/usr/local/lib/bobos/nodump.so"
 
-Approve = Callable[[str, Dict[str, Any], str], Awaitable[bool]]
+Approve = Callable[[str, Dict[str, Any], str, Optional[Dict[str, Any]]], Awaitable[bool]]
 
 
 @dataclass
@@ -127,6 +137,17 @@ def tool_name(tool: sdk.ToolUseBlock) -> str:
     if tool.kind and tool.kind != "other":
         return tool.kind
     return tool.title or "tool"
+
+
+def subagent_link(ref: Optional[sdk.SubagentRef], at: bool = False) -> Optional[Dict[str, Any]]:
+    """`{"name", "call_id"}` (and `at` with `at=True`) of a subagent, or None for the agent's own work."""
+    if ref is None:
+        return None
+    link: Dict[str, Any] = {"name": ref.name, "call_id": ref.tool_use_id}
+    if at:
+        stamp = ref.at if ref.at is not None else time.time()
+        link["at"] = datetime.fromtimestamp(stamp, timezone.utc).isoformat().replace("+00:00", "Z")
+    return link
 
 
 class ResumeError(sdk.BobSDKError):
@@ -206,6 +227,11 @@ class Turn:
         self.memory = Memory(memory or [])
         self.output: Dict[str, Any] = empty_output()
         self.warnings: List[str] = []
+        self._names: Dict[str, str] = {}  # Tool call id to Bob's tool name.
+        self._spawns: List[str] = []  # The agent's spawn_subagent calls in this turn.
+        self._summarized: set[str] = set()  # Spawns whose subagent result Bob reported.
+        # Subagent messages that Bob reported while a failed turn stopped (`_settle`).
+        self._late: List[Any] = []
 
     @property
     def is_push(self) -> bool:
@@ -255,7 +281,7 @@ class Turn:
             approve = self.approve
 
             async def can_use_tool(tool: sdk.ToolUseBlock, context: sdk.ToolPermissionContext) -> sdk.PermissionResult:
-                allowed = await approve(tool_name(tool), tool.input, tool.id)
+                allowed = await approve(tool_name(tool), tool.input, tool.id, subagent_link(context.subagent))
                 return sdk.PermissionResultAllow() if allowed else sdk.PermissionResultDeny()
 
             options["can_use_tool"] = can_use_tool
@@ -332,6 +358,8 @@ class Turn:
                 if isinstance(message, sdk.ResultMessage):
                     self._record(message)
                     return
+                if isinstance(message, sdk.SubagentResultMessage) or getattr(message, "subagent", None):
+                    self._late.append(message)
 
         try:
             await asyncio.wait_for(drain(), SETTLE_SECONDS)
@@ -365,39 +393,81 @@ class Turn:
                 # After materialize, which clears $HOME/.bob.
                 _write(self.home / ".bob" / "rules" / MEMORY_RULE, self.memory.rule())
             query = self._query
-            names: Dict[str, str] = {}
-            async for message in self.bob(query, layout):
-                if isinstance(message, sdk.StreamEvent):
-                    update = message.event
-                    content = update.get("content") or {}
-                    if update.get("sessionUpdate") == "agent_message_chunk" and content.get("text"):
-                        yield {"type": "text", "text": content["text"]}
-                elif isinstance(message, sdk.SystemMessage):
-                    if message.subtype == "init":
-                        self.session_data[SESSION_KEY] = message.data["session_id"]
-                        self.session_data[CWD_KEY] = message.data["cwd"]
-                elif isinstance(message, sdk.PlanMessage):
-                    yield {"type": "plan", "entries": [{"content": e.content, "status": e.status} for e in message.entries]}
-                elif isinstance(message, sdk.AssistantMessage):
-                    # Text already arrived in chunks; only tool calls are new.
-                    for block in message.content:
-                        if isinstance(block, sdk.ToolUseBlock):
-                            names[block.id] = tool_name(block)
-                            yield {"type": "tool_call", "tool_call_id": block.id, "tool": names[block.id], "input": block.input}
-                elif isinstance(message, sdk.ToolResultMessage):
-                    yield {
-                        "type": "tool_result",
-                        "tool_call_id": message.tool_use_id,
-                        "tool": names.get(message.tool_use_id, "tool"),
-                        "output": message.output or "",
-                        "is_error": message.is_error,
-                    }
-                elif isinstance(message, sdk.ResultMessage):
-                    self._record(message)
-                    if message.cost is not None:
-                        yield {"type": "usage", "cost": message.cost}
+            try:
+                async for message in self.bob(query, layout):
+                    for event in self._events_of(message):
+                        yield event
+            except Exception:
+                # The subagents' work that Bob could still report while the turn stopped.
+                for message in self._late:
+                    for event in self._events_of(message):
+                        yield event
+                raise
         finally:
+            self._late.clear()
+            missing = [c for c in self._spawns if c not in self._summarized]
+            if missing:
+                self.warnings.append(
+                    f"Bob OS could not read the full work of {len(missing)} subagent(s) of this turn "
+                    "from Bob; only what Bob reported while they ran is in the log")
             self.finish(started)
+
+    def _events_of(self, message: Any) -> List[Dict[str, Any]]:
+        """The turn events (see the module docstring) of one bob-agent-sdk message."""
+        names = self._names
+        if isinstance(message, sdk.StreamEvent):
+            update = message.event
+            content = update.get("content") or {}
+            if update.get("sessionUpdate") == "agent_message_chunk" and content.get("text"):
+                return [{"type": "text", "text": content["text"]}]
+        elif isinstance(message, sdk.SystemMessage):
+            if message.subtype == "init":
+                self.session_data[SESSION_KEY] = message.data["session_id"]
+                self.session_data[CWD_KEY] = message.data["cwd"]
+        elif isinstance(message, sdk.PlanMessage):
+            return [{"type": "plan", "entries": [{"content": e.content, "status": e.status} for e in message.entries]}]
+        elif isinstance(message, sdk.AssistantMessage):
+            link = subagent_link(message.subagent, at=True)
+            events: List[Dict[str, Any]] = []
+            for block in message.content:
+                if isinstance(block, sdk.ToolUseBlock):
+                    names[block.id] = tool_name(block)
+                    if link is None and names[block.id] == SPAWN_TOOL:
+                        self._spawns.append(block.id)
+                    call = {"type": "tool_call", "tool_call_id": block.id, "tool": names[block.id], "input": block.input}
+                    events.append({**call, "subagent": link} if link else call)
+                elif link and isinstance(block, sdk.TextBlock) and block.text.strip():
+                    # The agent's own text already arrived in chunks; a subagent's comes whole.
+                    events.append({"type": "message", "text": block.text, "subagent": link})
+            return events
+        elif isinstance(message, sdk.ToolResultMessage):
+            link = subagent_link(message.subagent, at=True)
+            result = {
+                "type": "tool_result",
+                "tool_call_id": message.tool_use_id,
+                "tool": names.get(message.tool_use_id, "tool"),
+                "output": message.output or "",
+                "is_error": message.is_error,
+            }
+            return [{**result, "subagent": link} if link else result]
+        elif isinstance(message, sdk.SubagentResultMessage):
+            self._summarized.add(message.tool_use_id)
+            return [{
+                "type": "subagent",
+                "subagent": {"name": message.name, "call_id": message.tool_use_id},
+                "subagent_id": message.subagent_id,
+                "stop_reason": message.stop_reason,
+                "is_error": message.is_error,
+                "duration_ms": message.duration_ms,
+                "num_turns": message.num_turns,
+                "num_tool_calls": message.num_tool_calls,
+                "cost": message.cost,
+            }]
+        elif isinstance(message, sdk.ResultMessage):
+            self._record(message)
+            if message.cost is not None:
+                return [{"type": "usage", "cost": message.cost}]
+        return []
 
     async def bob(self, query: Any, layout: Any) -> AsyncIterator[Any]:
         """Bob's messages for this turn, with the stored conversation resumed when Bob can.

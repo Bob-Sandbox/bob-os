@@ -189,3 +189,54 @@ async def test_a_bad_approval_request_still_ends_the_turn(monkeypatch: pytest.Mo
     handle = StubHandle([{"type": "approval_request", "id": 1, "tool": "t", "input": {}}, good_result()])
     out = await run(agent(handle))
     assert out.status.value == "ERROR" and "invalid approval_request" in str(out.content)
+
+
+LINK = {"name": "helper", "call_id": "spawn-1", "at": "2026-11-16T20:56:20.000Z"}
+
+
+def test_subagent_events_are_checked() -> None:
+    call = protocol.check_report({"type": "tool_call", "tool_call_id": "c", "tool": "t", "input": {},
+                                  "subagent": {**LINK, "extra": 1}})
+    assert call["subagent"] == LINK
+    assert "subagent" not in protocol.check_report({"type": "tool_call", "tool_call_id": "c", "tool": "t", "input": {}})
+    assert protocol.check_report({"type": "message", "text": "hi", "subagent": LINK})["subagent"] == LINK
+    summary = protocol.check_report({"type": "subagent", "subagent": {"name": "helper", "call_id": "spawn-1"},
+                                     "subagent_id": "x", "stop_reason": "stop", "is_error": False,
+                                     "duration_ms": 10, "num_turns": 2, "num_tool_calls": 1, "cost": 0.1})
+    assert summary["num_turns"] == 2 and summary["subagent"] == {"name": "helper", "call_id": "spawn-1"}
+    approval = protocol.check_report({"type": "approval_request", "id": "a", "tool": "t", "input": {},
+                                      "subagent": {"name": None, "call_id": None}})
+    assert approval["subagent"] == {"name": None, "call_id": None}
+    for bad in ({"type": "message", "text": "hi"},
+                {"type": "message", "text": "hi", "subagent": {"name": 5}},
+                {"type": "subagent", "subagent": {"name": "h", "call_id": None}, "is_error": False},
+                {"type": "tool_call", "tool_call_id": "c", "tool": "t", "input": {}, "subagent": "helper"}):
+        with pytest.raises(protocol.ProtocolError):
+            protocol.check_report(bad)
+    # A subagent's long message is shortened like the agent's own text, and keeps its link.
+    long = protocol.salvage_report({"type": "message", "text": "t" * (protocol.TEXT_LIMIT + 1), "subagent": LINK})
+    assert long is not None and long["subagent"] == LINK and long["text"].endswith(protocol.CUT_MARK)
+
+
+async def test_subagent_events_are_not_tool_calls_of_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("bobos_sandbox.agent.STOP_GRACE_SECONDS", 0.2)
+    handle = StubHandle([
+        {"type": "tool_call", "tool_call_id": "spawn-1", "tool": "spawn_subagent", "input": {"name": "helper"}},
+        {"type": "tool_call", "tool_call_id": "c1", "tool": "execute_command", "input": {}, "subagent": LINK},
+        {"type": "tool_result", "tool_call_id": "c1", "tool": "execute_command", "output": "ok", "is_error": False,
+         "subagent": LINK},
+        {"type": "tool_result", "tool_call_id": "spawn-1", "tool": "spawn_subagent", "output": "done", "is_error": False},
+        {"type": "message", "text": "helper is done", "subagent": LINK},
+        good_result(),
+    ])
+    events = []
+    async for item in agent(handle).arun("hi", session_id="sesn_stub0002", stream=True, stream_events=True,
+                                         yield_run_output=True):
+        events.append(item)
+    out = events[-1]
+    assert out.status.value == "COMPLETED", out.content
+    assert [t.tool_call_id for t in out.tools or []] == ["spawn-1"]
+    custom = [e.metadata["event"] for e in events if getattr(e, "name", None) == "bob_subagent"]
+    assert [(e["type"], e.get("tool_call_id")) for e in custom] == [
+        ("tool_call", "c1"), ("tool_result", "c1"), ("message", None)]
+    assert "helper is done" not in str(out.content)

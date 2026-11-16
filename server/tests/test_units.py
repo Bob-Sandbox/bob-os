@@ -313,3 +313,47 @@ def test_git_proxy_events_become_session_events():
     assert [(o.type, o.data) for o in Translator().feed(event)] == [("repository.pushed", data)]
     other = {"event": "CustomEvent", "name": "bobos_git", "metadata": {"name": "bobos_git", "type": "session.state", "data": {}}}
     assert Translator().feed(other) == []
+
+
+def test_subagent_work_becomes_linked_events_and_never_the_answer():
+    link = {"name": "helper", "call_id": "spawn-1", "at": "2026-11-16T20:56:20Z"}
+
+    def sub(event):
+        return CustomEvent(name="bob_subagent", metadata={"name": "bob_subagent", "event": event})
+
+    t = Translator(redact=Redactor({"S": "s3cr3t-value"}))
+    outs = t.feed(RunContentEvent(content="I start the helper."))
+    outs += t.feed(sub({"type": "tool_call", "tool_call_id": "c1", "tool": "execute_command",
+                        "input": {"command": "ls"}, "subagent": link}))
+    outs += t.feed(sub({"type": "tool_result", "tool_call_id": "c1", "tool": "execute_command",
+                        "output": "found s3cr3t-value", "is_error": False, "subagent": link}))
+    outs += t.feed(RunContentEvent(content="Done."))
+    outs += t.feed(sub({"type": "message", "text": "helper is done", "subagent": link}))
+    outs += t.feed(sub({"type": "subagent", "subagent": {"name": "helper", "call_id": "spawn-1"},
+                        "subagent_id": "x", "stop_reason": "error", "is_error": True, "duration_ms": 5,
+                        "num_turns": 2, "num_tool_calls": 1, "cost": 0.1}))
+    stored = [(o.type, o.data) for o in outs if o.stored]
+    assert [kind for kind, _ in stored] == ["agent.message", "agent.tool_call", "agent.tool_result",
+                                             "agent.message", "agent.message", "subagent.completed", "session.error"]
+    assert stored[0][1] == {"text": "I start the helper."}
+    assert stored[1][1]["subagent"] == link and stored[1][1]["tool"] == "execute_command"
+    assert stored[2][1]["output"] == "found [secret:S]"  # the same redaction as the agent's own output
+    assert stored[4][1] == {"text": "helper is done", "subagent": link}
+    assert stored[5][1]["num_turns"] == 2 and stored[5][1]["subagent"] == {"name": "helper", "call_id": "spawn-1"}
+    assert stored[6][1]["subagent"]["name"] == "helper" and "failed (error)" in stored[6][1]["message"]
+    _, outcome = t.finish(RunOutput(status=RunStatus.completed, content="I start the helper.Done."))
+    assert outcome.content == "Done."  # the agent's last message, not the subagent's
+
+
+def test_a_subagent_approval_names_the_subagent():
+    tool = ToolExecution(tool_call_id="c7", tool_name="execute_command", tool_args={"command": "ls"},
+                         requires_confirmation=True)
+    event = RunPausedEvent(run_id="run-1", tools=[tool], external_agent_request={
+        "tool_call_id": "c7", "native": {"sdk": "bob", "tool_call_id": "c7",
+                                         "subagent": {"name": "helper", "call_id": "spawn-1"}}})
+    approval = approval_from_paused(event, "run-1")
+    assert approval["subagent"] == {"name": "helper", "call_id": "spawn-1"}
+    (out,) = Translator(run_id="run-1").feed(event)
+    assert out.type == "approval.requested" and out.data["subagent"] == {"name": "helper", "call_id": "spawn-1"}
+    plain = RunPausedEvent(run_id="run-1", tools=[tool], external_agent_request={"tool_call_id": "c7"})
+    assert "subagent" not in approval_from_paused(plain, "run-1")

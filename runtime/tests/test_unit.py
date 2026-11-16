@@ -650,3 +650,61 @@ def test_bobos_pr_talks_only_to_the_git_proxy(tmp_path: Path, monkeypatch: pytes
         server.shutdown()
     monkeypatch.setenv("BOBOS_GIT_PROXY", "http://127.0.0.1:9")
     assert pr.main(["list"]) == 1 and "did not answer" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- subagents
+
+
+async def test_subagent_work_is_reported_with_its_link(tmp_path: Path, home: Path) -> None:
+    asked: list[Any] = []
+
+    async def approve(tool: str, arguments: Any, call_id: str, subagent: Any = None) -> bool:
+        asked.append((tool, call_id, subagent))
+        return True
+
+    turn = Turn(definition(), "SUBAGENT APPROVAL", session_id="sesn_0000000a", session_data={},
+                cwd=tmp_path / "ws", home=home, approve=approve)
+    events = [event async for event in turn.events()]
+    # The agent's own approval, then the subagent's, which names the subagent and its spawn call.
+    assert asked[0][2] is None
+    assert asked[1] == ("execute_command", "fake-sub-run-1", {"name": "helper", "call_id": "fake-spawn-1"})
+    spawn = next(e for e in events if e["type"] == "tool_call" and e["tool"] == "spawn_subagent")
+    assert "subagent" not in spawn
+    linked = [e for e in events if e.get("subagent")]
+    assert [(e["type"], e.get("tool_call_id") or e.get("text")) for e in linked] == [
+        ("tool_call", "fake-sub-run-1"),
+        ("tool_result", "fake-sub-run-1"),
+        ("message", "I will list the files."),
+        ("message", "Now I read a file."),
+        ("tool_call", "fake-sub-read-1"),
+        ("tool_result", "fake-sub-read-1"),
+        ("message", "helper checked the files"),
+        ("subagent", None),
+    ]
+    for event in linked[:-1]:
+        assert event["subagent"]["name"] == "helper" and event["subagent"]["call_id"] == "fake-spawn-1"
+        assert event["subagent"]["at"].endswith("Z")
+    summary = linked[-1]
+    assert summary["subagent"] == {"name": "helper", "call_id": "fake-spawn-1"}
+    assert (summary["num_turns"], summary["num_tool_calls"], summary["is_error"]) == (1, 2, False)
+    # The subagent's text is never part of the agent's own answer.
+    answer = "".join(e["text"] for e in events if e["type"] == "text")
+    assert "helper" not in answer
+    assert "warnings" not in turn.output
+
+
+async def test_a_spawn_without_the_subagents_report_gives_a_warning(tmp_path: Path, home: Path) -> None:
+    import bob_agent_sdk as sdk
+
+    turn = Turn(definition(), "x", session_id="sesn_0000000b", session_data={}, cwd=tmp_path / "ws", home=home)
+    spawn = sdk.ToolUseBlock(id="s1", title="t", kind="other", input={"name": "helper"}, name="spawn_subagent")
+
+    async def bob(query: Any, layout: Any) -> Any:
+        yield sdk.AssistantMessage(content=[spawn])
+        raise sdk.ProcessError(-9, "killed")
+
+    turn.bob = bob  # type: ignore[method-assign]
+    with pytest.raises(sdk.ProcessError):
+        async for _ in turn.events():
+            pass
+    assert any("subagent" in w for w in turn.output["warnings"])

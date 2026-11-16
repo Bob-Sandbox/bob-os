@@ -36,7 +36,10 @@ SESSION_DATA = "session_data"
 APPROVAL_REQUEST = "approval_request"
 RESULT = "result"
 MEMORY_CHANGE = "memory_change"
-RUNNER_TYPES = (READY, TEXT, PLAN, TOOL_CALL, TOOL_RESULT, USAGE, SESSION_DATA, APPROVAL_REQUEST, RESULT, MEMORY_CHANGE)
+MESSAGE = "message"  # A whole message of a subagent.
+SUBAGENT = "subagent"  # How a subagent ended.
+RUNNER_TYPES = (READY, TEXT, PLAN, TOOL_CALL, TOOL_RESULT, USAGE, SESSION_DATA, APPROVAL_REQUEST, RESULT, MEMORY_CHANGE,
+                MESSAGE, SUBAGENT)
 
 # The session data keys the runner reads and returns: all that the turn keeps, so that
 # Bob's conversation, the workspace and the session's usage totals (its limits) carry over.
@@ -219,15 +222,20 @@ def ready(*, fake: bool, version: str) -> Dict[str, Any]:
 
 # The turn events are the dicts that `bobos_agent.turn.Turn.events()` yields, unchanged:
 # text, plan, tool_call, tool_result and usage.
-TURN_EVENTS = (TEXT, PLAN, TOOL_CALL, TOOL_RESULT, USAGE)
+TURN_EVENTS = (TEXT, PLAN, TOOL_CALL, TOOL_RESULT, USAGE, MESSAGE, SUBAGENT)
 
 
 def session_data(data: Dict[str, Any]) -> Dict[str, Any]:
     return {"type": SESSION_DATA, "data": {k: v for k, v in data.items() if k in SESSION_KEYS}}
 
 
-def approval_request(approval_id: str, tool: str, input: Any, native: Dict[str, Any]) -> Dict[str, Any]:
-    return {"type": APPROVAL_REQUEST, "id": approval_id, "tool": tool, "input": input, "native": native}
+def approval_request(approval_id: str, tool: str, input: Any, native: Dict[str, Any],
+                     subagent: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """`subagent` (`{"name", "call_id"}`, either may be null) when a subagent's tool call asks."""
+    message = {"type": APPROVAL_REQUEST, "id": approval_id, "tool": tool, "input": input, "native": native}
+    if subagent is not None:
+        message["subagent"] = subagent
+    return message
 
 
 # ------------------------------------------------- the host's check of what the runner sends
@@ -376,7 +384,7 @@ def check_output(value: Any) -> Optional[Dict[str, Any]]:
 # Messages that only feed the session log. When one fails `check_report`, the host keeps a
 # shortened copy (`salvage_report`) and the turn goes on. Every other message controls the turn
 # (the result, approvals, usage, session data) and must pass the check as it is.
-LOG_KINDS = (TEXT, PLAN, TOOL_CALL, TOOL_RESULT)
+LOG_KINDS = (TEXT, PLAN, TOOL_CALL, TOOL_RESULT, MESSAGE, SUBAGENT)
 CUT_MARK = " [cut by Bob OS]"
 
 
@@ -401,11 +409,17 @@ def salvage_report(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     note. None when nothing usable is left (a plan, or text that is not text)."""
     kind = message.get("type")
     out: Dict[str, Any]
-    if kind == TEXT:
+    try:
+        link = _subagent(message.get("subagent"), at=kind != SUBAGENT)
+    except ProtocolError:
+        return None  # Without a valid link the event cannot be shown under its subagent.
+    if kind in (TEXT, MESSAGE):
         text = _cut(message.get("text"), TEXT_LIMIT)
         if text is None:
             return None
         out = {"type": kind, "text": text}
+        if kind == MESSAGE:
+            out["subagent"] = link
     elif kind in (TOOL_CALL, TOOL_RESULT):
         out = {"type": kind, "tool_call_id": _short_id(message.get("tool_call_id")),
                "tool": _cut(message.get("tool"), NAME_LIMIT) or "unknown"}
@@ -417,6 +431,8 @@ def salvage_report(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         else:
             out["output"] = _cut(message.get("output"), TOOL_OUTPUT_LIMIT) or ""
             out["is_error"] = message.get("is_error") is True
+        if link is not None:
+            out["subagent"] = link
     else:
         return None
     try:
@@ -475,6 +491,27 @@ def check_memory_notes(value: Any) -> Dict[str, List[Dict[str, Any]]]:
     return {"conflicts": conflicts, "refused": refused, "skipped": skipped}
 
 
+def _subagent(value: Any, *, at: bool) -> Optional[Dict[str, Any]]:
+    """The `subagent` field: null, or `{"name", "call_id"}` (each text or null), and with `at`
+    also `"at"` (ISO 8601 text or null)."""
+    if value is None:
+        return None
+    link = _object(value, "subagent")
+    checked = {"name": _text(link.get("name"), "subagent.name", NAME_LIMIT, optional=True),
+               "call_id": _text(link.get("call_id"), "subagent.call_id", ID_LIMIT, optional=True)}
+    if at:
+        checked["at"] = _text(link.get("at"), "subagent.at", 64, optional=True)
+    return checked
+
+
+def _linked(message: Dict[str, Any], checked: Dict[str, Any]) -> Dict[str, Any]:
+    """A tool call or result, with its `subagent` when a subagent made it."""
+    link = _subagent(message.get("subagent"), at=True)
+    if link is not None:
+        checked["subagent"] = link
+    return checked
+
+
 def check_report(message: Dict[str, Any]) -> Dict[str, Any]:
     """A runner message as the host may use it: known fields only, checked. Raises ProtocolError."""
     kind = message.get("type")
@@ -488,22 +525,44 @@ def check_report(message: Dict[str, Any]) -> Dict[str, Any]:
             {"content": _text(_object(e, "plan entry").get("content"), "plan entry", TEXT_LIMIT // 64),
              "status": _text(e.get("status"), "plan status", NAME_LIMIT)} for e in entries]}
     if kind == TOOL_CALL:
-        return {"type": kind, "tool_call_id": _text(message.get("tool_call_id"), "tool_call_id", ID_LIMIT),
-                "tool": _text(message.get("tool"), "tool", NAME_LIMIT),
-                "input": _json(message.get("input"), "tool input", JSON_LIMIT)}
+        return _linked(message, {"type": kind, "tool_call_id": _text(message.get("tool_call_id"), "tool_call_id", ID_LIMIT),
+                                 "tool": _text(message.get("tool"), "tool", NAME_LIMIT),
+                                 "input": _json(message.get("input"), "tool input", JSON_LIMIT)})
     if kind == TOOL_RESULT:
-        return {"type": kind, "tool_call_id": _text(message.get("tool_call_id"), "tool_call_id", ID_LIMIT),
-                "tool": _text(message.get("tool"), "tool", NAME_LIMIT),
-                "output": _text(message.get("output"), "tool output", TOOL_OUTPUT_LIMIT),
-                "is_error": _flag(message.get("is_error"), "is_error")}
+        return _linked(message, {"type": kind, "tool_call_id": _text(message.get("tool_call_id"), "tool_call_id", ID_LIMIT),
+                                 "tool": _text(message.get("tool"), "tool", NAME_LIMIT),
+                                 "output": _text(message.get("output"), "tool output", TOOL_OUTPUT_LIMIT),
+                                 "is_error": _flag(message.get("is_error"), "is_error")})
+    if kind == MESSAGE:
+        link = _subagent(message.get("subagent"), at=True)
+        if link is None:
+            raise ProtocolError("message.subagent is missing")
+        return {"type": kind, "text": _text(message.get("text"), "text", TEXT_LIMIT), "subagent": link}
+    if kind == SUBAGENT:
+        link = _subagent(message.get("subagent"), at=False)
+        if link is None or link["call_id"] is None or link["name"] is None:
+            raise ProtocolError("subagent.subagent needs a name and a call_id")
+        stop = message.get("stop_reason")
+        return {"type": kind, "subagent": link,
+                "subagent_id": _text(message.get("subagent_id"), "subagent_id", NAME_LIMIT, optional=True),
+                "stop_reason": _text(stop, "subagent stop_reason", NAME_LIMIT, optional=True),
+                "is_error": _flag(message.get("is_error"), "subagent is_error"),
+                "duration_ms": _count(message.get("duration_ms"), "subagent duration_ms"),
+                "num_turns": _count(message.get("num_turns"), "subagent num_turns"),
+                "num_tool_calls": _count(message.get("num_tool_calls"), "subagent num_tool_calls"),
+                "cost": _count(message.get("cost"), "subagent cost")}
     if kind == USAGE:
         return {"type": kind, "cost": _count(message.get("cost"), "usage.cost", optional=False)}
     if kind == SESSION_DATA:
         return {"type": kind, "data": check_session_data(message.get("data"))}
     if kind == APPROVAL_REQUEST:
-        return {"type": kind, "id": _text(message.get("id"), "approval id", ID_LIMIT),
-                "tool": _text(message.get("tool"), "tool", NAME_LIMIT),
-                "input": _json(message.get("input"), "approval input", JSON_LIMIT)}
+        checked = {"type": kind, "id": _text(message.get("id"), "approval id", ID_LIMIT),
+                   "tool": _text(message.get("tool"), "tool", NAME_LIMIT),
+                   "input": _json(message.get("input"), "approval input", JSON_LIMIT)}
+        link = _subagent(message.get("subagent"), at=False)
+        if link is not None:
+            checked["subagent"] = link
+        return checked
     if kind == RESULT:
         status = message.get("status")
         if status not in STATUSES:
