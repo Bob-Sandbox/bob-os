@@ -19,9 +19,13 @@ export interface PlanEntry {
 export type Item =
   | { kind: "user"; key: string; text: string; at: string }
   | { kind: "agent"; key: string; text: string; at: string }
-  | { kind: "tool"; key: string; callId: string; tool: string; input: unknown; output?: string; isError?: boolean; done: boolean; at: string }
+  | { kind: "tool"; key: string; callId: string; tool: string; input: unknown; output?: string; isError?: boolean; done: boolean; at: string;
+      /** A `spawn_subagent` call: the subagent's own work. */
+      sub?: SubagentGroup; doneAt?: string }
   | { kind: "plan"; key: string; entries: PlanEntry[]; at: string }
-  | { kind: "approval"; key: string; approvalId: string; tool: string; input: unknown; decision?: string; at: string }
+  | { kind: "approval"; key: string; approvalId: string; tool: string; input: unknown; decision?: string; at: string;
+      /** A subagent's tool call asks; `name` or `callId` is empty when Bob OS cannot tell. */
+      subagent?: { name: string; callId: string } }
   | { kind: "state"; key: string; state: string; reason: string | null; at: string }
   | { kind: "turn"; key: string; stopReason: string; usage: Usage; changedFiles: ChangedFile[]; branch?: string; at: string }
   | { kind: "error"; key: string; message: string; at: string }
@@ -34,6 +38,17 @@ export type Item =
   | { kind: "memory_conflict"; key: string; store: string; path: string; at: string }
   | { kind: "fork"; key: string; direction: "from" | "to"; session: string; seq: number | null; at: string }
   | { kind: "agent_version"; key: string; from: number | null; to: number | null; at: string };
+
+/**
+ * The work of one of Bob's subagents, shown under its `spawn_subagent` call. Events carry
+ * `data.subagent: {name, call_id, at}`. Bob reports some of them only when the turn ends, so
+ * they are stored late; `items` are in the order Bob recorded them (`at`).
+ */
+export interface SubagentGroup {
+  name: string;
+  items: Item[];
+  summary?: { stopReason: string; isError: boolean; durationMs: number | null; numTurns: number | null; numToolCalls: number | null; cost: number | null };
+}
 
 /** One ref of a push: `name` is `main` or `tag v1`; `compare` is GitHub's compare page of a new branch. */
 export interface PushedRef {
@@ -99,6 +114,40 @@ function replaceLast<T extends Item>(items: Item[], match: (i: Item) => i is T, 
   return undefined;
 }
 
+type ToolItem = Extract<Item, { kind: "tool" }>;
+
+const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
+
+function linkOf(d: Record<string, unknown>): { name: string; callId: string; at: string } | undefined {
+  const s = d.subagent;
+  if (!s || typeof s !== "object") return undefined;
+  const o = s as Record<string, unknown>;
+  return { name: str(o.name), callId: str(o.call_id), at: str(o.at) };
+}
+
+const time = (at: string): number => Date.parse(at) || 0;
+
+/** One event of a subagent, applied to its group. */
+function applySub(g: SubagentGroup, e: SessionEvent, key: string, at: string): SubagentGroup {
+  const d = e.data ?? {};
+  if (e.type === "subagent.completed") {
+    return { ...g, summary: { stopReason: str(d.stop_reason), isError: d.is_error === true, durationMs: num(d.duration_ms),
+      numTurns: num(d.num_turns), numToolCalls: num(d.num_tool_calls), cost: num(d.cost) } };
+  }
+  if (e.type === "agent.tool_result") {
+    const callId = str(d.tool_call_id);
+    const items = replaceLast(g.items, (i): i is ToolItem => i.kind === "tool" && i.callId === callId && !i.done,
+      (i) => ({ ...i, output: str(d.output), isError: Boolean(d.is_error), done: true }));
+    if (items) return { ...g, items };
+  }
+  const inner = applyOne({ ...emptyTranscript, items: [] }, { ...e, created_at: at, data: { ...d, subagent: undefined } }).items[0];
+  if (!inner) return g;
+  // In the order Bob recorded them: some come only when the turn ends.
+  const items = [...g.items, { ...inner, key }].map((item, n) => ({ item, n }))
+    .sort((a, b) => time(a.item.at) - time(b.item.at) || a.n - b.n).map((x) => x.item);
+  return { ...g, items };
+}
+
 export function applyEvent(t: Transcript, e: SessionEvent): Transcript {
   const next = applyOne(t, e);
   if (next.live === "") next.livePartial = false;
@@ -112,6 +161,14 @@ function applyOne(t: Transcript, e: SessionEvent): Transcript {
   const lastSeq = typeof e.seq === "number" ? Math.max(t.lastSeq, e.seq) : t.lastSeq;
   const push = (item: Item, extra: Partial<Transcript> = {}): Transcript => ({ ...t, items: [...t.items, item], lastSeq, ...extra });
 
+  const link = linkOf(d);
+  if (link && e.type !== "approval.requested") {
+    // A subagent's work goes under its spawn_subagent call. Without that call in view, it is shown on its own.
+    const items = replaceLast(t.items, (i): i is ToolItem => i.kind === "tool" && i.callId === link.callId && !!i.sub,
+      (i) => ({ ...i, sub: applySub(i.sub!, e, key, link.at || at) }));
+    if (items) return { ...t, items, lastSeq };
+  }
+
   switch (e.type) {
     case "stream.joined":
       return { ...t, joinedMidMessage: d.mid_message === true };
@@ -122,19 +179,24 @@ function applyOne(t: Transcript, e: SessionEvent): Transcript {
       return { ...t, live, livePartial: true, joinedMidMessage: false };
     }
     case "agent.message":
-      return push({ kind: "agent", key, text: str(d.text), at }, { live: "" });
+      return push({ kind: "agent", key, text: str(d.text), at }, link ? {} : { live: "" });
     case "user.message":
       return push({ kind: "user", key, text: str(d.text), at });
     case "user.interrupt":
       return push({ kind: "interrupt", key, at });
-    case "agent.tool_call":
-      return push({ kind: "tool", key, callId: str(d.tool_call_id), tool: str(d.tool) || "tool", input: d.input, done: false, at }, { live: "" });
+    case "agent.tool_call": {
+      const tool = str(d.tool) || "tool";
+      const input = (d.input ?? {}) as Record<string, unknown>;
+      const sub = tool === "spawn_subagent" && !link ? { name: str(input.name) || "general", items: [] } : undefined;
+      return push({ kind: "tool", key, callId: str(d.tool_call_id), tool, input: d.input, done: false, at, ...(sub ? { sub } : {}) },
+        link ? {} : { live: "" });
+    }
     case "agent.tool_result": {
       const callId = str(d.tool_call_id);
       const items = replaceLast(
         t.items,
         (i): i is Extract<Item, { kind: "tool" }> => i.kind === "tool" && i.callId === callId && !i.done,
-        (i) => ({ ...i, output: str(d.output), isError: Boolean(d.is_error), done: true }),
+        (i) => ({ ...i, output: str(d.output), isError: Boolean(d.is_error), done: true, doneAt: at }),
       );
       if (items) return { ...t, items, lastSeq, live: "" };
       return push({ kind: "tool", key, callId, tool: str(d.tool) || "tool", input: undefined, output: str(d.output), isError: Boolean(d.is_error), done: true, at }, { live: "" });
@@ -144,7 +206,8 @@ function applyOne(t: Transcript, e: SessionEvent): Transcript {
       return push({ kind: "plan", key, entries, at }, { plan: entries, live: "" });
     }
     case "approval.requested":
-      return push({ kind: "approval", key, approvalId: str(d.approval_id), tool: str(d.tool) || "tool", input: d.input, at }, { live: "" });
+      return push({ kind: "approval", key, approvalId: str(d.approval_id), tool: str(d.tool) || "tool", input: d.input, at,
+        ...(link ? { subagent: { name: link.name, callId: link.callId } } : {}) }, { live: "" });
     case "user.approval": {
       const id = str(d.approval_id);
       const items = replaceLast(
