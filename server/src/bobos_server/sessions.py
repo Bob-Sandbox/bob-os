@@ -27,7 +27,7 @@ from uuid import uuid4
 from agno.exceptions import RunCancelledException
 from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.engine import Engine
 
 from bobos_server import db
@@ -93,6 +93,26 @@ def public(row: dict[str, Any]) -> dict[str, Any]:
         "last_seq": row["last_seq"],
     }
 
+
+# The usage of one session, by day, added to `deleted_usage`: the same counts as stack._usage_rows.
+_KEEP_USAGE = f"""
+INSERT INTO {db.SCHEMA}.deleted_usage (project, agent, member, day, sessions, turns, cost)
+SELECT project, agent, member, day, sum(sessions), sum(turns), sum(cost) FROM (
+    SELECT s.project, s.agent, s.created_by_name AS member, (s.created_at AT TIME ZONE 'UTC')::date AS day,
+           1 AS sessions, 0 AS turns, 0::numeric AS cost
+      FROM {db.SCHEMA}.sessions s WHERE s.id = :id
+    UNION ALL
+    SELECT s.project, s.agent, s.created_by_name, (e.created_at AT TIME ZONE 'UTC')::date, 0, 1,
+           CASE WHEN jsonb_typeof(e.data->'usage'->'cost') = 'number'
+                THEN (e.data->'usage'->>'cost')::numeric ELSE 0 END
+      FROM {db.SCHEMA}.events e JOIN {db.SCHEMA}.sessions s ON s.id = e.session_id
+     WHERE e.session_id = :id AND e.type = 'turn.completed'
+) usage GROUP BY project, agent, member, day
+ON CONFLICT (project, agent, member, day) DO UPDATE SET
+    sessions = {db.SCHEMA}.deleted_usage.sessions + excluded.sessions,
+    turns = {db.SCHEMA}.deleted_usage.turns + excluded.turns,
+    cost = {db.SCHEMA}.deleted_usage.cost + excluded.cost
+"""
 
 class SessionStore:
     """Synchronous database access; the manager calls it off the event loop."""
@@ -181,8 +201,14 @@ class SessionStore:
             return [_event(r) for r in rows]
 
     def delete(self, session_id: str) -> None:
-        """Remove the session's events and the session, in one transaction."""
+        """Remove the session's events and the session, in one transaction. Their usage (the
+        session, its turns and their cost) goes to `deleted_usage` first, without any content."""
         with self.engine.begin() as conn:
+            locked = conn.execute(
+                select(db.sessions.c.id).where(db.sessions.c.id == session_id).with_for_update()).first()
+            if locked is None:
+                return  # a concurrent delete was first; its usage is counted once
+            conn.execute(text(_KEEP_USAGE), {"id": session_id})
             conn.execute(delete(db.events).where(db.events.c.session_id == session_id))
             conn.execute(delete(db.sessions).where(db.sessions.c.id == session_id))
 

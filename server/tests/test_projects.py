@@ -516,7 +516,7 @@ def test_migration_to_version_3_moves_everything_into_default(database_url, monk
                           " VALUES ('sesn_old', 'a', 1, 'default', 'idle', '[]', 1, '{}', 1, 0, :t, :t)"), {"t": now})
         conn.execute(text("INSERT INTO bobos.events VALUES ('sesn_old', 1, 'user.message', '{}', :t)"), {"t": now})
     assert migrations.status(engine) == 2
-    assert migrations.migrate(engine) == ["3: projects and members"]
+    assert migrations.migrate(engine) == ["3: projects and members", "4: usage of deleted sessions"]
     migrations.require_latest(engine)
     with engine.connect() as conn:
         assert conn.execute(select(db.secrets.c.project, db.secrets.c.owner, db.secrets.c.name)).all() == [
@@ -530,10 +530,10 @@ def test_migration_to_version_3_moves_everything_into_default(database_url, monk
         with pytest.raises(Exception):
             conn.execute(text("INSERT INTO bobos.secrets (name, ciphertext, updated_at, owner)"
                               " VALUES ('X', 'x', now(), '')"))
-    # Step 3 again on a database that has it: nothing lost, nothing broken.
+    # Steps 3 and 4 again on a database that has them: nothing lost, nothing broken.
     with engine.begin() as conn:
-        conn.execute(text("DELETE FROM bobos.schema_version WHERE version = 3"))
-    assert migrations.migrate(engine) == ["3: projects and members"]
+        conn.execute(text("DELETE FROM bobos.schema_version WHERE version >= 3"))
+    assert migrations.migrate(engine) == ["3: projects and members", "4: usage of deleted sessions"]
     assert migrations.migrate(engine) == []
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM bobos.secrets")).scalar() == 1
@@ -552,7 +552,7 @@ def test_a_pre_0_2_database_with_data_is_adopted_and_moved_to_default(database_u
                           " pending_approvals, turns, usage, last_seq, run_events_seen, created_at, updated_at)"
                           " VALUES ('sesn_old', 'a', 1, 'default', 'idle', '[]', 1, '{}', 0, 0, now(), now())"))
     done = migrations.migrate(engine)
-    assert done[0].startswith("1: adopted") and done[-1] == "3: projects and members"
+    assert done[0].startswith("1: adopted") and done[-2:] == ["3: projects and members", "4: usage of deleted sessions"]
     with engine.connect() as conn:
         assert conn.execute(select(db.secrets.c.project, db.secrets.c.name)).all() == [("default", "KEEP")]
         assert conn.execute(select(db.sessions.c.project, db.sessions.c.created_by)).all() == [
@@ -580,7 +580,7 @@ def test_admin_key_create(admin_env, capsys):
     assert admin(["key", "create", "--project", "default", "--name", "ops", "--role", "admin"]) == 1
     assert "migrate" in capsys.readouterr().err
     assert admin(["migrate"]) == 0
-    assert "schema version 3" in capsys.readouterr().out
+    assert "schema version 4" in capsys.readouterr().out
     assert admin(["key", "create", "--project", "default", "--name", "ops", "--role", "admin"]) == 0
     out = capsys.readouterr()
     token = out.out.strip()
@@ -596,9 +596,9 @@ def test_admin_key_create(admin_env, capsys):
     with pytest.raises(SystemExit):
         admin(["key", "create", "--project", "default", "--name", "x", "--role", "owner"])
     assert admin(["doctor"]) == 0
-    assert "schema version 3, 1 projects, 1 active keys" in capsys.readouterr().out
+    assert "schema version 4, 1 projects, 1 active keys" in capsys.readouterr().out
     assert admin(["version"]) == 0
-    assert "schema in database: 3" in capsys.readouterr().out
+    assert "schema in database: 4" in capsys.readouterr().out
 
 
 # -- review fixes ---------------------------------------------------------------------------

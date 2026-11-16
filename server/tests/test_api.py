@@ -627,9 +627,8 @@ async def test_delete_removes_an_idle_a_running_and_an_archived_session(database
         manager = client.app.state.bobos.sessions
         assert not any(sid in state for sid in (idle["id"], running["id"])
                        for state in (manager._tasks, manager._requests, manager._redactors))
-        # A deleted session no longer counts in the usage report.
-        usage = (await client.get("/v1/usage")).json()
-        assert usage["totals"] == {"sessions": 0, "turns": 0, "cost": 0}
+        # Deleted sessions keep their usage.
+        assert (await client.get("/v1/usage")).json()["totals"]["sessions"] == 3
 
 
 async def test_a_follower_of_a_deleted_session_sees_it_end(database_url):
@@ -685,3 +684,29 @@ async def test_delete_removes_the_sessions_agno_data(database_url):
         agno_db.delete_session = spy
         assert (await client.delete(f"/v1/sessions/{s['id']}")).status_code == 204
         assert calls == [s["id"]]
+
+
+async def test_a_delete_leaves_the_usage_report_unchanged(database_url):
+    async with running_app(make_settings(database_url), runner=FakeRunner()) as client:
+        await setup_agent(client)
+        ids = []
+        for message in ("one", "two"):
+            s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": message})).json()
+            await wait_idle(client, s["id"])
+            ids.append(s["id"])
+        await client.post(f"/v1/sessions/{ids[0]}/messages", json={"message": "again"})
+        await wait_idle(client, ids[0])
+        before = (await client.get("/v1/usage")).json()
+        assert before["totals"]["sessions"] == 2 and before["totals"]["turns"] == 3 and before["totals"]["cost"] > 0
+        for sid in ids:
+            assert (await client.delete(f"/v1/sessions/{sid}")).status_code == 204
+            assert (await client.get("/v1/usage")).json() == before
+        assert (await client.get("/v1/usage?agent=pr-reviewer")).json()["totals"] == before["totals"]
+        assert (await client.get("/v1/usage?agent=other")).json()["totals"] == {"sessions": 0, "turns": 0, "cost": 0}
+        # Nothing of the content is kept: only counts by project, agent, member and day.
+        from sqlalchemy import text
+
+        with client.app.state.bobos.engine.connect() as conn:
+            rows = conn.execute(text("SELECT * FROM bobos.deleted_usage")).mappings().all()
+        assert {tuple(sorted(r.keys())) for r in rows} == {("agent", "cost", "day", "member", "project", "sessions", "turns")}
+        assert sum(r["sessions"] for r in rows) == 2 and sum(r["turns"] for r in rows) == 3

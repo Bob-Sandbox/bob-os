@@ -93,6 +93,13 @@ def _usage_rows(engine: Any, project: str, since: datetime, agent: str | None) -
             "  THEN (e.data->'usage'->>'cost')::numeric ELSE 0 END), 0)"
             f" FROM {db.SCHEMA}.events e JOIN {db.SCHEMA}.sessions s ON s.id = e.session_id"
             f" WHERE {turn_where} GROUP BY 1, 2, 3"), params).all()
+        # Deleted sessions keep their usage (sessions.SessionStore.delete).
+        kept_where = "project = :project AND day >= :since_day" + (" AND agent = :agent" if agent else "")
+        kept = conn.execute(text(
+            f"SELECT agent, day, member, sessions, turns, cost FROM {db.SCHEMA}.deleted_usage WHERE {kept_where}"),
+            {**params, "since_day": since.date()}).all()
+    sessions = list(sessions) + [(a, d, m, n) for a, d, m, n, _, _ in kept if n]
+    turns = list(turns) + [(a, d, m, n, cost) for a, d, m, _, n, cost in kept if n]
     return sessions, turns
 
 

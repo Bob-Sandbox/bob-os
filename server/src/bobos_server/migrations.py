@@ -148,10 +148,21 @@ def _projects(conn: Connection) -> None:
         conn.execute(text(statement))
 
 
+
+def _deleted_usage(conn: Connection) -> None:
+    """The usage of deleted sessions, so that a delete leaves /v1/usage unchanged."""
+    s = db.SCHEMA
+    conn.execute(text(
+        f"CREATE TABLE IF NOT EXISTS {s}.deleted_usage ("
+        f" project varchar(40) NOT NULL REFERENCES {s}.projects (name), agent varchar(64) NOT NULL,"
+        " member varchar(40) NOT NULL, day date NOT NULL, sessions integer NOT NULL, turns integer NOT NULL,"
+        " cost numeric NOT NULL, PRIMARY KEY (project, agent, member, day))"))
+
 STEPS: tuple[Step, ...] = (
     Step(1, "tables of Bob OS 0.1", _baseline),
     Step(2, "index on events (type, created_at)", _events_by_type),
     Step(3, "projects and members", _projects),
+    Step(4, "usage of deleted sessions", _deleted_usage),
 )
 LATEST = STEPS[-1].version
 
