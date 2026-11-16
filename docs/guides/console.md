@@ -18,7 +18,7 @@ Your browser opens the console, signed in with the API token of the current serv
 
 Without the CLI, open `<server-url>/console/` and paste the token when the console asks for it: the installation key or your project key (see [Projects and members](projects-and-members.md)). **Sign out**, at the bottom right, removes the token from the tab.
 
-The status bar at the bottom shows the project and who you are: your member name and role, or `installation key`.
+The status bar at the bottom shows, from left to right: the health of the server, its version, the project, who you are (your member name and role, or `installation key`), the stack, and the sandbox backend. Each item has an icon and a tooltip. With the installation key, a click on the project opens the list of projects, and you switch the project there.
 
 ## Home
 
