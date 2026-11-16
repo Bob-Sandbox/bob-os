@@ -253,7 +253,7 @@ Each event: `{"seq": 12, "session_id": "...", "type": "...", "created_at": "..."
 | `agent.tool_result` | `{"tool_call_id", "tool", "output", "is_error"}` (output cut to 16 KB) |
 | `approval.requested` | `{"approval_id", "tool", "input"}` |
 | `session.state` | `{"state", "reason"}` |
-| `turn.completed` | `{"stop_reason", "usage": {...}, "workspace": {"branch", "changed_files"}, "warnings"?}`. `warnings` (a list of strings, only when there are any) says, for example, why the sandbox stopped the turn or how Bob OS resumed Bob's conversation. |
+| `turn.completed` | `{"stop_reason", "usage": {...}, "workspace": {"branch", "changed_files"}, "warnings"?}`. `warnings` (a list of strings, only when there are any) says, for example, why the sandbox stopped the turn, how Bob OS resumed Bob's conversation, or which message from the sandbox Bob OS shortened or left out because it broke a protocol limit. |
 | `session.error` | `{"message"}` |
 | `repository.pushed` | `{"refs": [{"ref", "old", "new", "created"}], "repository", "turn"}`: the git proxy forwarded a push and the git host reported each ref as updated. `new` is all zeros for a deleted ref (push rule `all`). |
 | `repository.push_refused` | `{"refs": [{"ref", "old", "new", "created"}], "reason", "repository", "turn"}`: the push rule refused a push; nothing went to the git host. `refs` is empty when the push was refused before git sent its ref list (push rule `off`). `reason` starts with `Bob OS:`. |
