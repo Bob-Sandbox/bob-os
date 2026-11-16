@@ -129,6 +129,18 @@ Only the member who started a session can send it a message, also when the other
 Error: Only eve, who started this session, can send messages to it: a turn uses that member's Bob API key.
 ```
 
+## See the cost of each member
+
+`bobos usage` shows the sessions, turns and cost of the project. The `MEMBER` table gives them for each member who started sessions:
+
+```text
+  MEMBER   SESSIONS   TURNS   COST
+ ───────────────────────────────────
+  dana     1          2       $0.00
+```
+
+In the console, the **Cost per member** card of the **Usage** page shows the same.
+
 ## Remove a member
 
 List the keys of the project, then revoke the member's key by its id:
@@ -142,7 +154,9 @@ bobos keys revoke key_9c38a2ac6e3d
 Success: Revoked key key_9c38a2ac6e3d. Its sessions and member secrets stay.
 ```
 
-The key stops working at once. The member's sessions stay readable for the rest of the project. Their member secrets stay in the vault, and no other session uses them.
+The key stops working at once. An open event stream of that key ends within about 15 seconds. The member's sessions stay readable for the rest of the project. Nobody can send messages to these sessions any more, or push their branches: only the member who started a session can, and that key is gone. Their member secrets stay in the vault, and no other session uses them.
+
+A new key with the same name is a new member. It does not get the old member's sessions or member secrets.
 
 To close a whole project, archive it with the installation key: `bobos projects archive payments`. Every key of the project stops working. Its data stays in the database. The project `default` cannot be archived.
 

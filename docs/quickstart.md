@@ -150,4 +150,5 @@ bobos local down
 - [Define an agent](guides/define-an-agent.md): write your own agent.
 - [The examples](guides/examples.md): what each example agent does.
 - [The console](guides/console.md): the same work in the browser, with `bobos console`.
+- [Projects and members](guides/projects-and-members.md): share the installation with a team.
 - [Troubleshooting](troubleshooting.md): if a step fails.

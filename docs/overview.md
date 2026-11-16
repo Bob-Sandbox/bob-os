@@ -21,12 +21,14 @@ Bob OS runs custom IBM Bob agents without a person at the keyboard. You describe
 | **Event** | One entry in a session's log: a message, a tool call, an approval request, a state change. |
 | **Vault** | The encrypted store for secrets such as `BOB_API_KEY`. You can set a value but never read it back. |
 | **Console** | The web UI at `<server>/console/`. |
+| **Project** | A separate workspace for one team, with its own agents, environments, secrets, sessions and usage. Every installation has the project `default`. |
+| **Member** | A person in a project. A member is an API key with a name and a role: `admin` or `member`. |
 
 ## How a session runs
 
 ```mermaid
 flowchart LR
-    U["You: bobos CLI or console"] -->|HTTPS + API token| S["Bob OS server"]
+    U["You: bobos CLI or console"] -->|HTTPS + key| S["Bob OS server"]
     S --> DB[("Postgres: agents, sessions, events, encrypted secrets")]
     S -->|starts one container per turn| X["Sandbox container"]
     X --> B["Bob Shell"]
@@ -41,6 +43,8 @@ flowchart LR
 5. When the turn ends, Bob OS commits Bob's changes on the session branch. The container is removed. Two volumes keep the workspace and Bob's own session data.
 6. Your next message starts a new container on the same volumes, and Bob continues the same conversation.
 
+One person on one machine works in the project `default` and needs nothing more. A team gets its own project, and each member gets their own key; see [Projects and members](guides/projects-and-members.md).
+
 A session is **running** while a turn works, **idle** between turns (with a reason, for example `end_turn` or `awaiting_approval`), and **ended** when you archive it.
 
 ## Self-hosted
@@ -53,7 +57,7 @@ Every part runs on your infrastructure: the server, the database, the sandboxes 
 |---|---|---|
 | Deployment bundle | An operator | Container images, compose files and one `.env` file. Started with `podman compose` or `docker compose`. |
 | `bobos-admin` | An operator | A command inside the server image: database migration, keys, health checks, backups. |
-| `bobos` CLI | Every user | A client that holds a server URL and an API token. `bobos local` also runs the bundle on your own machine. |
+| `bobos` CLI | Every user | A client that holds a server URL and a token: the installation key or a project key. `bobos local` also runs the bundle on your own machine. |
 
 ## Next steps
 
