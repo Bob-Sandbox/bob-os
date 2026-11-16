@@ -177,6 +177,58 @@ describe("apply --wait", () => {
   });
 });
 
+describe("deployments", () => {
+  const DEP = join(EXAMPLES, "scheduled", "deployments", "weekday-hello.md");
+
+  it("applies a deployment file, also through bobos apply, and shows the plan", async () => {
+    await setupAgent();
+    let r = await cli(["deployments", "apply", DEP, "--dry-run"]);
+    expect(r.code).toBe(0);
+    expect(json(r.stdout).plan[0]).toMatchObject({ kind: "deployment", name: "weekday-hello", action: "create" });
+    r = await cli(["deployments", "apply", DEP, "--yes", "-o", "table"]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toMatch(/Created deployment weekday-hello \(agent version 1\)/);
+    const sent = mock.requests.filter((q) => q.path === "/v1/deployments/apply").at(-1)!;
+    expect(sent.body).toMatchObject({ name: "weekday-hello", agent: "hello", schedule: { cron: "0 9 * * 1-5", timezone: "America/Chicago" } });
+    expect(sent.body!.message).toMatch(/^Read the README/);
+    r = await cli(["apply", join(EXAMPLES, "scheduled"), "--yes"]);
+    expect(json(r.stdout).applied).toEqual([]);
+    // `deployments apply` refuses a folder with other kinds in it.
+    r = await cli(["deployments", "apply", join(EXAMPLES, "hello"), "--yes"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/not only deployments/);
+  });
+
+  it("lists, gets, pauses, runs, unpauses and lists runs", async () => {
+    await setupAgent();
+    await cli(["deployments", "apply", DEP, "--yes"]);
+    let r = await cli(["deployments", "list", "-o", "table"]);
+    expect(r.stdout).toMatch(/weekday-hello\s+active\s+hello v1\s+0 9 \* \* 1-5 \(America\/Chicago\)/);
+    r = await cli(["deployments", "get", "weekday-hello", "-o", "table"]);
+    expect(r.stdout).toMatch(/Next runs:\s+2030-01-01T02:00:00Z/);
+    expect(r.stdout).toMatch(/Read the README/);
+    r = await cli(["deployments", "pause", "weekday-hello", "-o", "table"]);
+    expect(r.stderr).toMatch(/Paused deployment weekday-hello/);
+    expect(json((await cli(["deployments", "get", "weekday-hello"])).stdout).upcoming_runs_at).toEqual([]);
+    r = await cli(["deployments", "run", "weekday-hello", "-o", "table"]);
+    expect(r.code).toBe(0);
+    const id = /Started session (\S+)\./.exec(r.stderr)![1];
+    expect((await waitIdle(id)).agent).toBe("hello");
+    r = await cli(["deployments", "runs", "weekday-hello"]);
+    expect(json(r.stdout).runs[0]).toMatchObject({ trigger: "manual", session_id: id });
+    expect(json((await cli(["deployments", "runs", "weekday-hello", "--failed"])).stdout).runs).toEqual([]);
+    r = await cli(["deployments", "unpause", "weekday-hello"]);
+    expect(json(r.stdout).state).toBe("active");
+    r = await cli(["deployments", "archive", "weekday-hello"]);
+    expect(json(r.stdout).state).toBe("archived");
+    r = await cli(["deployments", "run", "weekday-hello"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/archived/);
+    expect(json((await cli(["deployments", "list"])).stdout).deployments[0].state).toBe("archived");
+    expect((await cli(["deployments", "list", "-o", "table"])).stderr).toMatch(/No items found/);
+  });
+});
+
 describe("resources", () => {
   it("lists, gets and archives agents", async () => {
     await cli(["apply", join(EXAMPLES, "hello"), "--yes"]);

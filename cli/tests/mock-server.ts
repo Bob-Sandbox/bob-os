@@ -149,6 +149,8 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
   ]);
   const keys = new Map<string, KeyRecord>();
   let sessionCounter = 0;
+  const deployments = new Map<string, Json>();
+  const deploymentRuns = new Map<string, Json[]>();
   const projectsOn = !opts.old && !opts.noProjects;
 
   function newKey(project: string, name: string, role: "admin" | "member"): KeyRecord {
@@ -539,6 +541,74 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
     }
     if (method === "GET" && path === "/v1/secrets") {
       return send(res, 200, { secrets: [...projSecrets.entries()].map(([name, s]) => ({ name, updated_at: s.updated_at })) });
+    }
+
+    // Deployments (shared by all projects here, as agents are)
+    if (method === "POST" && path === "/v1/deployments/apply") {
+      const name = body?.name;
+      if (!name) return err(res, 422, "invalid_name", "A deployment needs a name.");
+      const a = agents.get(body?.agent);
+      if (!a && !dry) return err(res, 422, "unknown_agent", `Agent '${body?.agent}' does not exist; apply it first`);
+      const cron = body?.schedule?.cron;
+      if (typeof cron !== "string" || cron.trim().split(/\s+/).length !== 5) {
+        return err(res, 422, "invalid_schedule", "schedule.cron must be a five-field cron expression");
+      }
+      const prev = deployments.get(name);
+      if (prev?.state === "archived") return err(res, 409, "deployment_archived", `Deployment '${name}' is archived`);
+      const next: Json = {
+        name, description: body.description ?? "", agent: body.agent, agent_version: a?.versions.at(-1)!.version ?? null,
+        environment: body.environment ?? "default", repository: body.repository ?? null, message: body.message,
+        schedule: { cron, timezone: body.schedule.timezone ?? "UTC" }, state: prev?.state ?? "active",
+        paused_reason: prev?.paused_reason ?? null, owner: { ...who.member }, next_run_at: "2030-01-01T02:00:00Z",
+        created_at: prev?.created_at ?? now(), updated_at: now(),
+      };
+      const changes = prev ? diff({ ...prev, state: undefined, paused_reason: undefined, created_at: undefined, updated_at: undefined },
+        { ...next, state: undefined, paused_reason: undefined, created_at: undefined, updated_at: undefined }) : [];
+      const action = !prev ? "create" : changes.length ? "update" : "unchanged";
+      const warnings = a ? [] : [`agent ${body?.agent} does not exist yet; apply it first or in the same apply`];
+      if (!dry && action !== "unchanged") deployments.set(name, next);
+      return send(res, 200, { name, action, changes, agent_version: next.agent_version, warnings, ...(dry ? { dry_run: true } : {}) });
+    }
+    if (method === "GET" && path === "/v1/deployments") return send(res, 200, { deployments: [...deployments.values()] });
+    if ((m = path.match(/^\/v1\/deployments\/([^/]+)(\/[a-z]+)?$/))) {
+      const name = decodeURIComponent(m[1]);
+      const d = deployments.get(name);
+      if (!d) return err(res, 404, "not_found", `Deployment '${name}' not found`);
+      const sub = m[2] ?? "";
+      const runs = deploymentRuns.get(name) ?? [];
+      if (method === "GET" && sub === "") {
+        return send(res, 200, { ...d, upcoming_runs_at: d.state === "active" ? ["2030-01-01T02:00:00Z", "2030-01-02T02:00:00Z"] : [] });
+      }
+      if (method === "GET" && sub === "/runs") {
+        const failed = url.searchParams.get("failed") === "true";
+        return send(res, 200, { runs: runs.filter((r) => !failed || r.error) });
+      }
+      if (method === "POST" && ["/pause", "/unpause", "/archive", "/run"].includes(sub)) {
+        if (d.state === "archived" && sub !== "/archive") return err(res, 409, "deployment_archived", `Deployment '${name}' is archived`);
+        if (sub === "/run") {
+          sessionCounter += 1;
+          const id = `sesn_${String(sessionCounter).padStart(4, "0")}abcdefgh`;
+          const s: SessionRecord = {
+            obj: {
+              id, title: null, agent: d.agent, agent_version: d.agent_version, environment: d.environment,
+              repository: d.repository, state: "idle", reason: null, pending_approvals: [], turns: 0,
+              usage: { total_cost: 0 }, created_at: now(), updated_at: now(), last_seq: 0,
+              ...(projectsOn ? { project: who.project, created_by: { ...d.owner } } : {}),
+            },
+            events: [], listeners: new Set(), timers: [],
+          };
+          sessions.set(id, s);
+          runTurn(s, d.message);
+          const run = { id: `drun_${runs.length + 1}`, deployment: name, trigger: "manual", scheduled_at: null,
+            agent_version: d.agent_version, session_id: id, error: null, created_at: now() };
+          deploymentRuns.set(name, [run, ...runs]);
+          return send(res, 200, run);
+        }
+        d.state = sub === "/pause" ? "paused" : sub === "/unpause" ? "active" : "archived";
+        d.paused_reason = sub === "/pause" ? { type: "manual" } : null;
+        d.next_run_at = d.state === "active" ? "2030-01-01T02:00:00Z" : null;
+        return send(res, 200, d);
+      }
     }
 
     // Sessions

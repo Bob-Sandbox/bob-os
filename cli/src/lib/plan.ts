@@ -1,7 +1,7 @@
 import chalk, { Chalk } from "chalk";
 
 export interface PlanItem {
-  kind: "agent" | "environment";
+  kind: "agent" | "environment" | "deployment";
   name: string;
   action: "create" | "update" | "unchanged" | string;
   changes?: string[];

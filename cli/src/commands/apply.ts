@@ -12,6 +12,7 @@ interface ApplyResult {
   id?: string;
   name?: string;
   version?: number;
+  agent_version?: number;
   action: string;
   changes?: string[];
   warnings?: string[];
@@ -19,8 +20,14 @@ interface ApplyResult {
   status?: string;
 }
 
+const APPLY_PATH: Record<Definition["kind"], string> = {
+  agent: "/v1/agents/apply",
+  environment: "/v1/environments/apply",
+  deployment: "/v1/deployments/apply",
+};
+
 async function applyOne(client: ApiClient, def: Definition, dryRun: boolean): Promise<PlanItem & { result: ApplyResult }> {
-  const path = def.kind === "agent" ? "/v1/agents/apply" : "/v1/environments/apply";
+  const path = APPLY_PATH[def.kind];
   let result: ApplyResult;
   try {
     result = await client.post<ApplyResult>(path, def.payload, { dry_run: dryRun });
@@ -34,7 +41,7 @@ async function applyOne(client: ApiClient, def: Definition, dryRun: boolean): Pr
     name: def.name,
     action: result.action,
     changes: result.changes,
-    version: result.version,
+    version: def.kind === "deployment" ? result.agent_version : result.version,
     warnings: result.warnings,
     status: result.status,
     result,
@@ -88,9 +95,16 @@ export async function waitForEnvironments(
   return done;
 }
 
-async function apply(cmd: Command, path: string, opts: { dryRun?: boolean; yes?: boolean; wait?: boolean }) {
+export async function apply(
+  cmd: Command,
+  path: string,
+  opts: { dryRun?: boolean; yes?: boolean; wait?: boolean },
+  only?: Definition["kind"],
+) {
   const json = wantsJson(cmd);
   const defs = loadDefinitions(path);
+  const other = only ? defs.find((d) => d.kind !== only) : undefined;
+  if (other) throw new Error(`${path} holds ${other.kind} ${other.name}, not only ${only}s. Apply it with: bobos apply ${path}`);
   const client = clientOf(cmd);
 
   const plan = [];
@@ -128,7 +142,8 @@ async function apply(cmd: Command, path: string, opts: { dryRun?: boolean; yes?:
     const done = await applyOne(client, def, false);
     applied.push(done);
     if (!json) {
-      const v = done.kind === "agent" && done.version !== undefined ? ` version ${done.version}` : "";
+      const v = done.version === undefined ? "" : done.kind === "agent" ? ` version ${done.version}`
+        : done.kind === "deployment" ? ` (agent version ${done.version})` : "";
       const st = done.status && done.status !== "ready" ? ` (${done.status})` : "";
       writeSuccess(`${done.action === "create" ? "Created" : done.action === "update" ? "Updated" : "Applied"} ${done.kind} ${done.name}${v}${st}`);
     }
@@ -164,7 +179,7 @@ export function registerApply(program: Command): void {
   program
     .command("apply <path>")
     .description(
-      "Create or update agents and environments from files: an agent folder, an agent.md, an environment .yaml, or a project folder",
+      "Create or update agents, environments and deployments from files: an agent folder, an agent.md, an environment .yaml, a deployment .md, or a project folder",
     )
     .option("--dry-run", "show the plan and change nothing")
     .option("-y, --yes", "apply without asking")

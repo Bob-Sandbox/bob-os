@@ -26,7 +26,14 @@ export interface LoadedEnvironment {
   payload: Record<string, unknown>;
 }
 
-export type Definition = LoadedAgent | LoadedEnvironment;
+export interface LoadedDeployment {
+  kind: "deployment";
+  name: string;
+  path: string;
+  payload: Record<string, unknown>;
+}
+
+export type Definition = LoadedAgent | LoadedEnvironment | LoadedDeployment;
 
 /** Split a Markdown file with a YAML header into the header and the body. */
 export function parseFrontmatter(
@@ -269,22 +276,53 @@ export function loadEnvironment(path: string): LoadedEnvironment {
   return { kind: "environment", name: payload.name, path: abs, payload };
 }
 
+/**
+ * Load a deployment: a Markdown file whose YAML header names the agent, the environment, the
+ * repository and the schedule, and whose body is the first message of each session.
+ */
+export function loadDeployment(path: string): LoadedDeployment {
+  const abs = resolve(path);
+  const { header, body } = parseFrontmatter(readText(abs, abs), abs);
+  if (typeof header.name !== "string" || header.name === "") {
+    throw new Error(`${abs} needs a "name" in its YAML header.`);
+  }
+  if ("message" in header) {
+    throw new Error(`${abs} has a "message" in its YAML header. The message is the Markdown body under the header.`);
+  }
+  const payload = { ...header, message: body };
+  checkSize(payload, `Deployment "${header.name}"`);
+  return { kind: "deployment", name: header.name, path: abs, payload };
+}
+
+/** A Markdown file is a deployment when it is in a `deployments` folder or its header has a `schedule`. */
+function isDeploymentFile(abs: string): boolean {
+  if (basename(dirname(abs)) === "deployments") return true;
+  try {
+    return "schedule" in parseFrontmatter(readText(abs, abs), abs).header;
+  } catch {
+    return false;
+  }
+}
+
 const isYaml = (p: string) => [".yaml", ".yml"].includes(extname(p).toLowerCase());
 
 /**
  * Find every definition at `path`: an agent folder, a manifest file, an
- * environment file, or a project folder. In a project folder: `environments/*.yaml`,
- * `agents/<name>/agent.md`, and child folders `<name>/agent.md`.
- * Environments come first, because sessions of the agents may use them.
+ * environment file, a deployment file, or a project folder. In a project folder:
+ * `environments/*.yaml`, `agents/<name>/agent.md`, child folders `<name>/agent.md`, and
+ * `deployments/*.md`. Environments come first, because sessions of the agents may use them,
+ * and deployments last, because they name agents and environments.
  */
 export function loadDefinitions(path: string): Definition[] {
   const abs = resolve(path);
   if (!existsSync(abs)) throw new Error(`${abs} does not exist.`);
   if (statSync(abs).isFile()) {
     if (isYaml(abs)) return [loadEnvironment(abs)];
-    if (extname(abs).toLowerCase() === ".md") return [loadAgent(abs)];
+    if (extname(abs).toLowerCase() === ".md") {
+      return [isDeploymentFile(abs) ? loadDeployment(abs) : loadAgent(abs)];
+    }
     throw new Error(
-      `${abs} is not an agent manifest (.md) or an environment file (.yaml).`,
+      `${abs} is not an agent manifest or a deployment (.md), or an environment file (.yaml).`,
     );
   }
   if (existsSync(join(abs, "agent.md"))) return [loadAgent(abs)];
@@ -302,7 +340,7 @@ export function loadDefinitions(path: string): Definition[] {
     if (existsSync(join(abs, "agents", d, "agent.md"))) agentDirs.push(join(abs, "agents", d));
   }
   for (const d of children(abs)) {
-    if (d === "agents" || d === "environments") continue;
+    if (d === "agents" || d === "environments" || d === "deployments") continue;
     if (isDir(join(abs, d)) && existsSync(join(abs, d, "agent.md"))) agentDirs.push(join(abs, d));
   }
   const agents = agentDirs.map((d) => loadAgent(d));
@@ -313,11 +351,15 @@ export function loadDefinitions(path: string): Definition[] {
     seen.set(a.name, a.manifestPath);
   }
   defs.push(...agents);
+  const depDir = join(abs, "deployments");
+  for (const f of children(depDir)) {
+    if (extname(f).toLowerCase() === ".md") defs.push(loadDeployment(join(depDir, f)));
+  }
   if (defs.length === 0) {
     const entries = children(abs).filter((e) => !e.startsWith("."));
     const found = entries.length ? `It contains: ${entries.slice(0, 12).join(", ")}${entries.length > 12 ? ", ..." : ""}.` : "It is empty.";
     throw new Error(
-      `Nothing to apply in ${abs}. Looked for agent.md, <name>/agent.md, agents/<name>/agent.md and environments/*.yaml. ${found}`,
+      `Nothing to apply in ${abs}. Looked for agent.md, <name>/agent.md, agents/<name>/agent.md, environments/*.yaml and deployments/*.md. ${found}`,
     );
   }
   return defs;
