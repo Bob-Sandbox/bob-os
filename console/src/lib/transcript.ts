@@ -31,7 +31,8 @@ export type Item =
   | { kind: "interrupt"; key: string; at: string }
   | { kind: "memory_updated"; key: string; store: string; created: string[]; updated: string[]; deleted: string[]; at: string }
   | { kind: "memory_refused"; key: string; store: string; path?: string; reason: string; at: string }
-  | { kind: "memory_conflict"; key: string; store: string; path: string; at: string };
+  | { kind: "memory_conflict"; key: string; store: string; path: string; at: string }
+  | { kind: "fork"; key: string; direction: "from" | "to"; session: string; seq: number | null; at: string };
 
 /** One ref of a push: `name` is `main` or `tag v1`; `compare` is GitHub's compare page of a new branch. */
 export interface PushedRef {
@@ -174,6 +175,12 @@ function applyOne(t: Transcript, e: SessionEvent): Transcript {
       return push({ kind: "memory_refused", key, store: str(d.store), ...(typeof d.path === "string" ? { path: d.path } : {}), reason: str(d.reason), at });
     case "memory.conflict":
       return push({ kind: "memory_conflict", key, store: str(d.store), path: str(d.path), at });
+    case "session.forked":
+    case "session.forked_to": {
+      const from = e.type === "session.forked";
+      return push({ kind: "fork", key, direction: from ? "from" : "to", session: str(from ? d.from_session : d.to_session),
+        seq: typeof d.from_seq === "number" ? d.from_seq : null, at });
+    }
     default:
       return { ...t, lastSeq };
   }

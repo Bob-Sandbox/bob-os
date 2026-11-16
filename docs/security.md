@@ -50,6 +50,7 @@ Each push, refused push and new pull request is a session event (`repository.pus
 - Every stored value is replaced with `[secret:NAME]` in the event log, titles and approval requests. Values shorter than 8 characters are refused, so that redaction does not hit ordinary words.
 - Redaction matches the exact value only. A changed form of the value, for example in base64, reversed or split by other text, is not replaced.
 - Redaction protects the log only. It does not stop Bob from using or sending a value.
+- A fork copies the workspace and Bob's conversation, but no vault value, and none of the rest of Bob's home folder (Bob's own secret store, its logs, files that commands wrote there). Its redaction also covers the member secrets of everyone who started a session along the chain of forks. Bob in a fork can still read a secret value that a command wrote into a copied file or into the copied conversation; redaction only keeps it out of the events and the patch.
 
 See [Secrets](guides/secrets.md).
 

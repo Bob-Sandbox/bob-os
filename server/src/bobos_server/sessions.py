@@ -6,6 +6,7 @@ State machine: `running` (a turn works) / `idle` with a reason / `ended`.
   decision (last pending)      idle (awaiting_approval) -> running
   turn ends                    running  -> idle (end_turn | limit | interrupted | error)
   archive                      any      -> ended (archived)
+  fork                         a new session, idle, from an idle or archived one with its volumes
 The event log is gap-free per session: each append takes the next `seq` under a lock on the
 session row, in the same transaction as the event rows.
 """
@@ -66,6 +67,8 @@ MAX_LEFT_OUT = 20
 END_RUN_SECONDS = 120.0
 # What Postgres refuses in text and JSONB: NUL (U+0000), and a lone UTF-16 surrogate.
 UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+# The most members whose secrets a fork's redaction covers (the starters along the fork chain).
+MAX_FORK_MEMBERS = 64
 
 
 def storable(value: Any) -> Any:
@@ -133,6 +136,8 @@ def public(row: dict[str, Any]) -> dict[str, Any]:
         "turns": row["turns"], "usage": row["usage"] or {},
         "memory_stores": [{"store": a["store"], "access": a["access"], "instructions": a.get("instructions")}
                           for a in row.get("memory_stores") or []],
+        "forked_from": ({"session": row["forked_from"]["session"], "seq": row["forked_from"]["seq"]}
+                        if row.get("forked_from") else None),
         "created_at": db.iso(row["created_at"]), "updated_at": db.iso(row["updated_at"]),
         "last_seq": row["last_seq"],
     }
@@ -357,6 +362,8 @@ class SessionManager:
         self._archiving: set[str] = set()
         # Sessions whose stale run is being cleared (clear_stale_run): no turn starts meanwhile.
         self._clearing: set[str] = set()
+        # Sessions whose volumes are being copied to a fork: no turn starts and no archive runs.
+        self._forking: dict[str, int] = defaultdict(int)
         # The runner's own tool call id of each pending approval, by session and approval id. It is
         # kept raw, in memory only: stored events and pending_approvals carry the redacted form,
         # which may not match what the runner waits for.
@@ -387,8 +394,14 @@ class SessionManager:
         return row
 
     async def _redactor(self, row: dict[str, Any]) -> Redactor:
-        """Every project secret of the session's project and every member secret of its starter."""
-        return Redactor(await db.off_loop(self.vault.pairs, row["project"], row["created_by"]))
+        """Every project secret of the session's project and every member secret of its starter. A
+        fork also covers the starters of every session it was forked from: the copied workspace
+        and conversation can hold their values."""
+        members = [row["created_by"], *((row.get("forked_from") or {}).get("members") or [])]
+        pairs: list[tuple[str, str]] = []
+        for member in dict.fromkeys(members):
+            pairs += await db.off_loop(self.vault.pairs, row["project"], member)
+        return Redactor(pairs)
 
     async def _request(self, row: dict[str, Any], text: str, run_id: str, reattach: bool = False) -> TurnRequest:
         project = row["project"]
@@ -507,6 +520,8 @@ class SessionManager:
             raise ApiError(409, "session_ended", "The session is being archived")
         if session_id in self._clearing:
             raise ApiError(409, "session_busy", "A stale run of the session is being cleared; send again in a moment")
+        if self._forking.get(session_id):
+            raise ApiError(409, "session_busy", "The session is being forked; try again in a moment")
         self._check_capacity(session_id)
 
         def redacted(row: dict) -> tuple[list, dict]:
@@ -558,6 +573,107 @@ class SessionManager:
             raise ApiError(409, "push_not_allowed", "The session is read-only (push rule off), so it cannot push")
         request = await self._request(row, PUSH, str(uuid4()))
         return await self._start_turn(row, request, kind="push", user_text=None)
+
+    async def fork(self, who: Identity, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Start a new session from a copy of this one (CONTRACTS section 3), as the caller: the same
+        settings, a copy of the workspace and of Bob's conversation (not with `empty`), a branch of
+        its own, usage from zero. The source must have no live turn (idle), or be archived with its
+        volumes still present. The source's volumes are copied while no turn can start on it."""
+        version = body.get("agent_version")
+        if version is not None and version != "latest" and (type(version) is not int or version < 1):
+            raise ApiError(422, "invalid_request", 'agent_version must be a positive integer or "latest"')
+        environment = body.get("environment")
+        if environment is not None and (not isinstance(environment, str) or not environment):
+            raise ApiError(422, "invalid_request", "environment must be the name of an environment")
+        title = body.get("title")
+        if title is not None and not isinstance(title, str):
+            raise ApiError(422, "invalid_request", "title must be a string")
+        message = body.get("message")
+        if message is not None and (not isinstance(message, str) or not message.strip()):
+            raise ApiError(422, "invalid_request", "message must be text")
+        if message is not None and message.startswith(PUSH):
+            raise ApiError(422, "invalid_request", f"Messages that start with {PUSH} are control messages; use push")
+        empty = body.get("empty", False)
+        if not isinstance(empty, bool):
+            raise ApiError(422, "invalid_request", "empty must be true or false")
+        self._forking[session_id] += 1  # before any await: no turn starts and no archive runs from here on
+        copied: TurnRequest | None = None
+        try:
+            source = await self._row(session_id, who.project)
+            if source["run_id"] is not None or session_id in self._requests:
+                raise ApiError(409, "session_busy", "The session is working on a turn"
+                               + (" and waits for an approval" if source["reason"] == "awaiting_approval" else "")
+                               + "; fork it when it is idle")
+            if session_id in self._archiving:
+                raise ApiError(409, "session_busy", "The session is being archived")
+            # Whose member secrets the fork's redaction covers: every starter along the chain. A
+            # longer chain is refused, never cut: no one's secrets may stop being redacted.
+            members = list(dict.fromkeys([*((source.get("forked_from") or {}).get("members") or []),
+                                          source["created_by"]]))
+            if len(dict.fromkeys([who.member_id, *members])) > MAX_FORK_MEMBERS:
+                raise ApiError(409, "fork_chain_too_long",
+                               f"The session was forked from sessions of more than {MAX_FORK_MEMBERS} members; "
+                               "start a new session instead")
+            wanted = source["agent_version"] if version is None else None if version == "latest" else version
+            agent_version, _ = await db.off_loop(self.agents.resolve, who.project, source["agent"], wanted)
+            memory_stores = await db.off_loop(self.memory.resolve, who.project, [
+                {"store": a["store"], "access": a["access"], "instructions": a.get("instructions")}
+                for a in source.get("memory_stores") or []])
+            now = db.now()
+            from_seq = source["last_seq"]
+            row = {
+                "id": "sesn_" + uuid4().hex[:24], "project": who.project,
+                "created_by": who.member_id, "created_by_name": who.member_name,
+                "agent": source["agent"], "agent_version": agent_version,
+                "environment": environment or source["environment"], "repository": source["repository"],
+                "state": "idle", "reason": None, "pending_approvals": [], "turns": 0, "usage": {},
+                "last_seq": 1, "run_id": None, "run_events_seen": 0, "memory_stores": memory_stores,
+                "forked_from": {"session": session_id, "seq": from_seq, "members": members},
+                "created_at": now, "updated_at": now,
+            }
+            row["title"] = (await self._redactor(row))(title or f"{source['title'] or session_id} (fork)")
+            # The forking member's vault, the environment and the image are checked before the copy.
+            request = await self._request(row, message or "", str(uuid4()))
+            if message is not None:
+                self._check_capacity(row["id"])
+            target = await self._bare_request(row)
+            try:
+                await self.runner.fork_session(await self._bare_request(source), target, conversation=not empty)
+            except ApiError:
+                raise
+            except Exception as error:  # the runner removed what it copied
+                raise ApiError(500, "fork_failed", f"The session's volumes could not be copied: {error}") from error
+            copied = target
+            forked = {"session_id": row["id"], "seq": 1, "type": "session.forked", "created_at": now,
+                      "data": {"from_session": session_id, "from_seq": from_seq}}
+
+            def then(conn: Any) -> None:
+                if memory_stores:  # checked again, locked, as for a new session
+                    self.memory.attach(conn, who.project, row["id"], memory_stores)
+                conn.execute(db.events.insert(), [forked])
+
+            await db.off_loop(self.store.insert, row, then)
+        except BaseException:
+            if copied is not None:
+                try:
+                    await self.runner.archive_session(copied)
+                except Exception as error:
+                    log.warning("removing the copied volumes of fork %s failed: %s", copied.session_id, error)
+            raise
+        finally:
+            self._forking[session_id] -= 1
+            if self._forking[session_id] <= 0:
+                self._forking.pop(session_id, None)
+        # The fork's own first event names the source. An archived source gets no event: `ended`
+        # stays its last event.
+        if source["state"] != "ended":
+            try:
+                await self._append(session_id, [("session.forked_to", {"to_session": row["id"], "from_seq": from_seq})])
+            except Exception as error:
+                log.warning("recording fork %s in session %s failed: %s", row["id"], session_id, error)
+        if message is None:
+            return public(row)
+        return await self._start_turn(row, request, kind="message", user_text=message)
 
     def _check_capacity(self, session_id: str) -> None:
         """Refuse a new turn when `max_sandboxes` turns are live. `_requests` holds every live turn,
@@ -640,6 +756,8 @@ class SessionManager:
         row = await self._row(session_id)
         if row["state"] == "ended":
             return public(row)
+        if self._forking.get(session_id):
+            raise ApiError(409, "session_busy", "The session is being forked; try again in a moment")
         self._archiving.add(session_id)  # no new turn starts from here on
         try:
             request = self._requests.get(session_id)
@@ -678,6 +796,8 @@ class SessionManager:
         The session row goes last: if a step before it fails, the session stays (archived) and the
         delete can be tried again."""
         row = await self._row(session_id)
+        if self._forking.get(session_id):  # an archived session's volumes are still being copied
+            raise ApiError(409, "session_busy", "The session is being forked; try again in a moment")
         if row["state"] != "ended":
             await self.archive(session_id)
         task = self._tasks.get(session_id)

@@ -446,6 +446,12 @@ async def push(request: Request, session_id: str) -> dict:
     return await _state(request).sessions.push(session_id)
 
 
+# Like starting a session: any member of the project forks, and the fork uses that member's secrets.
+@router.post("/sessions/{session_id}/fork")
+async def fork_session(request: Request, session_id: str, body: Any = Body(None)) -> dict:
+    return await _state(request).sessions.fork(caller(request), session_id, _object(body or {}))
+
+
 @router.post("/sessions/{session_id}/archive")
 async def archive_session(request: Request, session_id: str) -> dict:
     await session_of(request, session_id, "archive it")

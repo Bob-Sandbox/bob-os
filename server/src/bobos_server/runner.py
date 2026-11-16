@@ -34,6 +34,7 @@ from agno.run.base import RunStatus
 
 from bobos_server import engine as eng
 from bobos_server.config import Settings
+from bobos_server.errors import ApiError
 
 log = logging.getLogger("bobos.runner")
 
@@ -103,6 +104,11 @@ class TurnRunner(Protocol):
     async def delete_session(self, request: TurnRequest) -> None:
         """Remove the session's sandbox resources for good, before the session is deleted.
         Raises when a resource is left, so the delete stops and can be tried again."""
+
+    async def fork_session(self, source: TurnRequest, target: TurnRequest, conversation: bool) -> None:
+        """Copy the source session's workspace and Bob's state to the new session `target`
+        (without Bob's conversation when `conversation` is False). Raises ApiError 409
+        `no_volumes` when the source's volumes are gone."""
 
 
 def is_run_output(item: Any) -> bool:
@@ -221,6 +227,10 @@ class SandboxRunner:
     async def delete_session(self, request: TurnRequest) -> None:
         return None  # Agno's coordinator owns the checkpoints; this backend does not remove them
 
+    async def fork_session(self, source: TurnRequest, target: TurnRequest, conversation: bool) -> None:
+        raise ApiError(422, "fork_unsupported", "Forking a session needs the native sandbox backend "
+                                                "(BOBOS_SANDBOX_BACKEND=native)")
+
 
 def agno_patched() -> bool:
     """Whether the installed Agno carries the Bob OS patches (the agno backend needs them)."""
@@ -298,6 +308,16 @@ class NativeRunner(SandboxRunner):
         if left:
             raise RuntimeError(f"volumes still present: {', '.join(sorted(left))}")
 
+    async def fork_session(self, source: TurnRequest, target: TurnRequest, conversation: bool) -> None:
+        from bobos_sandbox.manager import VolumesMissing  # type: ignore
+
+        try:
+            copied = await self._manager().fork(source.session_id, target.session_id, project=target.project,
+                                                conversation=conversation)
+        except VolumesMissing as error:
+            raise ApiError(409, "no_volumes", f"The session cannot be forked: {error}") from None
+        log.info("forked %s to %s: %s", source.session_id, target.session_id, copied)
+
 
 # ---------------------------------------------------------------------------
 # The in-process fake (tests only)
@@ -318,7 +338,8 @@ class FakeRunner:
     ECHO_ENV (prints the sandbox environment, to test redaction), SPLIT_SECRET (streams
     BOB_API_KEY split over several chunks), PAUSE_TEXT (waits like SLOW in the middle of a
     message, after its first chunk), NUL (NUL characters in the tool call, its result and the
-    answer, as a command that prints binary output).
+    answer, as a command that prints binary output), RECALL (repeats every answer of the session's
+    conversation, which a fork copies, as Bob's conversation store would hold them: not redacted).
 
     Memory lines (with attached stores), as the runtime's fake Bob: `MEMORY-WRITE <store> <path>
     <text>` writes a memory, `MEMORY-DELETE <store> <path>` deletes one. `${NAME}` in the text is
@@ -338,6 +359,8 @@ class FakeRunner:
         # The tool call id of every approval request, for tests (default: a new random one)
         self.approval_call_id = approval_call_id
         self.turns: dict[str, int] = {}
+        # The answers of each session's conversation, as given (RECALL repeats them).
+        self.said: dict[str, list[str]] = {}
         self._live: dict[str, _FakeTurn] = {}
         # The run that holds each session (Agno's run in flight), by session id.
         self.in_flight: dict[str, str] = {}
@@ -418,6 +441,9 @@ class FakeRunner:
                 yield self._output(request, RunStatus.cancelled, "Run cancelled", n=n)
                 return
             answer = f"Done with turn {n}." + (f" {output}" if "ECHO_ENV" in text else "") + ("\x00" if "NUL" in text else "")
+            if "RECALL" in text:
+                answer += " Earlier: " + " | ".join(self.said.get(request.session_id, []))
+            self.said.setdefault(request.session_id, []).append(answer)
             yield RunContentEvent(content=answer, **ids)
             yield self._output(request, RunStatus.completed, answer, n=n)
         finally:
@@ -514,3 +540,17 @@ class FakeRunner:
         if getattr(self, "fail_delete", False):
             raise RuntimeError("the engine is not reachable")
         self.deleted = getattr(self, "deleted", []) + [request.session_id]
+
+    async def fork_session(self, source: TurnRequest, target: TurnRequest, conversation: bool) -> None:
+        """Records the fork. `no_volumes` holds sessions whose volumes are gone; `fail_fork` fails
+        the copy. With the conversation, the fake's turn count carries over, as Bob's would."""
+        if source.session_id in getattr(self, "no_volumes", set()):
+            raise ApiError(409, "no_volumes", "The session cannot be forked: its volumes are gone")
+        if getattr(self, "fork_gate", None) is not None:  # tests: hold the copy until the gate opens
+            await self.fork_gate.wait()
+        if getattr(self, "fail_fork", False):
+            raise RuntimeError("the volumes could not be copied")
+        self.forks = getattr(self, "forks", []) + [(source.session_id, target.session_id, conversation)]
+        if conversation and source.session_id in self.turns:
+            self.turns[target.session_id] = self.turns[source.session_id]
+            self.said[target.session_id] = list(self.said.get(source.session_id, []))

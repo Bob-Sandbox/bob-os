@@ -249,8 +249,18 @@ The run object: `{"id": "drun_...", "deployment", "trigger": "schedule|manual", 
 | `GET /v1/sessions/{id}/events/stream?after=<seq>` | | Server-sent events. `id:` is the `seq`. Includes `agent.message_delta`, which is not stored. Stays open while the session is not `ended`. |
 | `GET /v1/sessions/{id}/result` | | `{"session": {...}, "answer", "usage", "workspace": {...section 2...}}` (`?patch=false` leaves out the patch) |
 | `POST /v1/sessions/{id}/push` | | starts the `/bobos:push` control turn, which pushes the session branch through the git proxy; the session object. 409 `no_repository` without a repository, 409 `push_not_allowed` with push rule `off`. |
+| `POST /v1/sessions/{id}/fork` | `{"agent_version"?: <n> \| "latest", "environment"?, "title"?, "message"?, "empty"?: bool}` (no body is `{}`) | the new session object, started by the caller (any member of the project). Below. |
 | `POST /v1/sessions/{id}/archive` | | the session object, `state: ended` |
 | `DELETE /v1/sessions/{id}` | | 204. Removes the session for good: its sandbox resources, Agno's runs of it, its events and the session itself. A session that is not ended is archived first, so a stream sees it end. Afterwards every call on it is a 404. Its usage stays in `GET /v1/usage`: the delete keeps the counts and the cost by agent, member and day, without any content. 409 `session_busy` while an archived turn is still stopping. 500 `delete_failed` when the sandbox resources cannot be removed: the session stays archived, and the delete can be sent again. The agno backend does not remove its checkpoints. |
+
+A fork is a new session from a copy of the source session (SPEC.md, "Forks"):
+
+- **Settings.** The source's agent, environment, repository with its push rule, and memory stores. The stores are attached again, not copied (409 `store_archived` or 404 `store_not_found`, as for a new session). `agent_version` is the source's by default. `"latest"` is the agent's current version (409 `agent_archived` for an archived agent). A number is that version (404 `not_found`). `environment` replaces the source's. `title` defaults to the source's title plus ` (fork)`.
+- **Who.** The caller starts the fork. Its turns use the caller's secrets, which are checked first, as for `POST /v1/sessions` (409 `missing_bob_api_key`).
+- **Volumes.** The native backend copies the source's workspace volume whole. With a repository, the dot entries beside `/workspace/repository` are left out. From the home volume it copies an allow-list only: `.bobos/native-session.json` (without `bobos_usage`, and with `empty` also without Bob's conversation id), `.bobos/installed.json`, and without `empty` Bob's conversation store (`.bob/bob.db*`, `.bob/db/`, `.bob/tmp/`, `.bob/installation_id`) and `.bobos/fake-bob.json`. No link is followed. A helper container (`<prefix>-<new>-fork`, `bobos_sandbox.fork`) copies them under the new session's labels, with no network and no secrets. The first turn moves the workspace to the branch `bobos/<new id prefix>`, from the head it was copied at. `base_commit` stays the source's, so the fork's result covers the source's changes too.
+- **When.** The source must have no live turn: 409 `session_busy` while it runs or waits for an approval. An archived source can be forked while its volumes exist, else 409 `no_volumes`. While the volumes are copied, a message, push, archive or delete of the source is a 409 `session_busy`. A copy that fails is a 500 `fork_failed`: the new volumes are removed and no session is made. The agno backend answers 422 `fork_unsupported`.
+- **State.** The new session is `idle` with reason null, `turns: 0` and empty `usage`. Its first event (seq 1) is `session.forked`. With `message`, a turn starts at once, as with `POST /v1/sessions/{id}/messages` (429 `too_many_sandboxes`). The source gets `session.forked_to` after the copy, unless it is ended: `session.state ended` stays the last event of an ended session.
+- **Redaction.** The session row keeps `forked_from: {"session", "seq", "members"}`. `members` lists every starter along the fork chain, without repeats. The fork's redaction covers their member secrets too, also after an earlier session of the chain is deleted. A fork that would need more than 64 members is a 409 `fork_chain_too_long`. The session object shows `forked_from` as `{"session", "seq"}`, or null when the session is not a fork.
 
 The session object:
 
@@ -262,6 +272,7 @@ The session object:
   "reason": "end_turn|awaiting_approval|limit|interrupted|error|archived|null",
   "pending_approvals": [{"id": "...", "tool": "execute_command", "input": {...}}],
   "turns": 2, "usage": {"total_cost": 1.2},
+  "forked_from": null | {"session": "sesn_...", "seq": 40},
   "created_at": "...", "updated_at": "...", "last_seq": 41
 }
 ```
@@ -289,6 +300,8 @@ Each event: `{"seq": 12, "session_id": "...", "type": "...", "created_at": "..."
 | `session.state` | `{"state", "reason"}` |
 | `turn.completed` | `{"stop_reason", "usage": {...}, "workspace": {"branch", "changed_files"}, "warnings"?}`. `warnings` (a list of strings, only when there are any) says, for example, why the sandbox stopped the turn, how Bob OS resumed Bob's conversation, or which message from the sandbox Bob OS shortened or left out because it broke a protocol limit, or which event of the turn the database refused, so that Bob OS left it out (`Bob OS could not store an event of this turn and left it out (<type>: <error>)`). |
 | `session.error` | `{"message"}` |
+| `session.forked` | `{"from_session", "from_seq"}`: the first event of a fork. `from_seq` is the source's last event at the fork. |
+| `session.forked_to` | `{"to_session", "from_seq"}`: in the source, after a fork was made from it. Not in an ended source. |
 | `repository.pushed` | `{"refs": [{"ref", "old", "new", "created"}], "repository", "turn"}`: the git proxy forwarded a push and the git host reported each ref as updated. `new` is all zeros for a deleted ref (push rule `all`). |
 | `repository.push_refused` | `{"refs": [{"ref", "old", "new", "created"}], "reason", "repository", "turn"}`: the push rule refused a push; nothing went to the git host. `refs` is empty when the push was refused before git sent its ref list (push rule `off`). `reason` starts with `Bob OS:`. |
 | `repository.pull_request` | `{"number", "url", "title", "head", "base", "repository", "turn"}`: the git host created a pull request (`bobos-pr create`). |

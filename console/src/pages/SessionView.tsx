@@ -11,6 +11,7 @@ import { safeHref } from "../lib/markdown";
 import { followEvents, type StreamStatus } from "../lib/sse";
 import { applyEvent, emptyTranscript, reasonText, refusalText, toolSummary, type Item, type PlanEntry, type Transcript } from "../lib/transcript";
 import { ACCESS_LABELS } from "../lib/memory";
+import { ForkSessionDialog } from "./Sessions";
 
 type Tab = "transcript" | "changes" | "log" | "raw";
 
@@ -300,6 +301,16 @@ function TranscriptItem({ item, session, pending, onSession }: { item: Item; ses
     case "memory_refused":
     case "memory_conflict":
       return <MemoryEventRow item={item} />;
+    case "fork":
+      return (
+        <div className="divider">
+          <span>
+            {item.direction === "from" ? "Forked from " : "Forked to "}
+            <Link className="mono" to={`/sessions/${encodeURIComponent(item.session)}`}>{item.session}</Link>
+            {item.direction === "from" && item.seq != null ? ` at event ${item.seq}` : ""}
+          </span>
+        </div>
+      );
   }
 }
 
@@ -596,7 +607,7 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
   const navigate = useNavigate();
   const noArchive = steerBlock(caller, session);
   const noDelete = deleteBlock(caller, session);
-  const [confirm, setConfirm] = useState<"push" | "archive" | "delete">();
+  const [confirm, setConfirm] = useState<"push" | "archive" | "delete" | "fork">();
   const ws = result?.workspace ?? {};
   const files = ws.changed_files ?? [];
   const usage = session.usage ?? {};
@@ -615,6 +626,7 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
           ["Agent", <><Link to={`/agents/${encodeURIComponent(session.agent)}`}>{session.agent}</Link> <Link className="muted" to={`/agents/${encodeURIComponent(session.agent)}?version=${session.agent_version}`}>v{session.agent_version}</Link></>],
           ["Environment", <Link to={`/environments/${encodeURIComponent(session.environment)}`}>{session.environment}</Link>],
           ["Started by", session.created_by?.name],
+          ["Forked from", session.forked_from ? <><Link className="mono" to={`/sessions/${encodeURIComponent(session.forked_from.session)}`}>{session.forked_from.session}</Link> <span className="muted">at event {session.forked_from.seq}</span></> : undefined],
           ["Repository", session.repository ? <span className="mono break">{session.repository.url}{session.repository.ref ? ` @ ${session.repository.ref}` : ""}</span> : <span className="muted">none (Bob works in an empty folder)</span>],
           ["Push", session.repository ? <span className="mono">{session.repository.push ?? "branches"}{readOnly ? " (read-only)" : ""}</span> : undefined],
           ["Branch", ws.branch ? <span className="mono">{ws.branch}</span> : undefined],
@@ -668,6 +680,7 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
         <div className="card-title">Actions</div>
         <div className="side-actions">
           <Button onClick={() => setConfirm("push")} disabled={!free || !session.repository || readOnly || !!noPush} title={!session.repository ? "The session has no repository" : readOnly ? "The session is read-only (push rule off)" : noPush ?? (!free ? "Wait until the session is idle" : "")}>Push branch</Button>
+          <Button onClick={() => setConfirm("fork")} disabled={!free && session.state !== "ended"} title={!free && session.state !== "ended" ? "Wait until the session is idle" : "A new session from a copy of this one"}>Fork</Button>
           <Button variant="danger" onClick={() => setConfirm("archive")} disabled={session.state === "ended" || !!noArchive} title={noArchive}>Archive</Button>
           {!noDelete && <Button variant="danger" onClick={() => setConfirm("delete")}>Delete</Button>}
         </div>
@@ -680,6 +693,7 @@ function SidePanel({ open, onToggle, session, result, plan, onSession, onShowCha
           Bob OS commits any pending changes and pushes <span className="mono">{ws.branch || "the session branch"}</span> to <span className="mono break">{session.repository?.url}</span>, through the session's git proxy. The proxy uses the <code>GIT_TOKEN</code> secret, which needs write access.
         </Confirm>
       )}
+      {confirm === "fork" && <ForkSessionDialog session={session} onClose={() => setConfirm(undefined)} />}
       {confirm === "archive" && (
         <Confirm title="Archive the session" confirmLabel="Archive" danger onClose={() => setConfirm(undefined)} onConfirm={async () => onSession(await api.archiveSession(session.id))}>
           Archiving ends the session for good. A running turn is stopped, and the sandbox and its workspace are removed. The event log and the last result, with its patch, stay readable.

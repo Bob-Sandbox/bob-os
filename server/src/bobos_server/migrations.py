@@ -242,6 +242,11 @@ def _memory_stores(conn: Connection) -> None:
         conn.execute(text(statement))
 
 
+def _forked_from(conn: Connection) -> None:
+    """The source of a forked session, with the starters along its fork chain (redaction)."""
+    conn.execute(text(f"ALTER TABLE {db.SCHEMA}.sessions ADD COLUMN IF NOT EXISTS forked_from jsonb"))
+
+
 STEPS: tuple[Step, ...] = (
     Step(1, "tables of Bob OS 0.1", _baseline),
     Step(2, "index on events (type, created_at)", _events_by_type),
@@ -251,6 +256,7 @@ STEPS: tuple[Step, ...] = (
     Step(6, "SQL NULL for empty JSON values", _json_nulls),
     Step(7, "context of a deployment", _deployment_context),
     Step(8, "memory stores", _memory_stores),
+    Step(9, "source of a forked session", _forked_from),
 )
 LATEST = STEPS[-1].version
 

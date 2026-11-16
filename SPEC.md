@@ -285,6 +285,7 @@ First draft, not yet agreed.
 - **Answer it.** When Bob needs approval for an action, the user approves or refuses.
 - **Leave it.** The session continues when the user disconnects. The user connects again later.
 - **Get the result.** The user reads Bob's answer and gets the changes that Bob made.
+- **Fork it.** The user starts a new session from a copy of this one, for example to try a newer agent version or another approach. The original stays as it is.
 - **Archive it.** The user closes the session for good. Its event log stays readable.
 
 ### States
@@ -331,6 +332,17 @@ When a turn is complete, the session has:
 - **The usage:** cost, number of turns, and duration.
 
 The changes leave the sandbox in two ways. The user can download them as a patch at any time. The user can also ask Bob OS to push the session's branch to the repository, and Bob can push branches and open pull requests itself. Both need a git credential in the vault under the name `GIT_TOKEN`. That credential stays outside the sandbox: a git proxy beside the sandbox adds it, and applies the session's push rule.
+
+### Forks
+
+A fork is a new session that starts from a copy of another session.
+
+- **What it copies.** The same agent, environment, repository, push rule and memory stores. The workspace, with every change and every uncommitted file. Bob's conversation, so Bob continues where the original stopped. The user can ask for an empty conversation instead. The rest of Bob's home folder is not copied: Bob OS sets it up again at the next turn.
+- **What it changes.** The user can choose another agent version (the default is the original's) and another environment. The fork works on a branch of its own, which starts where the original's branch is.
+- **What it does not copy.** The event log: the fork's log starts with a note that names the original and the point it was copied at, and the original's log gets a note that names the fork, unless the original is archived. The usage: the fork's usage and limits start at zero. Memory stores are attached, not copied, so both sessions share them.
+- **When.** A session can be forked while it is idle and not waiting for an approval, or after it was archived as long as its workspace still exists. A running session cannot be forked, because a copy taken during a turn is not consistent.
+- **Who.** Any member of the project, as for a new session. The fork uses that member's secrets and Bob API key.
+- **Secrets.** Bob OS copies no secret from the vault. The copied workspace and conversation can contain a secret value that Bob saw in the original, so the fork's log hides the secrets of everyone who started a session along the chain of forks, as well as the forking member's and the project's. Bob in the fork can still read such a value.
 
 ## Deployments
 
@@ -438,7 +450,7 @@ bobos sessions result <session>            # the answer and the changes
 | **Environments** | `environments list`, `get`, `archive` | See and manage environments. |
 | **Secrets** | `secrets set`, `list`, `delete` | Manage the vault. A value can be set but not read back. `--mine` works on the caller's own member secrets. |
 | **Projects** | `projects list`, `create`, `use`, `archive`, `keys list`, `create`, `revoke`, `whoami` | Manage projects and the keys of their members. `--project` selects the project for one command. |
-| **Sessions** | `sessions start`, `list`, `get`, `connect`, `send`, `interrupt`, `approve`, `deny`, `events`, `result`, `push`, `archive` | Run and follow sessions. |
+| **Sessions** | `sessions start`, `list`, `get`, `connect`, `send`, `interrupt`, `approve`, `deny`, `events`, `result`, `push`, `fork`, `archive` | Run and follow sessions. |
 | **Deployments** | `deployments apply`, `list`, `get`, `run`, `pause`, `unpause`, `archive`, `runs` | Run agents on a schedule. `get` shows the next fire times. |
 | **Memory** | `memory list`, `ls`, `cat`, `put`, `rm`, `import`, `export`, `versions`, `restore`, `redact`, `archive` | Manage memory stores and their memories. `sessions start --memory <store>[:read_only]` attaches one. |
 
@@ -483,7 +495,7 @@ The console is the web UI of Bob OS. It follows two models: the Omnara dashboard
 | Area | What the user does |
 |---|---|
 | **Agents** | Sees the configured agents. Opens one to see its definition, its versions, and its sessions. Creates or changes an agent in a form or in a manifest editor. |
-| **Sessions** | Sees all sessions and their states. Opens one to chat with it, read its event log, stop it, and answer approval requests. |
+| **Sessions** | Sees all sessions and their states. Opens one to chat with it, read its event log, stop it, answer approval requests, and fork it. |
 | **Environments** | Sees and manages environments. |
 | **Deployments** | Sees each deployment's state, schedule and next run. Creates and edits one in a side panel that previews its next runs and what will change. Pauses and unpauses it from the table, runs and archives it, and follows its runs to their sessions. |
 | **Memory** | Sees the memory stores and creates one. Opens a store to browse its files as a tree, read, add, change and delete memories, and see each memory's versions, restore one or redact one. Attaches stores when a session starts and in a deployment. |

@@ -1,6 +1,6 @@
 ---
 name: use-bobos
-description: Operates Bob OS, the self-hosted managed-agent platform for IBM Bob, with the bobos CLI. Covers servers and login, projects and member keys, the local stack (bobos local up, down, upgrade, logs), status and usage, sessions (start, follow, send messages, approve or deny tool calls, interrupt, read results and patches, push, archive, delete), sandboxes, secrets in the vault, memory stores (create, import, attach with --memory, versions, restore, redact, archive), the web console, JSON output, exit codes and troubleshooting. Use it when the user mentions Bob OS, bobos, a Bob agent session, a managed agent, a sandbox, an approval, the vault, a memory store or agent memory, or a Bob OS error message. Writing or changing an agent.md manifest or an environment YAML file belongs to the build-bobos-agent skill. Scheduled deployments, cron schedules and deployment runs belong to the schedule-bobos-agent skill.
+description: Operates Bob OS, the self-hosted managed-agent platform for IBM Bob, with the bobos CLI. Covers servers and login, projects and member keys, the local stack (bobos local up, down, upgrade, logs), status and usage, sessions (start, follow, send messages, approve or deny tool calls, interrupt, read results and patches, push, fork, archive, delete), sandboxes, secrets in the vault, memory stores (create, import, attach with --memory, versions, restore, redact, archive), the web console, JSON output, exit codes and troubleshooting. Use it when the user mentions Bob OS, bobos, a Bob agent session, a managed agent, a sandbox, an approval, the vault, a memory store or agent memory, or a Bob OS error message. Writing or changing an agent.md manifest or an environment YAML file belongs to the build-bobos-agent skill. Scheduled deployments, cron schedules and deployment runs belong to the schedule-bobos-agent skill.
 license: MIT
 compatibility: Requires the bobos CLI (Node.js 22 or later) and a Bob OS server. The local stack needs Podman or Docker with compose.
 metadata:
@@ -115,6 +115,8 @@ bobos sessions result sesn_df958710ef114d35bb85453a --patch -o wide
 **Follow-up.** `bobos sessions send <id> "<text>"` sends one message to an idle session. Only the member who started the session can send to it or push its branch, because a turn spends that member's Bob API key.
 
 **Stop.** `bobos sessions interrupt <id>` stops the current turn; the session becomes `idle (interrupted)` and keeps its workspace. On an idle session that fails every message with `SessionBusyError`, it clears the run a failed turn left in flight.
+
+**Fork.** `bobos sessions fork <id> [--agent-version <n>|latest] [--env <environment>] [--title <t>] [--message <text>] [--empty] --json id,state` starts a new session from a copy of an idle session: the same settings, the workspace with every change, and Bob's conversation (`--empty`: a new conversation). Use it to try a newer agent version or another approach and keep the original. The fork has its own branch and its usage starts at zero. Any member can fork; the fork is the caller's session and spends the caller's `BOB_API_KEY`. Details: [references/sessions.md](references/sessions.md#fork-a-session).
 
 States, reasons, push rules, the event types and who may do what are in [references/sessions.md](references/sessions.md).
 

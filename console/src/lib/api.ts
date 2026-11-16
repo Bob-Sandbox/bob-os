@@ -153,6 +153,8 @@ export class Api {
   result = (id: string, patch = true) => this.get<SessionResult>(`/v1/sessions/${enc(id)}/result`, { patch: patch ? undefined : "false" });
   push = (id: string) => this.post<Session>(`/v1/sessions/${enc(id)}/push`);
   archiveSession = (id: string) => this.post<Session>(`/v1/sessions/${enc(id)}/archive`);
+  /** A new session from a copy of this one: its workspace and, unless `empty`, Bob's conversation. */
+  forkSession = (id: string, body: ForkSession) => this.post<Session>(`/v1/sessions/${enc(id)}/fork`, body);
   /** Removes the session for good: its events, result and workspace. The server answers 204. */
   deleteSession = (id: string) => this.del<void>(`/v1/sessions/${enc(id)}`);
 
@@ -377,6 +379,16 @@ export interface Session {
   created_by?: { id: string; name: string };
   /** The attached memory stores (absent on a server before memory stores). */
   memory_stores?: MemoryAttachment[];
+  /** The session this one was forked from, and that session's last event at the fork. */
+  forked_from?: { session: string; seq: number } | null;
+}
+
+export interface ForkSession {
+  agent_version?: number | "latest";
+  environment?: string;
+  title?: string;
+  message?: string;
+  empty?: boolean;
 }
 
 export interface NewSession {

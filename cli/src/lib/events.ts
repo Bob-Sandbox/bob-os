@@ -19,6 +19,8 @@ export interface Session {
   reason?: string | null;
   pending_approvals?: { id: string; tool: string; input: unknown }[];
   memory_stores?: { store: string; access: string; instructions?: string | null }[];
+  /** The session this one was forked from, and the last event of that session at the fork. */
+  forked_from?: { session: string; seq: number } | null;
   turns?: number;
   usage?: { total_cost?: number };
   created_at?: string;
