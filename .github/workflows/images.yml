@@ -4,7 +4,7 @@
 #
 # Each platform builds on its own native runner (ubuntu-24.04 and ubuntu-24.04-arm) and pushes by
 # digest; the merge job joins the digests into one multi-platform tag list. A pull request builds
-# and scans without logging in or pushing. release.yml calls this workflow for tags v*.
+# and scans amd64 only, without logging in or pushing. release.yml calls this workflow for tags v*.
 name: images
 
 on:
@@ -84,7 +84,8 @@ jobs:
           else push=true
           fi
           arches='["amd64","arm64"]'
-          [ "$INPUT_PLATFORMS" = amd64 ] && arches='["amd64"]'
+          # A pull request builds and scans amd64 only; main, releases and runs by hand build both.
+          if [ "$INPUT_PLATFORMS" = amd64 ] || [ "$EVENT" = pull_request ]; then arches='["amd64"]'; fi
           matrix="$(jq -cn --argjson arches "$arches" '{include: [
             ("server", "sandbox") as $image | $arches[] as $arch |
             {image: $image, arch: $arch, platform: ("linux/" + $arch),
