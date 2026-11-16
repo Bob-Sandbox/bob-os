@@ -35,6 +35,11 @@ cancelled or fails after Bob started (`Turn._query`).
 `approve(tool, input, tool_call_id) -> bool` is awaited when Bob asks for
 approval and the definition says `approval: ask`. Without it, such requests
 are refused.
+
+`memory` is the session's memory stores with their files (CONTRACTS section 6):
+`[{"store_id", "name", "access", "description", "instructions", "files": {path: content}}]`.
+The turn places them in the workspace before Bob starts (`bobos_agent.memory`), and with
+stores `turn.output["memory"]` is `{"changes", "conflicts", "refused", "skipped"}`.
 """
 
 from __future__ import annotations
@@ -51,7 +56,8 @@ from typing import Any, Dict, List, Optional
 import bob_agent_sdk as sdk
 
 from bobos_agent import fake
-from bobos_agent.materialize import command_hook, materialize
+from bobos_agent.materialize import _write, command_hook, materialize
+from bobos_agent.memory import RULE as MEMORY_RULE, Memory
 from bobos_agent.workspace import Workspace
 
 PUSH_COMMAND = "/bobos:push"
@@ -183,6 +189,7 @@ class Turn:
         home: Path,
         approve: Optional[Approve] = None,
         check_resume: Optional[Callable[[Optional[str]], None]] = None,
+        memory: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         if not isinstance(request or {}, dict):
             raise ValueError("Run metadata 'bobos' must be an object")
@@ -196,6 +203,7 @@ class Turn:
         self.approve = approve
         self.check_resume = check_resume
         self.workspace = Workspace(Path(cwd), session_id, session_data.setdefault(WORKSPACE_KEY, {}))
+        self.memory = Memory(memory or [])
         self.output: Dict[str, Any] = empty_output()
         self.warnings: List[str] = []
 
@@ -330,6 +338,8 @@ class Turn:
         try:
             # In a thread: a long clone must not block the event loop (signals, interrupts).
             await asyncio.to_thread(self.workspace.prepare, self.request.get("repository"))
+            # Every turn, also a push: it reports what an earlier turn left in the stores.
+            self.memory.prepare(self.workspace)
             if self.is_push:
                 message = await asyncio.to_thread(self.workspace.push)
                 output["stop_reason"] = "end_turn"
@@ -345,6 +355,9 @@ class Turn:
                 return
             layout = materialize(self.definition, home=self.home, workspace=self.workspace)
             self.warnings += layout.warnings
+            if self.memory.attachments:
+                # After materialize, which clears $HOME/.bob.
+                _write(self.home / ".bob" / "rules" / MEMORY_RULE, self.memory.rule())
             query = self._query
             names: Dict[str, str] = {}
             async for message in self.bob(query, layout):
@@ -435,6 +448,15 @@ class Turn:
             output["workspace"] = self.workspace.report()
         except Exception as error:  # Reporting must not hide the turn's own outcome.
             self.warnings.append(f"Could not record the workspace: {error}")
+        if self.memory.attachments:
+            try:
+                output["memory"] = self.memory.report(self.workspace.path)
+            except Exception as error:
+                self.warnings.append(f"Could not read the memory stores: {error}")
+                output["memory"] = {"changes": [], "conflicts": list(self.memory.conflicts), "refused": [],
+                                    "skipped": [{"store_id": s.store_id, "reason": "the store folder could not be read"}
+                                                for s in self.memory.stores]}
+            self.warnings += self.memory.warnings
         if not output["usage"]["duration_ms"]:
             output["usage"]["duration_ms"] = int((time.monotonic() - started) * 1000)
         warnings = self.warnings + self.workspace.warnings

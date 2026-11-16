@@ -2,12 +2,14 @@
 
 It performs one turn with `bobos_agent`'s logic and exits:
 
-1. Write `ready`, then read the `turn` request from stdin.
+1. Write `ready`, then read the `turn` request from stdin, and the `memory_file` messages
+   of its memory stores (pings may come between them).
 2. Run the turn with `bobos_agent.turn.Turn` in `/workspace`: materialize the agent's
    files, prepare or clone the workspace, run Bob or the fake, commit, and build the
    CONTRACTS section 2 output. `/bobos:push` pushes instead. This module adds no turn
    logic of its own.
-3. Relay the turn's events, approval requests and the result as JSON lines on stdout.
+3. Relay the turn's events, approval requests and the result as JSON lines on stdout. At
+   the end, one `memory_change` for each change in a memory store, then the result.
 
 Control while the turn runs: `approval` answers an `approval_request`, `interrupt`
 stops Bob (the work so far is still committed and reported), and `ping` keeps the
@@ -150,10 +152,23 @@ def fallback_result(message: Dict[str, Any], reason: str) -> Dict[str, Any]:
         protocol.encode(protocol.result(status="error", output=small, data=data))
     except (protocol.ProtocolError, ValueError, TypeError):
         data = {}
+    memory = message.get("memory") if isinstance(message.get("memory"), dict) else None
+    try:
+        protocol.encode(protocol.result(status="error", output=small, data=data, memory=memory))
+    except (protocol.ProtocolError, ValueError, TypeError):
+        memory = None
     return protocol.result(
-        status="error", output=small, data=data,
+        status="error", output=small, data=data, memory=memory,
         error=f"The turn's result could not be sent in full ({reason[:300]}); the work is committed on the session branch",
     )
+
+
+class TurnEnded(Exception):
+    """The turn ended before it started: `code` is the runner's exit code."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 class Runner:
@@ -167,29 +182,39 @@ class Runner:
         self.stop_error: Optional[str] = None
         self.warnings: List[str] = []
         self.host_gone = False
+        # The runner stopped the turn because the host closed its input or went silent: what it
+        # writes may reach no one.
+        self.host_lost = False
 
     # ------------------------------------------------------------- output
 
-    def send(self, message: Dict[str, Any]) -> None:
+    def send(self, message: Dict[str, Any]) -> bool:
         """Write one message. A message that is too large is shortened; one that still cannot be
-        encoded is dropped, except a result, which becomes a small error result."""
+        encoded is dropped, except a result, which becomes a small error result. Returns whether the
+        message itself went out."""
         if self.host_gone:
-            return
+            return False
         try:
             line = protocol.encode(message)
-        except (protocol.ProtocolError, ValueError, TypeError):
+        except (protocol.ProtocolError, ValueError, TypeError) as error:
+            if message.get("type") == protocol.MEMORY_CHANGE:
+                # Never cut memory content: a change that cannot be sent is not sent.
+                print(f"bobos runner: dropped a memory_change message: {error}", file=sys.stderr)
+                return False
             try:
                 line = protocol.encode(shrink(message, 16 * 1024))
             except (protocol.ProtocolError, ValueError, TypeError) as error:
                 print(f"bobos runner: dropped a {message.get('type')} message: {error}", file=sys.stderr)
                 if message.get("type") != protocol.RESULT:
-                    return
+                    return False
                 line = protocol.encode(fallback_result(message, str(error)))
         try:
             self.out.write(line)
             self.out.flush()
+            return True
         except (BrokenPipeError, OSError):
             self.host_gone = True
+            return False
 
     # -------------------------------------------------------------- input
 
@@ -238,6 +263,8 @@ class Runner:
                 return
 
     def stop(self, why: str, warning: Optional[str]) -> None:
+        if why == "host_gone":
+            self.host_lost = True
         if self.turn_task is None and why == "host_gone":
             os._exit(0)  # No turn has started, so there is nothing to commit.
         if self.turn_task is None or self.turn_task.done():
@@ -249,6 +276,45 @@ class Runner:
             self.stop_error = self.stop_error or warning
         self.stop_reason_override = "cancelled"
         self.turn_task.cancel()
+
+    async def read_memory(self, request: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The turn's memory stores with their files, from the `memory_file` messages after `turn`.
+
+        Pings and approvals may come between them. Raises TurnEnded when the host is gone or
+        interrupts, or a message breaks the protocol (after the result is sent)."""
+        entries = request.get("memory") or []
+        files: Dict[str, Dict[str, str]] = {e["store_id"]: {} for e in entries}
+        wanted = {e["store_id"]: e["files"] for e in entries}
+        remaining = sum(wanted.values())
+        timeout = float(request["heartbeat_timeout"]) or None
+        while remaining:
+            try:
+                message = await asyncio.wait_for(self.read_message(), timeout)
+                if message is None:
+                    raise TurnEnded(0)  # The host is gone; nothing has started.
+                if message["type"] == protocol.INTERRUPT:
+                    self.send(protocol.result(status="cancelled", output=None, data=request["session_data"],
+                                              error=None))
+                    raise TurnEnded(0)
+                if message["type"] != protocol.MEMORY_FILE:
+                    continue  # ping, or an approval for nothing
+                checked = protocol.check_memory_file(message)
+                store = files.get(checked["store_id"])
+                if store is None:
+                    raise protocol.ProtocolError(f"memory_file for a store the turn does not have: {checked['store_id']!r}")
+                if checked["path"] in store:
+                    raise protocol.ProtocolError(f"memory_file {checked['path']} came twice")
+                if len(store) >= wanted[checked["store_id"]]:
+                    raise protocol.ProtocolError(f"More memory_file messages than the turn announced for {checked['store_id']!r}")
+                store[checked["path"]] = checked["content"]
+                remaining -= 1
+            except asyncio.TimeoutError:
+                raise TurnEnded(0) from None
+            except (protocol.ProtocolError, ValueError) as error:
+                self.send(protocol.result(status="error", output=None, data=request["session_data"],
+                                          error=f"The memory stores could not be received: {error}"))
+                raise TurnEnded(2) from None
+        return [{**{k: v for k, v in e.items() if k != "files"}, "files": files[e["store_id"]]} for e in entries]
 
     # ---------------------------------------------------------- approvals
 
@@ -302,6 +368,10 @@ class Runner:
         except protocol.ProtocolError as error:
             self.send(protocol.result(status="error", output=None, data={}, error=str(error)))
             return 2
+        try:
+            memory = await self.read_memory(request)
+        except TurnEnded as ended:
+            return ended.code
 
         from bobos_agent.turn import Definition, Turn, default_home
 
@@ -329,6 +399,7 @@ class Runner:
                 cwd=Path(WORKSPACE),
                 home=default_home(),
                 approve=self.approve,
+                memory=memory,
             )
         except (TypeError, ValueError) as error:
             self.send(protocol.result(status="error", output=None, data=data, error=str(error)))
@@ -346,6 +417,8 @@ class Runner:
         finally:
             watchdog.cancel()
         output = turn.output
+        # Sent as memory_change messages, not in the result (whose line has a limit).
+        notes = output.pop("memory", None)
         if status == "cancelled" or (self.stop_reason_override and not output.get("stop_reason")):
             output["stop_reason"] = self.stop_reason_override or "cancelled"
         if self.stop_error and status != "error":
@@ -358,7 +431,19 @@ class Runner:
             save_volume_state(data)
         except OSError as failure:
             print(f"bobos runner: could not save the session data: {failure}", file=sys.stderr)
-        self.send(protocol.result(status=status, output=output, data=data, error=error))
+        memory_notes = None
+        if isinstance(notes, dict):
+            sent = [change for change in notes.get("changes") or []
+                    if self.send(protocol.memory_change(change["store_id"], change["path"], change["content"]))]
+            try:
+                # The markers' `given` now holds what the host has. Not when the host may be gone:
+                # the changes then stay left changes, and the next turn reports them again.
+                if not self.host_lost and not self.host_gone:
+                    turn.memory.reported(turn.workspace.path, sent)
+            except Exception as failure:
+                print(f"bobos runner: could not update the memory markers: {failure}", file=sys.stderr)
+            memory_notes = {key: notes.get(key) or [] for key in ("conflicts", "refused", "skipped")}
+        self.send(protocol.result(status=status, output=output, data=data, error=error, memory=memory_notes))
         control.cancel()
         return 0
 

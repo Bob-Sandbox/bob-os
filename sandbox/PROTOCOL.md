@@ -13,12 +13,14 @@ host                                   runner (container)
   | start the turn container inside the    |
   | infra namespace (run -i --rm)          |
   |  <------------------------------------ | ready
-  | turn ------------------------------->  | checks the firewall, then starts the turn
+  | turn ------------------------------->  |
+  | memory_file (one per memory) ------->  | (memory stores only) checks the firewall, then starts the turn
   | ping (every 5 s) ------------------->  |
   |  <------------------------------------ | session_data, text, plan, tool_call, tool_result, usage ...
   |  <------------------------------------ | approval_request        (approval: ask)
   | approval --------------------------->  |
   |  <------------------------------------ | ... more events
+  |  <------------------------------------ | memory_change (one per changed memory)
   |  <------------------------------------ | result
   | close stdin                            | exits; the engine removes the container
 ```
@@ -31,14 +33,17 @@ For a session with a repository, the host starts the git proxy (`bobos_sandbox.g
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `turn` | `protocol` (1), `session_id`, `run_id`, `agent_id`, `input`, `definition`, `metadata`, `session_data`, `heartbeat_timeout`, `max_seconds`, and optionally `egress` | The first message, sent once. `definition` is the compiled agent definition of CONTRACTS section 2. `metadata` is the run metadata; its `bobos` key holds the per-session input (`repository`: `url`, `ref`, `push`). `session_data` is the host's copy of the session's own record (see below). |
+| `turn` | `protocol` (1), `session_id`, `run_id`, `agent_id`, `input`, `definition`, `metadata`, `session_data`, `heartbeat_timeout`, `max_seconds`, and optionally `egress` and `memory` | The first message, sent once. `definition` is the compiled agent definition of CONTRACTS section 2. `metadata` is the run metadata; its `bobos` key holds the per-session input (`repository`: `url`, `ref`, `push`). `session_data` is the host's copy of the session's own record (see below). |
 | `approval` | `id`, `allow` (bool) | The decision for the `approval_request` with that `id`. |
 | `interrupt` | | Stop the turn now. The runner stops Bob, commits the work so far, and sends `result` with status `cancelled`. |
 | `ping` | | The host is alive. |
+| `memory_file` | `store_id`, `path`, `content` | One memory of a store that `turn.memory` names. See "Memory stores". |
 
 `heartbeat_timeout` (seconds, 0 turns it off): when no message arrives for this long, the runner acts as if `interrupt` came and the host is gone. The host sends `ping` every 5 seconds and uses 120 seconds by default. `max_seconds` (0 turns it off): the runner stops the turn after this long, approvals included, with a warning in the output.
 
 `egress` (optional, added after the first version; a runner without it ignores it): `{"mode": "isolated" | "restricted"}`. The host sends it when it has set the container's firewall. Before it starts the turn, the runner checks from inside the container that the firewall drops packets to private addresses and to the default gateway, and in `restricted` mode also to a public address that is not allowed. The check sends one UDP datagram to each address; a drop by the container's own netfilter rules makes `sendto()` fail with EPERM, which nothing else causes. If any address is not dropped, the runner sends `result` with status `error`, does not start Bob, and exits with code 2.
+
+`memory` (optional; absent or `[]` without memory stores): `[{"store_id", "name", "access", "description", "instructions", "files"}]`, at most 8 stores. `name` matches `^[a-z0-9][a-z0-9-]{0,62}$`, `access` is `read_write` or `read_only`, `description` (at most 2,000 characters) and `instructions` (at most 4,096) are text or null, and `files` is the number of `memory_file` messages that follow for that store (0 to 2,000). Names and store ids are unique.
 
 When stdin closes (end of file) or the container gets SIGTERM, the runner also stops the turn the same way. This is how a dead host, `stop` and `rm -f` end a turn.
 
@@ -54,7 +59,8 @@ When stdin closes (end of file) or the container gets SIGTERM, the runner also s
 | `usage` | `cost` | The cost of the turn, once, at the end. |
 | `session_data` | `data` | The session's record changed (the runner sends the whole record). |
 | `approval_request` | `id`, `tool`, `input`, `native` | Bob asks for approval of a tool call. The runner waits for `approval` with the same `id`. |
-| `result` | `status`, `error`, `output`, `session_data` | The end of the turn. `status` is `completed`, `cancelled` or `error`. `output` is the per-run output of CONTRACTS section 2 (`stop_reason`, `usage`, `workspace`, and `warnings` or `pushed` when they apply). `error` is the message when `status` is `error`. Only the host's `interrupt` gives `cancelled`: when the runner stops the turn itself (no message for `heartbeat_timeout`, `max_seconds`, SIGTERM, stdin closed), `status` is `error`, `error` says why, and `output.usage` still has Bob's usage. The host checks every field (`protocol.check_report`): `output.usage` has `cost`, `total_cost`, `num_turns`, `duration_ms` and `num_tool_calls`, each a finite number of 0 or more and never null; `num_turns` (model requests) and `num_tool_calls` are whole numbers. A result that breaks a rule fails the turn. |
+| `memory_change` | `store_id`, `path`, `content` | A changed memory of a `read_write` store, after Bob stopped and before `result`. `content` is null for a deleted file. See "Memory stores". |
+| `result` | `status`, `error`, `output`, `session_data`, and `memory` with memory stores | The end of the turn. `status` is `completed`, `cancelled` or `error`. `output` is the per-run output of CONTRACTS section 2 (`stop_reason`, `usage`, `workspace`, and `warnings` or `pushed` when they apply). `error` is the message when `status` is `error`. Only the host's `interrupt` gives `cancelled`: when the runner stops the turn itself (no message for `heartbeat_timeout`, `max_seconds`, SIGTERM, stdin closed), `status` is `error`, `error` says why, and `output.usage` still has Bob's usage. The host checks every field (`protocol.check_report`): `output.usage` has `cost`, `total_cost`, `num_turns`, `duration_ms` and `num_tool_calls`, each a finite number of 0 or more and never null; `num_turns` (model requests) and `num_tool_calls` are whole numbers. A result that breaks a rule fails the turn. |
 
 `text`, `plan`, `tool_call`, `tool_result` and `usage` are the event dicts that `bobos_agent.turn.Turn.events()` yields, unchanged.
 
@@ -64,6 +70,18 @@ The host checks every message the same way (`protocol.check_report`). What it do
 - `usage`, `session_data`, `approval_request` and `result` control the turn. One that breaks a rule fails the turn.
 
 The host maps them to Agno run events: `text` to `RunContentEvent`, `plan` to the `bob_plan` `CustomEvent`, `tool_call` and `tool_result` to `ToolCallStartedEvent` and `ToolCallCompletedEvent`, and `usage` to the run's metrics. An `approval_request` pauses the Agno run (`RunPausedEvent`) until a continuation gives the decision.
+
+## Memory stores
+
+CONTRACTS section 6 describes the stores; `bobos_agent.memory` places and reads them.
+
+Host to runner. Right after `turn`, the host sends one `memory_file` message for each memory of each store in `turn.memory`: `{"type": "memory_file", "store_id", "path", "content"}`. `path` starts with `/` and has segments of `[A-Za-z0-9._-]+`, no segment `.` or `..` and none that starts with `.bobos`, at most 512 characters and 16 segments. `content` is UTF-8 text of at most 100 KB (102,400 bytes). The runner reads them all before it checks the firewall and starts Bob. `ping` and `approval` messages can come between them and are ignored. `interrupt` gives `result` with status `cancelled` and exit code 0; end of input, or no message for `heartbeat_timeout`, ends the runner with exit code 0 and no result. A `memory_file` that breaks a rule (an unknown store, a bad path or content, a path twice, more files than `files` says) gives `result` with status `error` ("The memory stores could not be received: ...") and exit code 2. Bob does not start.
+
+In the sandbox, each store is the folder `<workspace>/.bobos/memory/<name>/`, with the marker `.bobos-memory-store` (`{"store_id", "access", "given": {path: sha256}}`) and the rule `$HOME/.bob/rules/bobos-memory.md`. `.git/info/exclude` lists `.bobos/memory/`, and the runtime's commit leaves the folder out also when Bob removed that line or staged it, so memory is never in the session branch, `changed_files` or `patch`. At turn start a change that an earlier turn left is kept when the store still has the old content of that path; else the store wins and the path is a conflict. A file that already holds the store's content is no conflict. A read-only store is always reset to the store. After the runner has sent a store's `memory_change` messages (and the host is not gone: stdin closed, no message for `heartbeat_timeout`, SIGTERM), it puts them in that store's marker `given` (the sha256 of the content as sent; a deleted path is dropped). The store's content at the next turn start then wins without a conflict, also when the server saved something else (it redacted or refused the change). A turn that ends before it reports leaves the marker as it was, so its changes stay left changes.
+
+Runner to host. After Bob stops (also after an error or an interrupt), the runner sends one `memory_change` for each changed path of a `read_write` store, then `result` with `memory`: `{"conflicts": [{"store_id", "path"}], "refused": [{"store_id", "path", "reason"}], "skipped": [{"store_id", "reason"}]}`. A changed path is one whose content differs from what the host sent, is new, or is gone. The runner reads only regular files, opened with `O_NOFOLLOW`, and never follows a link. Reasons for a refused file: `not a regular file`, `larger than 100 KB`, `not UTF-8 text`, `invalid path`, `read_only` (any changed file in a read-only store; no content is sent), and `store_full` (more than 2,000 new or changed files in one store, or more than 20,000 entries in the folder; then the path is `/` and no file counts as deleted). A store whose folder or marker is missing is skipped (`the store folder is missing`, `the marker file is missing`). Limits: at most 100 refused files per store (the rest are not listed), 2,000 conflicts in all, and a refused path is cut at 1,024 characters.
+
+The host checks every `memory_change` (`protocol.check_report`): a valid path, content within the limits or null, a store the turn has, a path at most once, a deleted path only if the host sent that file, at most 2,000 new or changed files per store. One that breaks a rule fails the turn. The run output still has `memory` with the changes that passed: the runner counts every change it sent as saved. `NativeBobAgent` returns the changes and the notes in the run output (metadata `bobos`) beside `workspace`: `memory: {"changes": [{"store_id", "path", "content"}], "conflicts", "refused", "skipped"}`, with `redact` applied as to the rest of the output. Without memory stores, the turn has no `memory`, no `memory_file` or `memory_change` is sent, and neither the result nor the output has `memory`.
 
 ## The session record
 

@@ -9,6 +9,7 @@ Where each part goes (`HOME` is the checkpointed native root in a sandbox):
 | skills | `$HOME/.bob/skills/<name>/` | Bob reads global skills |
 | rules | `$HOME/.bob/rules/<file>.md` | Bob's global rules, active in every mode |
 | Bob OS's own rule | `$HOME/.bob/rules/bobos-workspace.md` | Names the subagent files and Bob's empty `.bob/plugins/`, so Bob leaves them out of its answers |
+| memory stores | `<workspace>/.bobos/memory/<name>/` and `$HOME/.bob/rules/bobos-memory.md` | Written by the turn (`bobos_agent.memory`), not here; the rule after this module cleared `$HOME/.bob` |
 | subagents | `<workspace>/.bob/agents/<name>.md` | Bob reads subagents only from the workspace; added to `.git/info/exclude` |
 | MCP servers | ACP session options, in memory | Values after `${NAME}` expansion can hold secrets, which must not be written to disk |
 | hooks | SDK hook callbacks that run the commands | The SDK's hook bridge, in `$HOME/.bob/settings/settings.json` (`hook_scope="global"`); no file in the repository |
@@ -309,6 +310,8 @@ def command_hook(command: str, cwd: Path, timeout: float = HOOK_TIMEOUT_SECONDS)
 # ------------------------------------------------------------------- workspace
 
 WORKSPACE_RULE = "bobos-workspace.md"
+# Written by the turn after materialize when the session has memory stores (bobos_agent.memory).
+MEMORY_RULE = "bobos-memory.md"
 
 
 def workspace_rule(workspace: Any, paths: list[str]) -> str:
@@ -532,8 +535,9 @@ def _materialize(
     workspace.exclude(*excluded)
 
     # Bob's file tools and shell commands still show these paths, so a global rule names them.
-    if f"rules/{WORKSPACE_RULE}" in files:
-        raise DefinitionError(f"rules/{WORKSPACE_RULE} is a reserved name; Bob OS writes that rule itself")
+    for reserved in (WORKSPACE_RULE, MEMORY_RULE):
+        if f"rules/{reserved}" in files:
+            raise DefinitionError(f"rules/{reserved} is a reserved name; Bob OS writes that rule itself")
     rule = workspace_rule(workspace, [e[1:] for e in excluded])
     if rule:
         install(home / ".bob" / "rules" / WORKSPACE_RULE, rule)

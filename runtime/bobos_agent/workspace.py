@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
+from bobos_agent.memory import MEMORY_DIR
+
 AUTHOR_NAME = "Bob OS"
 AUTHOR_EMAIL = "bobos@localhost"
 REPOSITORY_DIR = "repository"
@@ -348,7 +350,9 @@ class Workspace:
             return None
         self.reset_config()
         self._git("add", "-A")
-        if not self._git("status", "--porcelain"):
+        # Memory stores are never work, also when Bob removed their exclude line or staged them.
+        self._git("reset", "--quiet", "--", MEMORY_DIR)
+        if not self._git("diff", "--cached", "--name-only", "--no-renames"):
             return None
         self._git("commit", "--quiet", "--no-verify", "-m", message)
         return self._head()
