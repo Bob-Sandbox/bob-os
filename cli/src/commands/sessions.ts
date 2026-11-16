@@ -16,11 +16,13 @@ export function memoryText(s: Session): string {
 
 export function describeSession(cmd: Command, s: Session): void {
   const memory = s.memory_stores?.length ? true : false;
+  const forked = s.forked_from ? true : false;
   outputDetail(cmd, s as unknown as Record<string, unknown>, {
-    labels: ["ID", "Title", "Agent", "Environment", "Repository", ...(memory ? ["Memory"] : []), "State", "Turns", "Cost", "Created", "Updated", "Last event"],
-    keys: ["id", "title", "agent", "environment", "repository", ...(memory ? ["memory"] : []), "state", "turns", "cost", "created_at", "updated_at", "last_seq"],
+    labels: ["ID", "Title", "Agent", "Environment", "Repository", ...(memory ? ["Memory"] : []), ...(forked ? ["Forked from"] : []), "State", "Turns", "Cost", "Created", "Updated", "Last event"],
+    keys: ["id", "title", "agent", "environment", "repository", ...(memory ? ["memory"] : []), ...(forked ? ["forked"] : []), "state", "turns", "cost", "created_at", "updated_at", "last_seq"],
     display: {
       memory: memoryText(s),
+      forked: s.forked_from ? `${s.forked_from.session} (at event ${s.forked_from.seq})` : "",
       ...s,
       agent: `${s.agent}${s.agent_version !== undefined ? ` (version ${s.agent_version})` : ""}`,
       repository: s.repository
@@ -216,6 +218,42 @@ export function registerSessions(program: Command): void {
       act(async (id: string, text: string, _opts, cmd: Command) => {
         const s = await clientOf(cmd).post<Session>(`/v1/sessions/${enc(id)}/messages`, { message: text });
         reportMutation(cmd, s, `Sent. Session ${id} is ${s.state}.`);
+      }),
+    );
+
+  sessions
+    .command("fork <id>")
+    .description("Start a new session from a copy of this one: its workspace, its files and Bob's conversation")
+    .option("--agent-version <n>", "the agent version of the new session: a number, or latest (default: the same as the session)")
+    .option("--env <environment>", "the environment of the new session (default: the same as the session)")
+    .option("--title <title>", "a title for the new session (default: the session's title with (fork))")
+    .option("-m, --message <text>", "a first message: the new session starts a turn at once")
+    .option("--empty", "do not copy Bob's conversation: Bob starts a new one on the copied workspace")
+    .option("--connect", "attach to the new session at once")
+    .action(
+      act(async (id: string, opts, cmd: Command) => {
+        const body: Record<string, unknown> = {};
+        if (opts.agentVersion !== undefined) {
+          const v = String(opts.agentVersion);
+          if (v !== "latest" && !/^[1-9][0-9]*$/.test(v)) throw new Error(`Invalid --agent-version ${v}: use a number or latest.`);
+          body.agent_version = v === "latest" ? "latest" : Number(v);
+        }
+        if (opts.env) body.environment = opts.env;
+        if (opts.title) body.title = opts.title;
+        if (opts.message !== undefined) body.message = opts.message;
+        if (opts.empty) body.empty = true;
+        const client = clientOf(cmd);
+        const s = await client.post<Session>(`/v1/sessions/${enc(id)}/fork`, body);
+        if (opts.connect) {
+          info(chalk.dim(`Forked ${id} to session ${s.id}.`));
+          return connect(client, cmd, s.id);
+        }
+        const version = s.agent_version !== undefined ? `, ${s.agent} version ${s.agent_version}` : "";
+        reportMutation(cmd, s, `Forked ${id} to session ${chalk.bold(s.id)} (${s.state}${version}${opts.empty ? ", new conversation" : ""}).`);
+        if (wantsJson(cmd)) return;
+        const p = targetFlag(cmd);
+        info("");
+        info(`  bobos${p} sessions ${s.state === "running" ? "connect" : "send"} ${s.id}${s.state === "running" ? "" : " <text>"}    continue in the new session`);
       }),
     );
 

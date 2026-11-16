@@ -428,6 +428,38 @@ describe("sessions", () => {
     expect(json(r.stdout)).toMatchObject({ state: "ended", reason: "archived" });
   });
 
+  it("forks a session, and checks --agent-version before any request", async () => {
+    await setupAgent();
+    const s = json((await cli(["sessions", "start", "hello", "-m", "x", "--title", "Review"])).stdout);
+    await waitIdle(s.id);
+    const forks = () => mock.requests.filter((q) => q.path === `/v1/sessions/${s.id}/fork`);
+    let r = await cli(["sessions", "fork", s.id, "--agent-version", "newest"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("use a number or latest");
+    expect(forks().length).toBe(0);
+
+    r = await cli(["sessions", "fork", s.id, "-o", "table"]);
+    expect(r.code).toBe(0);
+    expect(forks().at(-1)!.body).toEqual({});
+    expect(r.stderr).toContain(`Forked ${s.id} to session`);
+    expect(r.stderr).toContain("(idle, hello version 1)");
+
+    r = await cli(["sessions", "fork", s.id, "--agent-version", "latest", "--env", "default", "--title", "T2",
+      "-m", "go on", "--empty"]);
+    expect(r.code).toBe(0);
+    expect(forks().at(-1)!.body).toEqual({ agent_version: "latest", environment: "default", title: "T2", message: "go on", empty: true });
+    const f = json(r.stdout);
+    expect(f).toMatchObject({ title: "T2", state: "running", forked_from: { session: s.id } });
+    await waitIdle(f.id);
+    r = await cli(["sessions", "get", f.id, "-o", "table"]);
+    expect(r.stdout).toContain(`Forked from`);
+    expect(r.stdout).toContain(`${s.id} (at event`);
+    r = await cli(["sessions", "events", f.id, "-o", "table"]);
+    expect(r.stdout).toContain(`forked from session ${s.id} at event`);
+    r = await cli(["sessions", "events", s.id, "-o", "table"]);
+    expect(r.stdout).toContain(`forked to session ${f.id}`);
+  });
+
   it("deletes a session only with --yes", async () => {
     await setupAgent();
     const s = json((await cli(["sessions", "start", "hello", "-m", "x"])).stdout);

@@ -140,6 +140,10 @@ export function formatEvent(ev: SessionEvent): string | undefined {
     }
     case "memory.refused":
       return chalk.yellow(`! memory ${d.store ?? "?"}: refused ${d.path ? `${d.path} ` : ""}(${d.reason ?? "?"})`);
+    case "session.forked":
+      return chalk.dim(`· forked from session ${d.from_session ?? "?"} at event ${d.from_seq ?? "?"}`);
+    case "session.forked_to":
+      return chalk.dim(`· forked to session ${d.to_session ?? "?"}`);
     case "memory.conflict":
       return chalk.yellow(`! memory ${d.store ?? "?"}: conflict on ${d.path ?? "?"}; the store changed first and keeps its version`);
     case "agent.message_delta":

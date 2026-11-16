@@ -114,6 +114,9 @@ sessions = Table(
     # The attached memory stores, fixed for the life of the session:
     # [{"store_id", "store", "access", "instructions"}]. NULL for a session before step 8.
     Column("memory_stores", Json),
+    # A fork's source: {"session", "seq", "members": [the starter of every session along the fork
+    # chain]}; redaction covers their member secrets too. NULL when not a fork (and before step 9).
+    Column("forked_from", Json),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )

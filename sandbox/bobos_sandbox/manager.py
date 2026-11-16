@@ -20,6 +20,7 @@ started with `project=` also carry `io.bobos.project=<project>`:
 | Container | `<prefix>-<session>-<n>-egress` | seconds: sets the firewall in the infra namespace, then exits |
 | Container | `<prefix>-<session>-<n>-git` | one turn: the git proxy (`bobos_sandbox.gitproxy`), in the infra network namespace |
 | Container | `<prefix>-<session>-<n>` | one turn (`--rm`): the runner and Bob, in the infra namespace |
+| Container | `<prefix>-<session>-fork` | one fork (`--rm`): copies another session's volumes to this session's (`bobos_sandbox.fork`) |
 
 The `network` setting:
 
@@ -122,6 +123,9 @@ _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 _SIZE = re.compile(r"^[0-9]+[kmg]?\Z")
 # Limits of the helper containers (infra and egress): they run Python and nft, nothing else.
 HELPER_LIMITS = ("--memory", "64m", "--memory-swap", "64m", "--cpus", "0.5")
+# The fork helper copies the volumes of a session with `cp`; a large workspace takes a while.
+FORK_LIMITS = ("--memory", "256m", "--memory-swap", "256m", "--cpus", "1", "--pids-limit", "64")
+FORK_TIMEOUT = 1800.0
 # Set by the manager for every container; callers cannot override them.
 _RESERVED_ENV = ("HOME", "BOBOS_WORKSPACE", "BOBOS_GIT_PROXY")
 # Where the turn's git goes: the git proxy, in the turn's own network namespace.
@@ -133,6 +137,10 @@ GIT_EVENTS = ("repository.pushed", "repository.push_refused", "repository.pull_r
 
 class EngineError(RuntimeError):
     """An engine command failed."""
+
+
+class VolumesMissing(EngineError):
+    """A session's volumes are gone (archived), so it cannot be forked."""
 
 
 def parse_network(value: Any) -> Dict[str, Any]:
@@ -894,6 +902,48 @@ class SandboxManager:
                 removed.append(name)
             self._volumes.discard(name)
         return {"containers": containers, "networks": networks, "volumes": removed}
+
+    def fork_args(self, source: str, target: str, project: Optional[str], conversation: bool) -> List[str]:
+        """The helper that copies the source session's volumes to the target's (`bobos_sandbox.fork`):
+        the source read-only, the target's labels, no network, no secrets, the sandbox user."""
+        if not self.helper_image:
+            raise EngineError("A fork needs the helper image (the server's sandbox image)")
+        src_work, src_home = self.volume_names(source)
+        work, home = self.volume_names(target)
+        labels = {**self.labels(target, project=project), LABEL_ROLE: "helper"}
+        return [
+            "run", "--rm", "--name", f"{self.prefix}-{self.session_part(target)}-fork", "--network", "none",
+            "--user", self.user, "--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges",
+            "--log-driver", "none", *FORK_LIMITS, "--workdir", "/", *self._label_args(labels),
+            "-v", f"{src_work}:/src/work:ro", "-v", f"{src_home}:/src/home:ro",
+            "-v", f"{work}:{WORKSPACE}", "-v", f"{home}:{self.home}",
+            "-e", f"HOME={self.home}", "-e", f"BOBOS_WORKSPACE={WORKSPACE}",
+            self.helper_image, PYTHON, "-I", "-m", "bobos_sandbox.fork", "1" if conversation else "0",
+        ]
+
+    async def fork(self, source: str, target: str, *, project: Optional[str] = None, conversation: bool = True,
+                   timeout: float = FORK_TIMEOUT) -> Dict[str, Any]:
+        """Copy the volumes of session `source` to new volumes of session `target` (labelled as
+        `target`'s, so archive and delete find them). Without `conversation`, Bob's conversation
+        is not copied. Raises `VolumesMissing` when a source volume is gone, and `EngineError`
+        when the copy fails; then the target's volumes are removed. Returns what was copied."""
+        present = set(await self.volumes(source))
+        missing = [name for name in self.volume_names(source) if name not in present]
+        if missing:
+            raise VolumesMissing(f"The session's volumes are gone: {', '.join(missing)}")
+        args = self.fork_args(source, target, project, conversation)
+        name = args[args.index("--name") + 1]
+        try:
+            await self.ensure_volumes(target, project)
+            code, out, err = await self.engine.run(*args, timeout=timeout, check=False)
+            if code != 0:
+                raise EngineError(f"The volumes could not be copied: {err.strip()[-500:] or code}")
+            lines = out.strip().splitlines()
+            return json.loads(lines[-1]) if lines else {}
+        except BaseException:
+            await self.remove_container(name)
+            await self.archive(target)
+            raise
 
     async def sweep(self, keep: Sequence[str] = ()) -> Dict[str, List[str]]:
         """Remove this prefix's containers (and old per-turn networks) that no live turn of this process owns.

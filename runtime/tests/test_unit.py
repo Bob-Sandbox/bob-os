@@ -300,6 +300,26 @@ def test_branch_name_and_repository_validation() -> None:
             validate_repository(bad)
 
 
+def test_a_copied_workspace_moves_to_the_new_sessions_branch(tmp_path: Path) -> None:
+    """A fork: the workspace of another session, with its record, continues on this session's branch."""
+    source = Workspace(tmp_path / "ws", "sesn_aaaa1111bb", {})
+    source.prepare(None)
+    (tmp_path / "ws" / "done.txt").write_text("committed")
+    head = source.commit("Bob OS: run 1")
+    (tmp_path / "ws" / "wip.txt").write_text("not committed")
+    fork = Workspace(tmp_path / "ws", "sesn_cccc2222dd", json.loads(json.dumps(source.state)))
+    fork.prepare(None)
+    assert fork.state["branch"] == "bobos/cccc2222" and fork.state["base_commit"] == source.state["base_commit"]
+    assert fork._git("rev-parse", "--abbrev-ref", "HEAD") == "bobos/cccc2222" and fork._head() == head
+    assert (tmp_path / "ws" / "wip.txt").read_text() == "not committed"
+    fork.commit("Bob OS: run 1 of the fork")
+    report = fork.report()
+    assert report["branch"] == "bobos/cccc2222" and not fork.warnings
+    assert {f["path"] for f in report["changed_files"]} == {"done.txt", "wip.txt"}
+    # The source's branch is unchanged.
+    assert fork._git("rev-parse", "bobos/aaaa1111") == head
+
+
 def test_plain_http_and_git_urls_only_under_the_test_setting(monkeypatch: pytest.MonkeyPatch) -> None:
     """A session may carry GIT_TOKEN: no token over plain http or the git protocol."""
     monkeypatch.delenv("BOBOS_TEST_INSECURE_GIT", raising=False)

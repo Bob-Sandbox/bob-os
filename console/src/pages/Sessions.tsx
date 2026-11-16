@@ -4,7 +4,7 @@ import { useCaller } from "../components/Layout";
 import { Button, Empty, ErrorBox, Field, Loading, Modal, Notice, PageHeader, RawJson, Select, StatePill } from "../components/ui";
 import { MemoryAttach } from "../components/MemoryAttach";
 import { hasMembers } from "../lib/access";
-import type { MemoryAttachment, Session } from "../lib/api";
+import type { ForkSession, MemoryAttachment, Session } from "../lib/api";
 import { ago, money, sessionStatus, shortId } from "../lib/format";
 import { DEFAULT_PUSH, hasGitToken, newSessionBody, PUSH_RULES, type PushRule } from "../lib/git";
 import { useAction, useApi, useAsync } from "../lib/hooks";
@@ -126,6 +126,82 @@ export function Sessions() {
       {sessions.data && <RawJson value={{ sessions: sessions.data }} label="bobos sessions list" />}
       {creating && <NewSessionDialog defaultAgent={agent} onClose={() => setCreating(false)} />}
     </div>
+  );
+}
+
+/** Fork a session: a new session from a copy of its workspace and Bob's conversation. */
+export function ForkSessionDialog({ session, onClose }: { session: Session; onClose: () => void }) {
+  const api = useApi();
+  const navigate = useNavigate();
+  const envs = useAsync(() => api.environments(), []);
+  const versions = useAsync(() => api.agentVersions(session.agent), [session.agent]);
+  const [agentVersion, setAgentVersion] = useState("");
+  const [environment, setEnvironment] = useState(session.environment);
+  const [title, setTitle] = useState("");
+  const [message, setMessage] = useState("");
+  const [conversation, setConversation] = useState(true);
+  const action = useAction();
+  const forking = useRef(false);
+
+  const fork = async () => {
+    if (forking.current || action.busy) return;
+    forking.current = true;
+    const body: ForkSession = {};
+    if (agentVersion) body.agent_version = agentVersion === "latest" ? "latest" : Number(agentVersion);
+    if (environment !== session.environment) body.environment = environment;
+    if (title.trim()) body.title = title.trim();
+    if (message.trim()) body.message = message;
+    if (!conversation) body.empty = true;
+    const s = await action.run(() => api.forkSession(session.id, body));
+    forking.current = false;
+    if (s) {
+      onClose();
+      navigate(`/sessions/${encodeURIComponent(s.id)}`);
+    }
+  };
+
+  return (
+    <Modal
+      title="Fork the session"
+      onClose={onClose}
+      wide
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" onClick={fork} disabled={action.busy}>{action.busy ? "Forking…" : "Fork"}</Button>
+        </>
+      }
+    >
+      <p className="muted">
+        The new session gets a copy of this session's workspace, with every change and every uncommitted file, on a branch of its own.
+        It has the same agent, repository and memory stores, and it uses your secrets. This session does not change.
+      </p>
+      <div className="form-grid">
+        <Field label="Agent version">
+          <Select value={agentVersion} onChange={setAgentVersion} aria-label="Agent version"
+            options={[{ value: "", label: `Same as the session (v${session.agent_version})` }, { value: "latest", label: "Latest version" },
+              ...[...(versions.data ?? [])].reverse().map((v) => ({ value: String(v.version), label: `v${v.version}` }))]} />
+        </Field>
+        <Field label="Environment">
+          <Select value={environment} onChange={setEnvironment}
+            options={(envs.data ?? [{ name: session.environment, status: "ready" }]).filter((e) => !("archived" in e && e.archived)).map((e) => (
+              { value: e.name, label: `${e.name}${e.status !== "ready" ? ` (${e.status})` : ""}`, disabled: e.status !== "ready" }
+            ))} />
+        </Field>
+      </div>
+      <Field label="Title" hint="Optional.">
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={`${session.title || "Untitled session"} (fork)`} />
+      </Field>
+      <Field label="First message" hint="Optional. Without it, the new session waits for a message.">
+        <textarea rows={4} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="What should Bob do next?"
+          onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); fork(); } }} />
+      </Field>
+      <label className="check">
+        <input type="checkbox" checked={conversation} onChange={(e) => setConversation(e.target.checked)} />
+        <span>Copy Bob's conversation (without it, Bob starts a new conversation on the copied workspace: <code>--empty</code>)</span>
+      </label>
+      <ErrorBox error={action.error} title="The session was not forked" />
+    </Modal>
   );
 }
 

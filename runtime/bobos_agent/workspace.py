@@ -275,6 +275,12 @@ class Workspace:
             if not (self.path / ".git").exists():
                 raise WorkspaceError("The session's git workspace is missing; its checkpoint was not restored")
             self.reset_config()
+            branch = branch_name(self.session_id)
+            if self.state.get("branch") != branch:
+                # A workspace copied from another session (a fork): this session works on a branch
+                # of its own, from the head it was copied at. Uncommitted files stay as they are.
+                self._git("checkout", "--quiet", "-B", branch)
+                self.state["branch"] = branch
             return
         self.root.mkdir(parents=True, exist_ok=True)
         branch = branch_name(self.session_id)

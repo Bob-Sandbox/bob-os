@@ -804,6 +804,29 @@ export async function startMockServer(opts: MockOptions = {}): Promise<MockServe
         return forbidden(res, `Only ${n}, who started this session, can send messages to it: a turn uses that member's Bob API key.`);
       }
       if (method === "GET" && sub === "") return send(res, 200, s.obj);
+      if (method === "POST" && sub === "/fork") {
+        if (s.obj.state === "running") return err(res, 409, "session_busy", "The session is working on a turn; fork it when it is idle");
+        const a = agents.get(s.obj.agent)!;
+        const version = body?.agent_version === "latest" ? a.versions.at(-1)!.version : body?.agent_version ?? s.obj.agent_version;
+        if (!a.versions.some((v: Json) => v.version === version)) return err(res, 404, "not_found", `Agent '${a.id}' has no version ${version}`);
+        sessionCounter += 1;
+        const id = `sesn_${String(sessionCounter).padStart(4, "0")}abcdefgh`;
+        const from = { session: s.obj.id, seq: s.obj.last_seq };
+        const f: SessionRecord = {
+          obj: {
+            ...s.obj, id, title: body?.title ?? `${s.obj.title ?? s.obj.id} (fork)`, agent_version: version,
+            environment: body?.environment ?? s.obj.environment, state: "idle", reason: null, pending_approvals: [],
+            turns: 0, usage: { total_cost: 0 }, created_at: now(), updated_at: now(), last_seq: 0, forked_from: from,
+            ...(projectsOn ? { created_by: { ...who.member } } : {}),
+          },
+          events: [], listeners: new Set(), timers: [],
+        };
+        sessions.set(id, f);
+        emit(f, "session.forked", { from_session: from.session, from_seq: from.seq });
+        emit(s, "session.forked_to", { to_session: id, from_seq: from.seq });
+        if (body?.message) runTurn(f, body.message);
+        return send(res, 200, f.obj);
+      }
       if (method === "DELETE" && sub === "") {
         s.timers.forEach(clearTimeout);
         sessions.delete(s.obj.id);
