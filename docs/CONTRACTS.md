@@ -355,7 +355,7 @@ Every call needs a project key or the installation key. `{name}` is the store na
 
 | Call | Body | Result |
 |---|---|---|
-| `POST /v1/memory_stores/apply?dry_run=` | `{"name", "description"?}` | `{"store", "action": "created\|updated\|unchanged"}`. 409 `store_archived` for an archived name. |
+| `POST /v1/memory_stores/apply?dry_run=` | `{"name", "description"?}` | `{"store", "action": "create\|update\|unchanged"}` (the same words as the other apply calls). 409 `store_archived` for an archived name. |
 | `GET /v1/memory_stores?include_archived=` | | `{"memory_stores": [store...]}` |
 | `GET /v1/memory_stores/{name}` | | the store |
 | `POST /v1/memory_stores/{name}/archive` | | the store. Creator or admin, else 403. Archived: read only, cannot attach. |

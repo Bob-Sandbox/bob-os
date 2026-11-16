@@ -18,6 +18,7 @@ export interface Session {
   state: "running" | "idle" | "ended";
   reason?: string | null;
   pending_approvals?: { id: string; tool: string; input: unknown }[];
+  memory_stores?: { store: string; access: string; instructions?: string | null }[];
   turns?: number;
   usage?: { total_cost?: number };
   created_at?: string;

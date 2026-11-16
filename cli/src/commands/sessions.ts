@@ -3,16 +3,24 @@ import type { Command } from "commander";
 import { ApiError, enc, type ApiClient } from "../lib/api.js";
 import { act, clientOf, targetFlag } from "../lib/context.js";
 import { fetchEvents, followEvents, type Session, type SessionEvent } from "../lib/events.js";
+import { parseMemoryFlag, type MemoryAttachment } from "../lib/memory.js";
 import { fmt, getOutputFormat, info, money, outputDetail, outputList, print, reportMutation, sessionStateText, wantsJson } from "../lib/output.js";
 import { Renderer, usageLine } from "../lib/render.js";
 import { connect } from "./connect.js";
 import { confirmed } from "./projects.js";
 
+/** `team-notes (read_write), docs (read_only)`. */
+export function memoryText(s: Session): string {
+  return (s.memory_stores ?? []).map((m) => `${m.store} (${m.access})`).join(", ");
+}
+
 export function describeSession(cmd: Command, s: Session): void {
+  const memory = s.memory_stores?.length ? true : false;
   outputDetail(cmd, s as unknown as Record<string, unknown>, {
-    labels: ["ID", "Title", "Agent", "Environment", "Repository", "State", "Turns", "Cost", "Created", "Updated", "Last event"],
-    keys: ["id", "title", "agent", "environment", "repository", "state", "turns", "cost", "created_at", "updated_at", "last_seq"],
+    labels: ["ID", "Title", "Agent", "Environment", "Repository", ...(memory ? ["Memory"] : []), "State", "Turns", "Cost", "Created", "Updated", "Last event"],
+    keys: ["id", "title", "agent", "environment", "repository", ...(memory ? ["memory"] : []), "state", "turns", "cost", "created_at", "updated_at", "last_seq"],
     display: {
+      memory: memoryText(s),
       ...s,
       agent: `${s.agent}${s.agent_version !== undefined ? ` (version ${s.agent_version})` : ""}`,
       repository: s.repository
@@ -100,6 +108,11 @@ export function registerSessions(program: Command): void {
     .option("--env <environment>", "the environment (default: default)")
     .option("--title <title>", "a title for the session")
     .option("--agent-version <n>", "a specific agent version")
+    .option(
+      "--memory <store[:access]>",
+      "attach a memory store, read_write (the default) or read_only, as <store>[:read_only|:read_write]; repeatable",
+      (v: string, prev: MemoryAttachment[] = []) => [...prev, parseMemoryFlag(v)],
+    )
     .option("--connect", "attach to the session at once")
     .action(
       act(async (agent: string, opts, cmd: Command) => {
@@ -117,6 +130,7 @@ export function registerSessions(program: Command): void {
         if (opts.env) body.environment = opts.env;
         if (opts.title) body.title = opts.title;
         if (opts.repo) body.repository = { url: opts.repo, ...(opts.ref ? { ref: opts.ref } : {}), ...(push ? { push } : {}) };
+        if (opts.memory) body.memory_stores = opts.memory;
         const client = clientOf(cmd);
         let s: Session;
         try {
@@ -135,7 +149,8 @@ export function registerSessions(program: Command): void {
           return connect(client, cmd, s.id);
         }
         const rule = s.repository ? `, push: ${s.repository.push ?? "branches"}` : "";
-        reportMutation(cmd, s, `Started session ${chalk.bold(s.id)} (${s.state}${rule}).`);
+        const mem = s.memory_stores?.length ? `, memory: ${memoryText(s)}` : "";
+        reportMutation(cmd, s, `Started session ${chalk.bold(s.id)} (${s.state}${rule}${mem}).`);
         if (wantsJson(cmd)) return;
         const p = targetFlag(cmd);
         info("");

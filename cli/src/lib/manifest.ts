@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import YAML from "yaml";
+import { checkMemoryStores, STORE_NAME } from "./memory.js";
 
 /** The compiled definition must stay under 700 KB (CONTRACTS section 2). */
 export const MAX_PAYLOAD_BYTES = 700 * 1024;
@@ -33,7 +34,14 @@ export interface LoadedDeployment {
   payload: Record<string, unknown>;
 }
 
-export type Definition = LoadedAgent | LoadedEnvironment | LoadedDeployment;
+export interface LoadedMemoryStore {
+  kind: "memory_store";
+  name: string;
+  path: string;
+  payload: { name: string; description?: string };
+}
+
+export type Definition = LoadedMemoryStore | LoadedAgent | LoadedEnvironment | LoadedDeployment;
 
 /** Split a Markdown file with a YAML header into the header and the body. */
 export function parseFrontmatter(
@@ -289,6 +297,7 @@ export function loadDeployment(path: string): LoadedDeployment {
   if ("message" in header) {
     throw new Error(`${abs} has a "message" in its YAML header. The message is the Markdown body under the header.`);
   }
+  if (header.memory_stores !== undefined) checkMemoryStores(header.memory_stores, abs);
   const payload = { ...header, message: body };
   checkSize(payload, `Deployment "${header.name}"`);
   return { kind: "deployment", name: header.name, path: abs, payload };
@@ -326,23 +335,53 @@ export function loadDeployments(path: string): LoadedDeployment[] {
 
 const isYaml = (p: string) => [".yaml", ".yml"].includes(extname(p).toLowerCase());
 
+/** A memory store definition: `memory/<name>.yaml` with `name` and an optional `description`. */
+export function loadMemoryStore(path: string): LoadedMemoryStore {
+  const abs = resolve(path);
+  let data: unknown;
+  try {
+    data = YAML.parse(readText(abs, abs));
+  } catch (err) {
+    throw new Error(`${abs} is not valid YAML: ${(err as Error).message}`);
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error(`${abs} must be a YAML mapping that describes one memory store.`);
+  }
+  const o = data as Record<string, unknown>;
+  const unknown = Object.keys(o).filter((k) => k !== "name" && k !== "description");
+  if (unknown.length) {
+    throw new Error(`${abs} has an unknown key "${unknown[0]}". A memory store has only "name" and "description".`);
+  }
+  if (typeof o.name !== "string" || !STORE_NAME.test(o.name)) {
+    throw new Error(
+      `${abs} needs a "name" of lowercase letters, digits and -, starting with a letter or digit, at most 63 characters.`,
+    );
+  }
+  if (o.description !== undefined && (typeof o.description !== "string" || o.description.length > 2000)) {
+    throw new Error(`${abs}: "description" must be text of at most 2,000 characters.`);
+  }
+  const payload = { name: o.name, ...(o.description !== undefined ? { description: o.description as string } : {}) };
+  return { kind: "memory_store", name: o.name, path: abs, payload };
+}
+
 /**
  * Find every definition at `path`: an agent folder, a manifest file, an
- * environment file, a deployment file, or a project folder. In a project folder:
- * `environments/*.yaml`, `agents/<name>/agent.md`, child folders `<name>/agent.md`, and
- * `deployments/*.md`. Environments come first, because sessions of the agents may use them,
- * and deployments last, because they name agents and environments.
+ * environment file, a memory store file, a deployment file, or a project folder. In a project
+ * folder: `memory/*.yaml`, `environments/*.yaml`, `agents/<name>/agent.md`, child folders
+ * `<name>/agent.md`, and `deployments/*.md`. Memory stores and environments come first, because
+ * sessions of the agents may use them, and deployments last, because they name agents,
+ * environments and stores.
  */
 export function loadDefinitions(path: string): Definition[] {
   const abs = resolve(path);
   if (!existsSync(abs)) throw new Error(`${abs} does not exist.`);
   if (statSync(abs).isFile()) {
-    if (isYaml(abs)) return [loadEnvironment(abs)];
+    if (isYaml(abs)) return [basename(dirname(abs)) === "memory" ? loadMemoryStore(abs) : loadEnvironment(abs)];
     if (extname(abs).toLowerCase() === ".md") {
       return [isDeploymentFile(abs) ? loadDeployment(abs) : loadAgent(abs)];
     }
     throw new Error(
-      `${abs} is not an agent manifest or a deployment (.md), or an environment file (.yaml).`,
+      `${abs} is not an agent manifest or a deployment (.md), or an environment or memory store file (.yaml).`,
     );
   }
   if (existsSync(join(abs, "agent.md"))) return [loadAgent(abs)];
@@ -351,6 +390,16 @@ export function loadDefinitions(path: string): Definition[] {
   const children = (p: string) => (isDir(p) ? readdirSync(p).sort() : []);
 
   const defs: Definition[] = [];
+  const memDir = join(abs, "memory");
+  const stores = new Map<string, string>();
+  for (const f of children(memDir)) {
+    if (!isYaml(f)) continue;
+    const store = loadMemoryStore(join(memDir, f));
+    const prev = stores.get(store.name);
+    if (prev) throw new Error(`Two memory stores are named "${store.name}": ${prev} and ${store.path}.`);
+    stores.set(store.name, store.path);
+    defs.push(store);
+  }
   const envDir = join(abs, "environments");
   for (const f of children(envDir)) {
     if (isYaml(f)) defs.push(loadEnvironment(join(envDir, f)));
@@ -360,7 +409,7 @@ export function loadDefinitions(path: string): Definition[] {
     if (existsSync(join(abs, "agents", d, "agent.md"))) agentDirs.push(join(abs, "agents", d));
   }
   for (const d of children(abs)) {
-    if (d === "agents" || d === "environments" || d === "deployments") continue;
+    if (d === "agents" || d === "environments" || d === "deployments" || d === "memory") continue;
     if (isDir(join(abs, d)) && existsSync(join(abs, d, "agent.md"))) agentDirs.push(join(abs, d));
   }
   const agents = agentDirs.map((d) => loadAgent(d));
@@ -379,7 +428,7 @@ export function loadDefinitions(path: string): Definition[] {
     const entries = children(abs).filter((e) => !e.startsWith("."));
     const found = entries.length ? `It contains: ${entries.slice(0, 12).join(", ")}${entries.length > 12 ? ", ..." : ""}.` : "It is empty.";
     throw new Error(
-      `Nothing to apply in ${abs}. Looked for agent.md, <name>/agent.md, agents/<name>/agent.md, environments/*.yaml and deployments/*.md. ${found}`,
+      `Nothing to apply in ${abs}. Looked for agent.md, <name>/agent.md, agents/<name>/agent.md, environments/*.yaml, memory/*.yaml and deployments/*.md. ${found}`,
     );
   }
   return defs;
