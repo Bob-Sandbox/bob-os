@@ -505,7 +505,7 @@ Agreed in direction on 2026-11-14. The detail is in `docs/DISTRIBUTION.md`.
 Deploying Bob OS and using Bob OS are separate, as in Claude Managed Agents.
 
 - **An operator deploys Bob OS without the `bobos` CLI.** Bob OS ships as container images in a registry, with compose files and one settings file. An operator starts it with the container tools of the host, for example Podman on RHEL.
-- **`bobos-admin` is the operator's tool.** It is inside the server image. It prepares the database, creates the installation key, the first key of a project and the vault key, checks the installation, and makes backups.
+- **`bobos-admin` is the operator's tool.** It is inside the server image. It prepares the database, creates the installation key, the first admin key and the vault key, checks the installation, and makes backups.
 - **The `bobos` CLI is a client.** It holds the address of a server and a token. A user can work with several servers and switch between them.
 - **`bobos local up` is the one-command start.** It runs the same deployment on the user's own machine. This keeps the shortest path of the MVP: one command, then work.
 - **Secrets of the server stay on the server.** The key of the vault is a setting of the deployment. No client holds it.
@@ -529,15 +529,22 @@ One Bob OS installation holds many projects. A team does not need its own instal
 |---|---|
 | **Installation** | One running Bob OS: one server and one database. On a user's machine, `bobos local` calls it a stack. |
 | **Project** | A workspace inside an installation. Every agent, environment, secret, session and event belongs to exactly one project. |
-| **Member** | An API key of a project, with a name and a role. There are no user accounts and no sign-in in the first version. |
+| **Admin** | A named API key of the installation, not of one project. An admin creates and manages projects and works in any project. |
+| **Member** | A named API key of one project. A member works only in that project. There are no user accounts and no sign-in in the first version. |
 | **Role** | `admin` or `member`. There is no other role. |
-| **Installation key** | The token of the server. It creates and archives projects, and acts as an admin of any project. |
+| **Installation key** | The token of the server, made by `bobos-admin`. It can do everything an admin can do. The operator uses it to start, for example to create the first admin. |
 | **Project secret** | A secret that every session of the project can use. An admin sets it. |
 | **Member secret** | A secret that one member sets for themselves. Only the sessions that this member started use it. |
 
 ### Roles
 
-A `member` sees everything of the project, applies agents, starts sessions, and keeps their own member secrets. An `admin` can also change environments and project secrets, and create and revoke keys. Only the member who started a session can send it a message or push its branch. The starter and every admin can interrupt it, answer its approvals and archive it.
+Changed on 2026-11-16: an admin is an admin of the whole installation, not of one project.
+
+An `admin` does the admin work of the installation. An admin creates, archives and manages projects, creates and revokes admin keys and member keys, sets project secrets, and works in any project with the same rights as a member there. Each admin has their own named key, so an admin can be removed alone, and the usage shows who did what.
+
+A `member` belongs to one project and sees nothing outside it. In that project, a member sees everything, applies agents and environments, starts sessions, and keeps their own member secrets. A member cannot set project secrets or manage keys, so a member cannot make other people's sessions use a key they chose.
+
+Only the person who started a session can send it a message or push its branch, also when another person is an admin. The starter and every admin can interrupt it, answer its approvals and archive it.
 
 ### Secrets and cost
 
