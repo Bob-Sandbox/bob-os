@@ -61,6 +61,7 @@ if [ "$image" = server ]; then
     for f in package.json package-lock.json tsconfig.json vite.config.ts index.html public src; do
         cp -R "$root/console/$f" "$context/console/"
     done
+    cp -R "$root/examples" "$context/"
 fi
 find "$context" \( -name '__pycache__' -o -name '.venv' -o -name 'node_modules' \) -type d -prune -exec rm -rf {} +
 

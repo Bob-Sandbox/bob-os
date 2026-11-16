@@ -64,7 +64,7 @@ export function Secrets() {
 
   return (
     <div className="page">
-      <PageHeader title="Secrets" subtitle="The vault. Values are encrypted at rest and never shown again. A sandbox gets BOB_API_KEY and the secrets that its agent and environment name." />
+      <PageHeader title="Secrets" subtitle="Store API keys and tokens for Bob agents" />
       {noKey && (
         <Notice tone="warning">
           <div>

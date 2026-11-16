@@ -201,7 +201,7 @@ const ICONS: Record<string, ReactNode> = {
 function QuickActions({ latest, onNew }: { latest?: Session; onNew: () => void }) {
   const tiles: { key: string; icon: string; label: string; hint: string; to?: string; onClick?: () => void; disabled?: boolean }[] = [
     { key: "n", icon: "session", label: "New session", hint: "Give an agent a task", onClick: onNew },
-    { key: "a", icon: "agent", label: "Create agent", hint: "Write an agent.md", to: "/agents/new" },
+    { key: "a", icon: "agent", label: "Create agent", hint: "A form or a template", to: "/agents/new" },
     { key: "f", icon: "apply", label: "Apply files", hint: "Folders or YAML", to: "/apply" },
     { key: "s", icon: "secret", label: "Add secret", hint: "Keys for the vault", to: "/secrets" },
     { key: "l", icon: "latest", label: "Open latest", hint: latest ? latest.title || "Untitled session" : "No session yet", to: latest ? sessionLink(latest) : undefined, disabled: !latest },
@@ -381,22 +381,20 @@ function LiveActivity({ sessions }: { sessions: Session[] }) {
 
 function FirstRun({ hasKey, onStart }: { hasKey?: boolean; onStart: () => void }) {
   const steps = useMemo(() => [
-    { n: 1, done: Boolean(hasKey), title: "Store your Bob API key", text: "Sessions run Bob with the key in the vault, as BOB_API_KEY.", action: <Link className="btn btn-primary" to="/secrets">Set BOB_API_KEY</Link> },
-    { n: 2, done: false, title: "Create or import an agent", text: "An agent is an agent.md file: instructions, tools and limits.", action: <span className="first-run-actions"><Link className="btn btn-primary" to="/agents/new">Create an agent</Link><Link className="btn btn-secondary" to="/apply">Import files</Link></span> },
-    { n: 3, done: false, title: "Start a session", text: "Give the agent a task. Watch it work, answer its questions, take its changes.", action: <Button onClick={onStart}>New session</Button> },
+    { n: 1, done: Boolean(hasKey), title: "Store your Bob API key", action: <Link className="btn btn-primary" to="/secrets">Set BOB_API_KEY</Link> },
+    { n: 2, done: false, title: "Create or import an agent", action: <span className="first-run-actions"><Link className="btn btn-primary" to="/agents/new">Create an agent</Link><Link className="btn btn-secondary" to="/apply">Import files</Link></span> },
+    { n: 3, done: false, title: "Start a session", action: <Button onClick={onStart}>New session</Button> },
   ], [hasKey, onStart]);
   const next = steps.find((s) => !s.done)?.n;
   return (
     <section className="first-run" aria-labelledby="home-first">
       <h2 id="home-first" className="first-run-title">Run your first Bob agent</h2>
-      <p className="muted">Three steps. Bob OS keeps each session running when you close this page.</p>
       <ol className="steps">
         {steps.map((s) => (
           <li key={s.n} className={`step${s.done ? " done" : ""}${s.n === next ? " next" : ""}`}>
             <span className="step-mark" aria-hidden>{s.done ? <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg> : s.n}</span>
             <div className="step-body">
               <h3>{s.title}{s.done && <span className="sr-only"> (done)</span>}</h3>
-              <p className="muted">{s.text}</p>
               {!s.done && <div className="step-action">{s.action}</div>}
             </div>
           </li>

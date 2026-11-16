@@ -1,0 +1,26 @@
+# Copy this file, give it a new name, and change the packages and the network rules.
+# Apply it with a dry run first, then wait for the image build.
+name: python-dev
+description: Python 3 with pytest and ruff.
+
+# Installed on top of the base image (which has Bob Shell, git and Node 22).
+packages:
+  apt: [python3, python3-pip, python3-venv]
+  pip: [pytest, ruff]
+
+# Values are strings: quote numbers.
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+# Vault secret names that the sandbox gets as environment variables.
+# Each one must be stored before a session starts.
+# secrets: [NPM_TOKEN]
+
+# open: every public address. restricted: only the allow list, the repository host
+# (through the git proxy) and Bob's own service hosts. Prefer restricted when the
+# sandbox gets valuable secrets, for example:
+#   mode: restricted
+#   allow: [pypi.org, files.pythonhosted.org]
+network:
+  mode: open

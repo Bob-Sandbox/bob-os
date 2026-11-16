@@ -20,7 +20,8 @@ export default defineConfig({
     js: "#!/usr/bin/env node",
   },
   define: { __BOBOS_VERSION__: JSON.stringify(version()) },
-  // The package carries the deployment bundle of its own version, for `bobos local`.
+  // The package carries the deployment bundle of its own version, for `bobos local`, and the
+  // skills of its own version, for `bobos skills`.
   onSuccess: async () => {
     const bundle = resolve(ROOT, "deploy");
     if (!existsSync(resolve(bundle, "compose.yaml"))) {
@@ -29,5 +30,12 @@ export default defineConfig({
     const out = resolve(import.meta.dirname, "dist", "deploy");
     rmSync(out, { recursive: true, force: true });
     cpSync(bundle, out, { recursive: true, filter: (src) => !/[\\/]\.env$/.test(src) });
+    const skills = resolve(ROOT, "skills");
+    if (!existsSync(resolve(skills, "use-bobos", "SKILL.md"))) {
+      throw new Error(`Cannot package the CLI: ${skills}/use-bobos/SKILL.md does not exist. The CLI needs the skills.`);
+    }
+    const skillsOut = resolve(import.meta.dirname, "dist", "skills");
+    rmSync(skillsOut, { recursive: true, force: true });
+    cpSync(skills, skillsOut, { recursive: true });
   },
 });

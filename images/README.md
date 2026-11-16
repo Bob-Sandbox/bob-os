@@ -49,7 +49,7 @@ docker buildx build $COMMON -f images/sandbox/Containerfile --target native \
 | `BOB_VERSION` | no | Sandbox only: the `@ibm/bob` version (default `2.1.0`). |
 | `AGNO_PATCHES` | no | Server only: `1` applies the Agno patches (the agno backend). Default `0`. |
 
-The build context is the repository root. The Containerfiles copy `VERSION`, `runtime/`, `sandbox/`, `server/`, `console/` and `images/server/entrypoint.sh` only. A checkout in CI has no virtualenvs or `node_modules`, so no ignore file is needed.
+The build context is the repository root. The Containerfiles copy `VERSION`, `runtime/`, `sandbox/`, `server/`, `console/`, `examples/` (the console bundles them as templates) and `images/server/entrypoint.sh` only. A checkout in CI has no virtualenvs or `node_modules`, so no ignore file is needed.
 
 Both files build for `linux/amd64` and `linux/arm64`. Every download goes through `apt`, `pip` or `npm`, or comes from a multi-arch base image, so nothing depends on `TARGETARCH`. The console stage of the server runs on the build platform (`--platform=$BUILDPLATFORM`), because its output is plain files.
 

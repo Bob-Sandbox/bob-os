@@ -23,7 +23,7 @@ async function applyOne(api: Api, def: LoadedDefinition, dryRun: boolean): Promi
 
 // -- reading what the user picks or drops -------------------------------------------
 
-async function fromInput(list: FileList): Promise<FileTree> {
+export async function fromInput(list: FileList): Promise<FileTree> {
   const out: FileTree = new Map();
   for (const f of Array.from(list)) {
     const path = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
@@ -144,7 +144,7 @@ export function ApplyFiles() {
     <div className="page">
       <PageHeader
         title="Apply from files"
-        subtitle={<>The same as <code>bobos apply &lt;path&gt;</code>: pick an agent folder, an <span className="mono">agent.md</span>, an environment <span className="mono">.yaml</span>, or a project folder. The console reads the files in your browser, shows the plan, and applies it when you say so.</>}
+        subtitle={<>Apply agents and environments from files, like <code>bobos apply</code></>}
       />
       <div
         className={`dropzone${drag ? " dropzone-active" : ""}`}

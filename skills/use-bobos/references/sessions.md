@@ -1,0 +1,116 @@
+# Sessions in detail
+
+Contents: start options, the repository and the branch, states and reasons, approvals, the event log, results, push rules, who can do what, limits, what survives between turns, archive and delete.
+
+## Start options
+
+`bobos sessions start <agent> --message <text>` starts a session. The message is required.
+
+| Option | Meaning |
+|---|---|
+| `--repo <url>` | An `https://` git repository to clone. The URL must not contain a user name or password. |
+| `--ref <ref>` | Branch, tag or commit to check out. Needs `--repo`. Default: the default branch. |
+| `--push <rule>` | What Bob may push: `branches` (default), `session`, `all`, `off`. Needs `--repo`. |
+| `--read-only` | The same as `--push off`. Cannot be combined with another `--push` value. |
+| `--env <environment>` | The environment. Default: `default`. It must have the status `ready`. |
+| `--title <title>` | A title for lists. Default: the first line of the message. |
+| `--agent-version <n>` | An older agent version. Default: the newest. |
+| `--connect` | Attach the terminal at once. Use it only when the user runs the command in their own terminal. |
+
+The session starts only when every secret it needs is in the vault: `BOB_API_KEY`, the agent's `secrets` and the environment's `secrets`.
+
+## The repository and the session branch
+
+On the first turn, the sandbox clones the repository into `/workspace/repository`, checks out `--ref`, and creates the branch `bobos/<id>`, where `<id>` is the first 8 characters after `sesn_`. The branch that `--ref` names (or the default branch) is the start branch. Without `--repo`, Bob works in an empty `/workspace`, which Bob OS makes a git repository so that changes can be reported.
+
+## States and reasons
+
+| State | Reason | Meaning and next step |
+|---|---|---|
+| `running` | | A turn works. Wait. |
+| `idle` | `end_turn` | Bob finished the turn. Read the result or send the next message. |
+| `idle` | `awaiting_approval` | Bob waits for Allow or Deny. Ask the user. |
+| `idle` | `limit` | `max_turns` or `max_cost` of the agent is used up for the whole session. A new message ends at once. Start a new session. |
+| `idle` | `interrupted` | Someone stopped the turn, or an operator stopped the sandbox. Send a message to continue. |
+| `idle` | `error` | The turn failed, or the server restarted during the turn. `bobos sessions events <id> -o wide` shows the error line (it starts with `!`). Send a message to try again. |
+| `ended` | `archived` | Closed for good. Events and result stay readable. |
+
+## Approvals
+
+An agent with `approval: ask` (the default) stops before an action that Bob wants approved. The approval waits until someone answers. If the server restarts while an approval waits, the session becomes `idle (error)`; send a message to continue.
+
+- `bobos sessions get <id> -o wide` prints one line per waiting approval: `approval apr_<id>: <tool> <input as JSON>`.
+- `bobos sessions get <id> --json pending_approvals` gives the same as JSON.
+- `bobos sessions approve <id> <approval-id>` allows. `bobos sessions deny <id> <approval-id>` refuses; Bob continues without that action.
+- `Approval <id> is not pending on this session` means that someone already answered, or the turn ended.
+
+An approved command runs with Bob's rights, secrets and network. Approval controls what Bob does; it does not make a command safe.
+
+## The event log
+
+`bobos sessions events <id>` prints the whole log. `--after <seq>` starts after an event number. As JSON (the default without a terminal) the result is `{"events": [...], "last_seq": n}`. Each event has `seq`, `type`, `created_at` and `data`.
+
+| Type | Content |
+|---|---|
+| `user.message` | A message from a person. `data.text`. |
+| `agent.message` | Bob's text. |
+| `agent.plan` | Bob's todo list. |
+| `agent.tool_call`, `agent.tool_result` | A tool call and its result. |
+| `approval.requested` | `data.approval_id`, `data.tool`, `data.input`. |
+| `user.approval` | The answer to an approval. |
+| `user.interrupt` | Someone stopped the turn. |
+| `session.state` | `data.state` and `data.reason`. |
+| `turn.completed` | Stop reason, usage and cost of the turn, and warnings. |
+| `session.error` | An error of the turn. |
+| `repository.pushed`, `repository.push_refused`, `repository.pull_request` | Pushes, refused pushes and pull requests. |
+
+`-o wide` renders the log as readable lines. `--follow` keeps the stream open and never returns by itself; do not use it from an agent.
+
+## Results and patches
+
+`bobos sessions result <id>` shows the session state, Bob's last answer, the usage, the branch with its head commit, and the changed files. `--patch` adds the git diff from the start of the session. The patch is cut at 256 KB; push the branch to get all changes. The user can save the patch and apply it with `git apply`.
+
+## Push rules and pull requests
+
+Bob pushes with a plain `git push` and opens pull requests on GitHub with the `bobos-pr` tool inside the sandbox. A git proxy beside each turn adds `GIT_TOKEN` to the session repository's requests. The token never enters the sandbox.
+
+| Rule | Bob may push |
+|---|---|
+| `branches` (default) | Any branch except the start branch. No tags, no deletes. |
+| `session` | Only `bobos/<id>`. No delete. |
+| `all` | Whatever the token permits. |
+| `off` | Nothing. No pull requests either. |
+
+A refused push fails in git with a message that starts with `Bob OS:`. `bobos sessions push <id>` commits pending changes and pushes the session branch without asking Bob. It needs `GIT_TOKEN`, fails for a read-only session (`push_not_allowed`), and fails for a session without a repository.
+
+## Who can do what
+
+| Action | Starter | Other member | Admin |
+|---|---|---|---|
+| See the session, its events and result | yes | yes | yes |
+| Send a message, push the branch | yes | no | no |
+| Interrupt, answer approvals, archive, stop the sandbox | yes | no | yes |
+| Delete | yes | no | yes |
+
+The installation key acts as an admin, and it also cannot send messages to another member's session. The refusal names the starter: `Only eve, who started this session, can send messages to it`.
+
+## Limits
+
+The agent's `limits` count for the whole session, over all turns. `max_turns` counts model requests; `max_cost` counts Bobcoins. `bobos sessions get <id> --json usage` shows the totals. When a limit is used up, the next message ends at once with reason `limit`.
+
+## What survives between turns
+
+| Kept | Lost |
+|---|---|
+| `/workspace` with the repository and every change | Software installed outside the workspace, for example with `apt-get` |
+| Bob's home folder with its conversation record | Files in `/tmp` |
+| The event log in the database | Running processes, such as a dev server |
+
+Tools that Bob needs on every turn belong in the environment (build-bobos-agent skill).
+
+## Archive and delete
+
+- `bobos sessions archive <id>`: the session becomes `ended (archived)`, and its two volumes are deleted. The workspace is gone. The event log and the result stay readable. No prompt.
+- `bobos sessions delete <id>`: removes the session for good, with its events, result, workspace and Bob's stored conversation. A working session is archived first. The usage report keeps its count and cost. A branch already pushed to the repository stays. It asks first; without a terminal it needs `--yes`. Only the starter or an admin can delete.
+
+Confirm both with the user before you run them.

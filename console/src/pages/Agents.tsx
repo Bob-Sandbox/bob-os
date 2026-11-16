@@ -17,8 +17,8 @@ export function Agents() {
     <div className="page">
       <PageHeader
         title="Agents"
-        subtitle="Custom Bob agents. Each one is a manifest (agent.md) and its files. The console and bobos apply change the same stored definition."
-        actions={<><Button onClick={() => navigate("/apply")}>Apply from files</Button><Button variant="primary" onClick={() => navigate("/agents/new")}>New agent</Button></>}
+        subtitle="Create and manage Bob agents"
+        actions={<><Button onClick={() => navigate("/apply")}>Apply from files</Button><Button variant="primary" onClick={() => navigate("/agents/new")}>Create agent</Button></>}
       />
       {archived > 0 && (
         <div className="toolbar">
@@ -44,7 +44,7 @@ export function Agents() {
         </div>
       ) : !agents.error && (
         <Empty title="No agents yet">
-          Create one with <strong>New agent</strong>, or run <code>bobos apply examples/hello</code>.
+          Create one with <strong>Create agent</strong>: fill in a form, or start from a template or a file. Or run <code>bobos apply examples/hello</code>.
         </Empty>
       )}
       {agents.data && <RawJson value={{ agents: showArchived ? all : rows }} label={`bobos agents list${showArchived ? " --all" : ""}`} />}

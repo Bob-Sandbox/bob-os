@@ -93,7 +93,7 @@ export function Sessions() {
     <div className="page">
       <PageHeader
         title="Sessions"
-        subtitle="Every Bob session on this stack. A session keeps running when you close the console."
+        subtitle="Trace and debug Bob agents"
         actions={<Button variant="primary" onClick={() => setCreating(true)}>New session</Button>}
       />
       {noKey && (

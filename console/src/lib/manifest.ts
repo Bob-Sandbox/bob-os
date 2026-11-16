@@ -46,11 +46,12 @@ function cleanPath(path: string): string {
 /**
  * The apply payload from the editor: the text of agent.md and the other files of the agent
  * folder. Every file is sent, as `bobos apply` sends the whole folder; the server keeps the
- * files that the manifest does not name (rules/, hooks/).
+ * files that the manifest does not name (rules/, hooks/). Without `requireName`, a header with
+ * no name passes, for the form to ask for it.
  */
-export function buildPayload(agentMd: string, files: Record<string, string>): AgentPayload {
+export function buildPayload(agentMd: string, files: Record<string, string>, requireName = true): AgentPayload {
   const { header, body } = parseFrontmatter(agentMd);
-  if (typeof header.name !== "string" || header.name === "") throw new ManifestError('agent.md needs a "name" in its YAML header.');
+  if (requireName && (typeof header.name !== "string" || header.name === "")) throw new ManifestError('agent.md needs a "name" in its YAML header.');
   const out: Record<string, string> = {};
   for (const [path, text] of Object.entries(files)) {
     const clean = cleanPath(path);

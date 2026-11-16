@@ -12,6 +12,8 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    // The console bundles the repository's examples (src/lib/examples.ts).
+    fs: { allow: [".", "../examples"] },
     proxy: Object.fromEntries(proxied.map((p) => [p, { target: api, changeOrigin: false }])),
   },
   build: { outDir: "dist", sourcemap: false, chunkSizeWarningLimit: 900 },

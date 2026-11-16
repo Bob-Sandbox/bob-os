@@ -103,7 +103,7 @@ The client keeps `~/.bobos/config.json` (mode 0600): a list of servers, each wit
 
 `bobos local`:
 
-- It runs the same `deploy/compose.yaml` as an operator, with `podman compose` or `docker compose`. The CLI package carries a copy of the bundle for its own version.
+- It runs the same `deploy/compose.yaml` as an operator, with `podman compose` or `docker compose`. The CLI package carries a copy of the bundle for its own version. It also carries the skills of `skills/` for `bobos skills install`.
 - State lives in `~/.bobos/local/<stack>/`: the compose files and a `.env` (mode 0600) with a generated token, vault key and database password.
 - `local up` pulls the images for the CLI's version, starts the stack, waits for health, and adds the stack as the server `local` (or `local-<stack>`), and makes it current if no server is current.
 - `--stack <name>` (or `BOBOS_STACK`) names a second local stack. `--port`, `--fake-bob`, `--backend` and `--version` stay.

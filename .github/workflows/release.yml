@@ -121,6 +121,10 @@ jobs:
           npm run build
           npm pack --pack-destination "$OUT"
           [ -f "$OUT/bobos-$VERSION.tgz" ] || { echo "::error::npm pack did not make bobos-$VERSION.tgz (does cli/ read VERSION?)"; ls "$OUT"; exit 1; }
+          # The package carries the skills of its version, for `bobos skills install`.
+          for s in use-bobos build-bobos-agent schedule-bobos-agent; do
+            tar -tzf "$OUT/bobos-$VERSION.tgz" | grep -qx "package/dist/skills/$s/SKILL.md" || { echo "::error::bobos-$VERSION.tgz has no dist/skills/$s/SKILL.md"; exit 1; }
+          done
 
       - name: Checksums
         working-directory: ${{ env.OUT }}

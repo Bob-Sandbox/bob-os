@@ -235,7 +235,7 @@ A new session uses the newest version. `bobos sessions start my-reviewer --agent
 
 ## Edit in the console
 
-The console has the same editor. Open **Agents**, choose the agent, and click **Edit**. You see `agent.md` and each file of the agent in its own tab. **Preview changes** shows the plan, the same as `--dry-run`. **Apply** stores a new version. The console and `bobos apply` change the same stored agent, so copy console edits back into your folder if the folder is in git. See [The console](console.md).
+The console can do the same. Open **Agents**, choose the agent, and click **Edit**. **Form** shows the header keys as fields; **agent.md** shows `agent.md` and each file of the agent in its own tab. A dry run after each edit shows the plan, the same as `--dry-run`. **Save** stores a new version. **Create agent** makes a new agent with the same form, or from an example or a file. The console and `bobos apply` change the same stored agent, so copy console edits back into your folder if the folder is in git. See [The console](console.md).
 
 ## Next steps
 

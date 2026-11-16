@@ -22,7 +22,7 @@ export function Usage() {
   const dayLabel = (k: string) => k.slice(5).replace("-", "/");
   return (
     <div className="page">
-      <PageHeader title="Usage" subtitle={`Cost and activity from the last ${LIMIT} sessions. A session counts on the day it started.`} />
+      <PageHeader title="Usage" subtitle={`Track cost and activity of the last ${LIMIT} sessions`} />
       <div className="stat-cards">
         <div className="card stat-card"><span className="stat-value mono">{money(u.total.cost)}</span><span className="stat-label">total cost</span></div>
         <div className="card stat-card"><span className="stat-value mono">{u.total.sessions}</span><span className="stat-label">sessions</span></div>

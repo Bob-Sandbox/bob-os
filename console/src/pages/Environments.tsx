@@ -1,12 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { useCaller, useHealth } from "../components/Layout";
 import { useUnsavedGuard } from "../components/UnsavedGuard";
+import { Segmented, useDryRun } from "../components/form";
 import { Badge, Button, Chips, Confirm, Empty, EnvStatus, ErrorBox, Facts, Loading, Notice, PageHeader, RawJson, Token } from "../components/ui";
-import type { EnvApplyResult } from "../lib/api";
 import { environmentBlock } from "../lib/access";
 import { ago, dateTime } from "../lib/format";
-import { NEW_ENVIRONMENT, environmentYaml, parseEnvironmentYaml } from "../lib/environment";
+import {
+  blankEnvironment, envFieldOf, environmentChecks, environmentYaml, parseEnvironmentYaml, specFromEnvironment, specYaml, validEnvName,
+} from "../lib/environment";
+import { environmentExamples } from "../lib/examples";
+import { EnvironmentForm, envPlanSentence, type EnvErrors } from "./EnvironmentForm";
 import { useAction, useApi, useAsync } from "../lib/hooks";
 
 export function Environments() {
@@ -22,8 +26,8 @@ export function Environments() {
     <div className="page">
       <PageHeader
         title="Environments"
-        subtitle="Sandboxes for sessions: the base image plus packages, variables, secrets and network rules. One agent can run in many environments."
-        actions={<><Button onClick={() => navigate("/apply")}>Apply from files</Button><Button variant="primary" onClick={() => navigate("/environments/new")} disabled={!!block} title={block}>New environment</Button></>}
+        subtitle="Configure the sandboxes that sessions run in"
+        actions={<><Button onClick={() => navigate("/apply")}>Apply from files</Button><Button variant="primary" onClick={() => navigate("/environments/new")} disabled={!!block} title={block}>Create environment</Button></>}
       />
       {block && <div className="muted small">{block}</div>}
       {archived > 0 && (
@@ -127,35 +131,54 @@ export function EnvironmentDetail() {
   );
 }
 
+/**
+ * Create or edit an environment. Two views of the same environment: a form, and the YAML file
+ * that `bobos apply` reads. A new environment can also start from an example or a file. A dry
+ * run, a short time after each edit, shows what Create or Save will do, or the server's error
+ * next to its field.
+ */
 export function EnvironmentEditor() {
   const { name } = useParams();
+  const [params] = useSearchParams();
   const api = useApi();
   const navigate = useNavigate();
+  const block = environmentBlock(useCaller());
   const { health, error: healthError } = useHealth();
+  const editing = !!name;
+  const [view, setView] = useState<"form" | "file">(params.get("view") === "file" ? "file" : "form");
+  const [initial, setInitial] = useState<Record<string, unknown>>();
+  const [spec, setSpec] = useState<Record<string, unknown>>();
+  // The File view's text; undefined until there is something to show.
   const [text, setText] = useState<string>();
-  const [loaded, setLoaded] = useState<string>();
+  // The spec the text was last made from or read into.
+  const synced = useRef<string>(undefined);
   const [loadError, setLoadError] = useState<Error>();
-  const [plan, setPlan] = useState<EnvApplyResult>();
-  const preview = useAction();
+  const [switchError, setSwitchError] = useState<Error>();
+  const [formKey, setFormKey] = useState(0);
+  const [resetting, setResetting] = useState(false);
   const apply = useAction();
-  const guard = useUnsavedGuard(text !== undefined && text !== loaded, "the edits to the environment");
+  const vault = useAsync(() => api.usableSecrets().catch(() => []), []);
   const sandboxImage = health?.sandbox_image;
 
   // Load once per environment. The health check refreshes every few seconds; that must not
-  // reload the text over the user's edits.
+  // reload the form over the user's edits.
   useEffect(() => {
     if (!name) {
-      setText(NEW_ENVIRONMENT);
-      setLoaded(NEW_ENVIRONMENT);
+      const blank = blankEnvironment();
+      setInitial(blank);
+      setSpec(blank);
+      synced.current = JSON.stringify(blank);
       return;
     }
     if (!sandboxImage) return; // the default image decides whether `image` is written
     let live = true;
     api.environment(name).then((e) => {
       if (!live) return;
-      const yaml = environmentYaml(e, sandboxImage);
-      setText(yaml);
-      setLoaded(yaml);
+      const s = specFromEnvironment(e, sandboxImage);
+      setInitial(s);
+      setSpec(s);
+      setText(environmentYaml(e, sandboxImage));
+      synced.current = JSON.stringify(s);
     }, (e: Error) => live && setLoadError(e));
     return () => {
       live = false;
@@ -170,63 +193,194 @@ export function EnvironmentEditor() {
       return { error: e as Error };
     }
   }, [text]);
+  const current = view === "form" ? spec : parsed.body;
+  const checks = current ? environmentChecks(current) : {};
+  const fixed = editing && name === "default" ? "The default environment cannot be changed." : undefined;
+  const previewBody = current && validEnvName(current) && !Object.keys(checks).length && !block && !fixed ? current : undefined;
+  const dry = useDryRun(previewBody, (b) => api.applyEnvironment(b, true));
 
-  if (loadError) return <div className="page"><ErrorBox error={loadError} title="Cannot load the environment" /></div>;
-  if (text === undefined && healthError) return <div className="page"><ErrorBox error={healthError} title="Cannot load the environment" /></div>;
-  if (text === undefined) return <div className="page"><Loading label="Loading the environment" /></div>;
+  const dirty = (() => {
+    if (!initial) return false;
+    if (view === "file") {
+      if (text === undefined) return false;
+      try {
+        return JSON.stringify(parseEnvironmentYaml(text, false)) !== JSON.stringify(initial);
+      } catch {
+        return true;
+      }
+    }
+    return !!spec && JSON.stringify(spec) !== JSON.stringify(initial);
+  })();
+  const guard = useUnsavedGuard(dirty, editing ? "the edits to the environment" : "the new environment");
 
-  const runPreview = async () => {
-    if (!parsed.body) return;
-    setPlan(undefined);
-    const r = await preview.run(() => api.applyEnvironment(parsed.body!, true));
+  if (loadError) return <div className="page"><ErrorBox error={loadError} title="Cannot load the environment" /><Link to="/environments">Back to environments</Link></div>;
+  if (!spec && healthError) return <div className="page"><ErrorBox error={healthError} title="Cannot load the environment" /></div>;
+  if (!spec || !initial) return <div className="page"><Loading label="Loading the environment" /></div>;
+
+  const serverError = apply.error ?? dry.error;
+  const errorField = serverError ? envFieldOf(serverError.message) : undefined;
+  const errors: EnvErrors = { ...checks, ...(errorField ? { [errorField]: serverError!.message } : {}) };
+  const general = serverError && !errorField ? serverError : undefined;
+  const stop = block ?? fixed;
+  // Save follows the dry run: an archived environment, or one whose build failed, can be applied
+  // again with no edit; "unchanged" or an error keeps it off until the next edit.
+  const canSave = !!current && validEnvName(current) && !Object.keys(checks).length && !stop && !apply.busy
+    && !dry.checking && !!dry.result && dry.result.action !== "unchanged";
+
+  const changeSpec = (s: Record<string, unknown>) => {
+    setSpec(s);
+    apply.setError(undefined);
+  };
+  const changeText = (t: string) => {
+    setText(t);
+    apply.setError(undefined);
+  };
+  const switchTo = (next: "form" | "file") => {
+    setSwitchError(undefined);
+    if (next === "file") {
+      if (JSON.stringify(spec) !== synced.current) {
+        setText(specYaml(spec));
+        synced.current = JSON.stringify(spec);
+      }
+    } else if (text !== undefined) {
+      let read: Record<string, unknown>;
+      try {
+        read = parseEnvironmentYaml(text, false);
+      } catch (e) {
+        setSwitchError(e as Error);
+        return;
+      }
+      if (JSON.stringify(read) !== JSON.stringify(spec)) {
+        setSpec(read);
+        setFormKey((k) => k + 1);
+      }
+      synced.current = JSON.stringify(read);
+    }
+    setView(next);
+  };
+  const save = async () => {
+    if (!current || !canSave) return;
+    const r = await apply.run(() => api.applyEnvironment(current, false));
     if (r) {
-      setPlan(r);
-      apply.setError(undefined);
+      guard.allowNext();
+      navigate(`/environments/${encodeURIComponent(r.name)}`);
     }
   };
-  const runApply = async () => {
-    if (!parsed.body) return;
-    const r = await apply.run(() => api.applyEnvironment(parsed.body!, false));
-    if (r) guard.allowNext();
-    if (r) navigate(`/environments/${encodeURIComponent(r.name)}`);
+  const reset = () => {
+    setSpec(initial);
+    setText(editing ? specYaml(initial) : undefined);
+    synced.current = JSON.stringify(initial);
+    setFormKey((k) => k + 1);
+    apply.setError(undefined);
   };
+  const saveLabel = apply.busy ? (editing ? "Saving…" : "Creating…") : editing ? "Save" : "Create environment";
 
   return (
-    <div className="page page-editor">
-      <div className="crumbs"><Link to="/environments">Environments</Link> <span>/</span></div>
+    <div className="page page-form">
+      <div className="crumbs"><Link to="/environments">Environments</Link> <span>/</span> {name && <><Link to={`/environments/${encodeURIComponent(name)}`}>{name}</Link> <span>/</span></>}</div>
       <PageHeader
         title={name ? <>Edit <span className="mono">{name}</span></> : "New environment"}
-        subtitle="The environment as YAML, the same file that bobos apply reads. Packages make the server build an image on top of the base image."
+        subtitle={editing ? "Edit the form or the YAML file" : "Fill in a form, or start from a template or a file"}
         actions={
-          <>
-            <Button onClick={() => navigate(name ? `/environments/${encodeURIComponent(name)}` : "/environments")}>Cancel</Button>
-            <Button onClick={runPreview} disabled={!parsed.body || preview.busy}>{preview.busy ? "Checking…" : "Preview changes"}</Button>
-            <Button variant="primary" onClick={runApply} disabled={!parsed.body || apply.busy}>{apply.busy ? "Applying…" : "Apply"}</Button>
-          </>
+          <Segmented label="How to edit the environment" value={view} onChange={switchTo}
+            options={editing
+              ? [{ value: "form", label: "Form" }, { value: "file", label: "YAML" }]
+              : [{ value: "form", label: "Fill in a form" }, { value: "file", label: "Template or file" }]} />
         }
       />
-      {parsed.error && <Notice tone="error"><div className="notice-text mono">{parsed.error.message}</div></Notice>}
-      <ErrorBox error={preview.error} title="The preview failed" />
-      <ErrorBox error={apply.error} title="Apply failed" />
-      {plan && (
-        <Notice tone={plan.action === "unchanged" ? "info" : "success"}>
-          <div>
-            <strong>
-              {plan.action === "create" && <>Apply creates the environment <span className="mono">{plan.name}</span>.</>}
-              {plan.action === "update" && <>Apply updates <span className="mono">{plan.name}</span>.</>}
-              {plan.action === "unchanged" && <>Nothing changes for <span className="mono">{plan.name}</span>.</>}
-            </strong>
-            {plan.changes.length > 0 && <div className="plan-changes">Changed parts: {plan.changes.map((c) => <Badge key={c}>{c}</Badge>)}</div>}
-            <div className="small">Image: <span className="mono">{plan.image}</span> ({plan.status})</div>
-            {plan.warnings?.map((w) => <div key={w} className="plan-warning">Warning: {w}</div>)}
-          </div>
-        </Notice>
+      {stop && <Notice tone="warning">{stop}</Notice>}
+      {switchError && <Notice tone="error"><div className="notice-text">The form cannot show this text: {switchError.message} Fix it here first.</div></Notice>}
+      {view === "form" ? (
+        <EnvironmentForm key={formKey} value={spec} onChange={changeSpec} editing={editing} errors={errors}
+          sandboxImage={sandboxImage} secretNames={(vault.data ?? []).map((s) => s.name)} />
+      ) : (
+        <>
+          {!editing && <EnvStartFrom dirty={dirty} onPick={(t) => { changeText(t); synced.current = undefined; setSwitchError(undefined); }} />}
+          {text !== undefined && (
+            <>
+              {parsed.error && <Notice tone="error"><div className="notice-text mono">{parsed.error.message}</div></Notice>}
+              {Object.values(checks).map((c) => <Notice key={c} tone="error"><div className="notice-text">{c}</div></Notice>)}
+              <div className="editor">
+                <textarea className="editor-text mono" value={text} spellCheck={false} aria-label="Environment YAML" onChange={(e) => changeText(e.target.value)} />
+              </div>
+              <p className="muted small">Keys: name, description, image, packages (apt, pip, npm), env, secrets, network (mode: open or restricted, allow).</p>
+            </>
+          )}
+        </>
       )}
-      <div className="editor">
-        <textarea className="editor-text mono" value={text} spellCheck={false} aria-label="Environment YAML" onChange={(e) => { setText(e.target.value); setPlan(undefined); preview.setError(undefined); apply.setError(undefined); }} />
+      <div className="form-status" aria-live="polite">
+        {serverError && !dry.checking ? (
+          general || view === "file"
+            ? <ErrorBox error={serverError} title={editing ? "The environment cannot be saved" : "The environment cannot be created"} />
+            : <span className="error-text">{serverError.message}</span>
+        ) : dry.checking ? <span className="muted">Checking with the server…</span>
+          : dry.result ? (
+            <>
+              <div>{envPlanSentence(dry.result, editing)}</div>
+              {dry.result.action === "update" && dry.result.changes.length > 0 && <div className="muted small">Changes: {dry.result.changes.join(", ")}</div>}
+              {dry.result.warnings?.map((w) => <div key={w} className="warning-text small">{w}</div>)}
+            </>
+          ) : null}
       </div>
-      <p className="muted small">Keys: name, description, image, packages (apt, pip, npm), env, secrets, network (mode: open or restricted, allow).</p>
+      <div className="form-actions">
+        <Button onClick={() => (dirty ? setResetting(true) : reset())} disabled={!dirty || apply.busy}>Reset</Button>
+        <span className="form-actions-gap" />
+        <Button onClick={() => navigate(name ? `/environments/${encodeURIComponent(name)}` : "/environments")}>Cancel</Button>
+        <Button variant="primary" onClick={save} disabled={!canSave} title={stop}>{saveLabel}</Button>
+      </div>
+      {resetting && (
+        <Confirm title="Reset the environment?" confirmLabel="Reset" danger onClose={() => setResetting(false)} onConfirm={async () => reset()}>
+          {editing ? "The form goes back to the stored environment. Your edits are lost." : "The form goes back to empty. What you filled in is lost."}
+        </Confirm>
+      )}
       {guard.dialog}
+    </div>
+  );
+}
+
+/** The starting points of a new environment: the examples, or a YAML file from this computer. */
+function EnvStartFrom({ dirty, onPick }: { dirty: boolean; onPick: (text: string) => void }) {
+  const examples = useMemo(() => environmentExamples(), []);
+  const [asking, setAsking] = useState<{ label: string; text: string }>();
+  const [error, setError] = useState<unknown>();
+  const pick = (label: string, t: string) => (dirty ? setAsking({ label, text: t }) : onPick(t));
+  return (
+    <div className="start-from">
+      <div className="start-from-title">Start from a template</div>
+      <div className="template-grid">
+        {examples.map((x) => (
+          <button key={x.id} type="button" className="template-card" onClick={() => pick(x.id, x.text)}>
+            <span className="template-name mono">{x.id}</span>
+            <span className="template-desc">{x.description}</span>
+          </button>
+        ))}
+      </div>
+      <div className="start-from-files">
+        <span className="muted">Or open your own:</span>
+        <label className="btn btn-secondary btn-small">
+          A YAML file
+          <input type="file" accept=".yaml,.yml" hidden onChange={async (e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (!f) return;
+            setError(undefined);
+            try {
+              const t = await f.text();
+              parseEnvironmentYaml(t);
+              pick(f.name, t);
+            } catch (err) {
+              setError(err);
+            }
+          }} />
+        </label>
+      </div>
+      <ErrorBox error={error} title="This file cannot be opened" />
+      {asking && (
+        <Confirm title={`Start from ${asking.label}?`} confirmLabel="Replace" danger onClose={() => setAsking(undefined)}
+          onConfirm={async () => onPick(asking.text)}>
+          The environment you started is replaced, and your edits are lost.
+        </Confirm>
+      )}
     </div>
   );
 }
