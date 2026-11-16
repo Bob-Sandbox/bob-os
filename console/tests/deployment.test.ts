@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { deploymentBody, emptyForm, isDirty, nameError, previewBody, PREVIEW_NAME, timeZones, utcOffset } from "../src/lib/deployment";
+import { contextError, deploymentBody, emptyForm, formatContext, formOf, isDirty, nameError, previewBody, PREVIEW_NAME, timeZones, utcOffset } from "../src/lib/deployment";
+import type { Deployment } from "../src/lib/api";
 
 const form = (over = {}) => ({ ...emptyForm("America/Chicago"), name: "nightly", cron: " 0 2 * * * ", agent: "hello", message: " Triage. ", ...over });
 
@@ -57,5 +58,41 @@ describe("isDirty", () => {
   it("counts typed text, not the defaults", () => {
     expect(isDirty(emptyForm("UTC"))).toBe(false);
     expect(isDirty({ ...emptyForm("UTC"), message: "x" })).toBe(true);
+  });
+});
+
+describe("context", () => {
+  it("accepts a blank text or a JSON object, and says why anything else is refused", () => {
+    expect(contextError("")).toBeUndefined();
+    expect(contextError(' {"team": "web"} ')).toBeUndefined();
+    expect(contextError("[1, 2]")).toMatch(/must be a JSON object/);
+    expect(contextError('"web"')).toMatch(/must be a JSON object/);
+    expect(contextError("null")).toMatch(/must be a JSON object/);
+    expect(contextError("{team: web}")).toMatch(/^Not valid JSON/);
+  });
+
+  it("formats a valid object and leaves other text alone", () => {
+    expect(formatContext('{"a":1,"b":[true]}')).toBe('{\n  "a": 1,\n  "b": [\n    true\n  ]\n}');
+    expect(formatContext("{oops")).toBe("{oops");
+  });
+
+  it("sends a non-empty object only", () => {
+    expect(deploymentBody(form({ context: '{"team": "web"}' })).context).toEqual({ team: "web" });
+    expect(deploymentBody(form({ context: "{}" })).context).toBeUndefined();
+    expect(deploymentBody(form({ context: "[1]" })).context).toBeUndefined();
+  });
+});
+
+describe("formOf", () => {
+  it("fills the form from a deployment, with its pinned version and its context", () => {
+    const d = {
+      name: "n", description: "D", agent: "hello", agent_version: 1, environment: "py", message: "M",
+      repository: { url: "https://github.com/a/b", ref: "dev", push: "off" }, context: { team: "web" },
+      schedule: { cron: "0 9 * * 1", timezone: "Europe/Berlin" },
+    } as unknown as Deployment;
+    expect(formOf(d)).toEqual({
+      name: "n", cron: "0 9 * * 1", agent: "hello", environment: "py", message: "M", description: "D", timezone: "Europe/Berlin",
+      agentVersion: "1", repo: "https://github.com/a/b", ref: "dev", push: "off", context: '{\n  "team": "web"\n}',
+    });
   });
 });

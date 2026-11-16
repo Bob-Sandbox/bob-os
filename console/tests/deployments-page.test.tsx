@@ -7,7 +7,7 @@ import { CallerContext } from "../src/components/Layout";
 import type { Caller } from "../src/lib/access";
 import { ApiError, type Api, type Deployment, type DeploymentApplyResult, type NewDeployment } from "../src/lib/api";
 import { ApiContext } from "../src/lib/hooks";
-import { Deployments } from "../src/pages/Deployments";
+import { DeploymentDetail, Deployments } from "../src/pages/Deployments";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -29,6 +29,8 @@ function fakeApi(rows: Deployment[], dryRun: (body: NewDeployment) => Deployment
   const list = [...rows];
   const api = {
     deployments: vi.fn(async () => list.map((d) => ({ ...d }))),
+    deployment: vi.fn(async (name: string) => ({ ...list.find((d) => d.name === name)!, upcoming_runs_at: [] })),
+    deploymentRuns: vi.fn(async () => []),
     setDeployment: vi.fn(async (name: string, what: string) => {
       const d = list.find((x) => x.name === name)!;
       d.state = what === "pause" ? "paused" : what === "unpause" ? "active" : "archived";
@@ -40,7 +42,7 @@ function fakeApi(rows: Deployment[], dryRun: (body: NewDeployment) => Deployment
         if (r instanceof Error) throw r;
         return r;
       }
-      const next = dep(body.name, { message: body.message, schedule: { cron: body.schedule.cron, timezone: body.schedule.timezone ?? "UTC" }, agent_version: body.agent_version ?? 2 });
+      const next = dep(body.name, { message: body.message, context: body.context ?? null, schedule: { cron: body.schedule.cron, timezone: body.schedule.timezone ?? "UTC" }, agent_version: body.agent_version ?? 2 });
       const i = list.findIndex((d) => d.name === body.name);
       if (i >= 0) list[i] = next;
       else list.push(next);
@@ -56,11 +58,14 @@ function fakeApi(rows: Deployment[], dryRun: (body: NewDeployment) => Deployment
 let root: Root | undefined;
 let host: HTMLDivElement;
 
-async function render(api: ReturnType<typeof fakeApi>, caller: Caller = ADMIN) {
+async function render(api: ReturnType<typeof fakeApi>, caller: Caller = ADMIN, path = "/deployments") {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  const router = createMemoryRouter([{ path: "*", element: <Deployments /> }], { initialEntries: ["/deployments"] });
+  const router = createMemoryRouter([
+    { path: "/deployments", element: <Deployments /> },
+    { path: "/deployments/:name", element: <DeploymentDetail /> },
+  ], { initialEntries: [path] });
   await act(async () => {
     root!.render(
       <ApiContext.Provider value={api as unknown as Api}>
@@ -208,6 +213,24 @@ describe("the new-deployment panel", () => {
     expect($(".row-fresh").textContent).toContain("every-minute");
   });
 
+  it("checks the context as JSON, blocks Create while it is not an object, and formats it", async () => {
+    const api = await open(fakeApi([]));
+    await type($<HTMLInputElement>("input[placeholder='Enter deployment name']"), "with-context");
+    await type(cron(), "* * * * *");
+    await type($<HTMLTextAreaElement>("textarea[placeholder^='What should Bob do']"), "Go.");
+    const context = $<HTMLTextAreaElement>("#deployment-context");
+    await type(context, "[1, 2]");
+    expect(text()).toContain("must be a JSON object");
+    expect(button("Create").disabled).toBe(true);
+    await type(context, '{"team":"web","n":1}');
+    expect(text()).not.toContain("must be a JSON object");
+    await click(button("Format"));
+    expect(context.value).toBe('{\n  "team": "web",\n  "n": 1\n}');
+    await click(button("Create"));
+    await until(() => !host.querySelector(".side-panel"));
+    expect(api.applyDeployment.mock.calls.at(-1)![0]).toMatchObject({ context: { team: "web", n: 1 } });
+  });
+
   it("asks before it discards edits", async () => {
     await open();
     await type(cron(), "0 * * * *");
@@ -254,6 +277,25 @@ describe("editing a deployment", () => {
     expect(dry).toBe(false);
     expect(body).toMatchObject({ name: "nightly", agent_version: 1, message: "A new plan.", schedule: { cron: "0 9 * * 1-5", timezone: "America/Chicago" } });
     await until(() => api.deployments.mock.calls.length > loads);
+  });
+
+  it("prefills the context, and the deployment's page shows it", async () => {
+    const api = fakeApi([dep("nightly", { context: { team: "web" } })]);
+    await edit(api, "nightly");
+    expect($<HTMLTextAreaElement>("#deployment-context").value).toBe('{\n  "team": "web"\n}');
+    act(() => root?.unmount());
+    host.remove();
+    await render(api, ADMIN, "/deployments/nightly");
+    await until(() => text().includes("Context"));
+    expect(text()).toContain('"team": "web"');
+  });
+
+  it("opens from the deployment's page", async () => {
+    await render(fakeApi([dep("nightly")]), ADMIN, "/deployments/nightly");
+    await until(() => button("Edit"));
+    await click(button("Edit"));
+    await until(() => host.querySelector(".side-panel"));
+    expect($("[role=dialog]").getAttribute("aria-label")).toBe("Edit deployment");
   });
 
   it("tells an admin who is not the owner that they become the owner", async () => {

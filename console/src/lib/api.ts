@@ -404,6 +404,8 @@ export interface Deployment {
   environment: string;
   repository: { url: string; ref?: string; push?: string } | null;
   message: string;
+  /** Keys and values that each run adds to its first message as JSON. */
+  context?: Record<string, unknown> | null;
   schedule: { cron: string; timezone: string };
   state: "active" | "paused" | "archived";
   paused_reason: { type: "manual" | "error"; error?: { code: string; message: string }; run_id?: string } | null;
@@ -424,6 +426,7 @@ export interface NewDeployment {
   repository?: { url: string; ref?: string; push?: string };
   schedule: { cron: string; timezone?: string };
   message: string;
+  context?: Record<string, unknown>;
 }
 
 export interface DeploymentApplyResult {

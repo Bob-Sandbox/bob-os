@@ -232,6 +232,12 @@ export function DeploymentDetail() {
             <div className="card-title">First message</div>
             <pre className="code-block file-text">{d.message}</pre>
           </div>
+          {d.context && (
+            <div className="card">
+              <div className="card-title">Context <span className="muted small">added to each run's first message</span></div>
+              <pre className="code-block">{JSON.stringify(d.context, null, 2)}</pre>
+            </div>
+          )}
           <div className="card">
             <div className="card-title">Runs</div>
             <ErrorBox error={runs.error} title="Cannot load the runs" onRetry={runs.reload} />

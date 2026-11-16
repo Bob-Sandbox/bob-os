@@ -3,7 +3,7 @@ import { useCaller } from "../components/Layout";
 import { Button, Confirm, ErrorBox, Field, Notice, Select } from "../components/ui";
 import { useUnsavedGuard } from "../components/UnsavedGuard";
 import type { Deployment, DeploymentApplyResult } from "../lib/api";
-import { CRON_PRESETS, deploymentBody, emptyForm, formOf, isDirty, nameError, previewBody, timeZones, utcOffset, type DeploymentForm } from "../lib/deployment";
+import { contextError, CRON_PRESETS, deploymentBody, emptyForm, formatContext, formOf, isDirty, nameError, previewBody, timeZones, utcOffset, type DeploymentForm } from "../lib/deployment";
 import { shortDateTime } from "../lib/format";
 import { PUSH_RULES, type PushRule } from "../lib/git";
 import { useAction, useApi, useAsync } from "../lib/hooks";
@@ -81,7 +81,8 @@ export function DeploymentPanel({ editing, onClose, onSaved }: { editing?: Deplo
   }, []);
 
   const badName = nameError(f.name.trim());
-  const canCreate = !action.busy && !!f.name.trim() && !badName && !!f.cron.trim() && !!chosen && !!f.message.trim() && (!editing || dirty);
+  const badContext = contextError(f.context);
+  const canCreate = !action.busy && !!f.name.trim() && !badName && !!f.cron.trim() && !!chosen && !!f.message.trim() && !badContext && (!editing || dirty);
   const creating = useRef(false);
   const create = async () => {
     if (creating.current || !canCreate) return;
@@ -163,6 +164,19 @@ export function DeploymentPanel({ editing, onClose, onSaved }: { editing?: Deplo
         <Field label="Message" hint="The first message of each session that the deployment starts.">
           <textarea rows={5} value={f.message} onChange={(e) => set("message", e.target.value)} placeholder="What should Bob do on each run?" />
         </Field>
+
+        <div className="field">
+          <div className="field-label-row">
+            <label className="field-label" htmlFor="deployment-context">Context (optional)</label>
+            <button type="button" className="link-btn" onClick={() => set("context", formatContext(f.context))}
+              disabled={!f.context.trim() || !!badContext}>Format</button>
+          </div>
+          <textarea id="deployment-context" className="mono" rows={4} value={f.context} onChange={(e) => set("context", e.target.value)}
+            placeholder={'{"key": "value"}'} spellCheck={false} aria-invalid={!!badContext} />
+          {badContext
+            ? <span className="field-hint error-text" role="alert">{badContext}</span>
+            : <span className="field-hint">Added to each run's first message as JSON.</span>}
+        </div>
 
         <Field label="Description (optional)">
           <textarea rows={2} value={f.description} onChange={(e) => set("description", e.target.value)} placeholder="What the deployment is for" />

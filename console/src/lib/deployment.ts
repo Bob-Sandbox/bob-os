@@ -68,12 +68,41 @@ export interface DeploymentForm {
   repo: string;
   ref: string;
   push: PushRule;
+  /** JSON text of an object, or "" for none. */
+  context: string;
 }
 
 export const emptyForm = (timezone: string = browserZone()): DeploymentForm => ({
   name: "", cron: "", agent: "", environment: "default", message: "", description: "", timezone,
-  agentVersion: "", repo: "", ref: "", push: DEFAULT_PUSH,
+  agentVersion: "", repo: "", ref: "", push: DEFAULT_PUSH, context: "",
 });
+
+/** The context as an object, or undefined when the text is blank or not a JSON object. */
+function parseContext(text: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why the context text is not valid, or undefined when it is (or is blank). */
+export function contextError(text: string): string | undefined {
+  if (!text.trim() || parseContext(text)) return undefined;
+  try {
+    JSON.parse(text);
+  } catch (e) {
+    return `Not valid JSON: ${e instanceof Error ? e.message : String(e)}`;
+  }
+  return "The context must be a JSON object, such as {\"key\": \"value\"}.";
+}
+
+/** The context text, indented; the text as it is when it is not a valid object. */
+export function formatContext(text: string): string {
+  const value = parseContext(text);
+  return value ? JSON.stringify(value, null, 2) : text;
+}
 
 /** The form of an existing deployment, for an edit. It keeps the pinned agent version. */
 export function formOf(d: Deployment): DeploymentForm {
@@ -82,10 +111,11 @@ export function formOf(d: Deployment): DeploymentForm {
     name: d.name, cron: d.schedule.cron, agent: d.agent, environment: d.environment, message: d.message,
     description: d.description, timezone: d.schedule.timezone, agentVersion: String(d.agent_version),
     repo: d.repository?.url ?? "", ref: d.repository?.ref ?? "", push,
+    context: d.context ? JSON.stringify(d.context, null, 2) : "",
   };
 }
 
-/** The body of `POST /v1/deployments/apply`. Empty optional fields are left out. */
+/** The body of `POST /v1/deployments/apply`. Empty optional fields, and a context that is not valid, are left out. */
 export function deploymentBody(f: DeploymentForm): NewDeployment {
   const body: NewDeployment = {
     name: f.name.trim(), agent: f.agent, message: f.message.trim(),
@@ -99,6 +129,8 @@ export function deploymentBody(f: DeploymentForm): NewDeployment {
     const ref = f.ref.trim();
     body.repository = { url, ...(ref ? { ref } : {}), push: f.push };
   }
+  const context = parseContext(f.context);
+  if (context && Object.keys(context).length) body.context = context;
   return body;
 }
 
@@ -121,5 +153,5 @@ export function previewBody(f: DeploymentForm): { body: NewDeployment; named: bo
 
 /** Whether the form differs from an empty one (the time zone and push rule do not count). */
 export function isDirty(f: DeploymentForm): boolean {
-  return !!(f.name.trim() || f.cron.trim() || f.message.trim() || f.description.trim() || f.repo.trim() || f.ref.trim());
+  return !!(f.name.trim() || f.cron.trim() || f.message.trim() || f.description.trim() || f.repo.trim() || f.ref.trim() || f.context.trim());
 }
