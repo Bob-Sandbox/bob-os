@@ -1169,6 +1169,11 @@ The safety suite (`e2e/security/`) tests the controls of section 14.2 against a 
 | Turns | Rules, git configuration and hooks that the first turn planted are reset in the second. A changed usage record on the volume cannot pass a limit. |
 | API | Calls without a token, closed AgentOS routes, large bodies, input checks, the sandbox limit. |
 | Git | The token is absent from the turn's environment, `/proc`, the volumes and the engine configuration. Push refusals, and the firewall rule for the proxy's user. |
+| Projects | A key of one project cannot read, change or start anything of another project, on every kind of route. The role rules. A session gets its starter's secret before the project secret, and no other member's secret. Revoked keys, keys of an archived project, and the stored hash of a token. |
+
+The projects group has 108 checks. It was added after release 0.4.1, with the code of section 13, and it has not yet run in the release pipeline. On a stack built from that code, with Podman, the whole suite passed 396 checks with no failure. One run skipped the 10 checks that inspect the firewall helper container, because that container had already ended; a second run of that group passed all of its 48 checks.
+
+The same code was also tested for the upgrade of an existing installation. A stack on the released 0.4.1 server, with an agent, an environment, two secrets and a session, was moved to the new server. The migration ran, the old agent, environment and secrets were in the project `default`, and the old session took a second turn.
 
 ### 17.2 Network isolation under load
 
