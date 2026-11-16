@@ -8,7 +8,8 @@ socket: `docker` reads `DOCKER_HOST`, and for `podman` the manager adds
 not used because a turn needs a bidirectional stdin/stdout stream, which the CLI
 gives with `run -i` and the API only gives through a hijacked attach connection.
 
-Resources, all labelled `io.bobos.sandbox=<prefix>`:
+Resources, all labelled `io.bobos.sandbox=<prefix>`. The containers and volumes of a session
+started with `project=` also carry `io.bobos.project=<project>`:
 
 | Resource | Name | Lifetime |
 |---|---|---|
@@ -75,6 +76,7 @@ LABEL_TURN = "io.bobos.turn"
 LABEL_STARTED = "io.bobos.started"
 LABEL_HOST = "io.bobos.host"
 LABEL_ROLE = "io.bobos.role"
+LABEL_PROJECT = "io.bobos.project"
 WORKSPACE = "/workspace"
 DEFAULT_HOME = "/home/bob"
 DEFAULT_USER = "1000:1000"
@@ -544,8 +546,10 @@ class SandboxManager:
             return policy["name"]
         return self.shared_network
 
-    def labels(self, session_id: str, turn: Optional[int] = None) -> Dict[str, str]:
+    def labels(self, session_id: str, turn: Optional[int] = None, project: Optional[str] = None) -> Dict[str, str]:
         labels = {LABEL_SANDBOX: self.prefix, LABEL_SESSION: session_id}
+        if project:
+            labels[LABEL_PROJECT] = project
         if turn is not None:
             labels.update({LABEL_TURN: str(int(turn)), LABEL_STARTED: str(int(time.time())), LABEL_HOST: self.host_id})
         return labels
@@ -556,6 +560,11 @@ class SandboxManager:
         for key, value in sorted(labels.items()):
             args += ["--label", f"{key}={value}"]
         return args
+
+    @staticmethod
+    def _owner_labels(spec: "TurnSpec") -> Dict[str, str]:
+        """The labels of a helper container: the prefix, the session and its project."""
+        return {k: v for k, v in spec.labels.items() if k in (LABEL_SANDBOX, LABEL_SESSION, LABEL_PROJECT)}
 
     def network_create_args(self, name: str) -> List[str]:
         """A plain bridge. Isolation comes from each container's firewall, not from the network."""
@@ -574,7 +583,7 @@ class SandboxManager:
             "run", "--rm", "--name", f"{spec.name}-egress", "--network", f"container:{infra_name(spec.name)}",
             "--user", "0", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--read-only", "--log-driver", "none",
             "--security-opt", "no-new-privileges", *HELPER_LIMITS, "--pids-limit", "32",
-            "--label", f"{LABEL_SANDBOX}={self.prefix}", "--label", f"{LABEL_SESSION}={spec.session}",
+            *self._label_args(self._owner_labels(spec)),
             self.helper_image or spec.image, PYTHON, "-I", "-m", "bobos_sandbox.egress",
             json.dumps(rules, separators=(",", ":")),
         ]
@@ -586,7 +595,7 @@ class SandboxManager:
             "run", "--rm", "--name", git_name(spec.name), "--network", f"container:{infra_name(spec.name)}",
             "--user", f"{gitproxy.UID}:{gitproxy.UID}", "--cap-drop", "ALL", "--read-only", "--log-driver", "none",
             "--security-opt", "no-new-privileges", *HELPER_LIMITS, "--pids-limit", "64", "--workdir", "/",
-            "--stop-timeout", "2", "--label", f"{LABEL_SANDBOX}={self.prefix}", "--label", f"{LABEL_SESSION}={spec.session}",
+            "--stop-timeout", "2", *self._label_args(self._owner_labels(spec)),
             "--env-file", env_file,
             self.helper_image or spec.image, PYTHON, "-I", "-m", "bobos_sandbox.gitproxy",
             json.dumps(config, separators=(",", ":")),
@@ -603,7 +612,8 @@ class SandboxManager:
         ]
 
     def turn_spec(
-        self, session_id: str, turn: int, image: str, env: Mapping[str, str], network: Optional[Dict[str, Any]] = None
+        self, session_id: str, turn: int, image: str, env: Mapping[str, str], network: Optional[Dict[str, Any]] = None,
+        project: Optional[str] = None,
     ) -> TurnSpec:
         work, home = self.volume_names(session_id)
         names = []
@@ -621,7 +631,7 @@ class SandboxManager:
         return TurnSpec(
             name=self.container_name(session_id, turn), image=image, session=session_id, turn=int(turn),
             work_volume=work, home_volume=home, env_names=sorted(names),
-            labels=self.labels(session_id, turn), network=self.network_name(session_id, turn, network),
+            labels=self.labels(session_id, turn, project), network=self.network_name(session_id, turn, network),
             pid=None,
             user=self.user, home=self.home, cpus=self.cpus, memory_mb=self.memory_mb, pids_limit=self.pids_limit,
             tmp_size=self.tmp_size,
@@ -629,12 +639,13 @@ class SandboxManager:
 
     # ------------------------------------------------------------ volumes
 
-    async def ensure_volumes(self, session_id: str) -> Tuple[str, str]:
+    async def ensure_volumes(self, session_id: str, project: Optional[str] = None) -> Tuple[str, str]:
         names = self.volume_names(session_id)
         for name in names:
             if name in self._volumes:
                 continue
-            code, _, err = await self.engine.run("volume", "create", *self._label_args(self.labels(session_id)), name, check=False)
+            labels = self._label_args(self.labels(session_id, project=project))
+            code, _, err = await self.engine.run("volume", "create", *labels, name, check=False)
             if code != 0 and "exist" not in err.lower():
                 raise EngineError(f"Could not create volume {name}: {err.strip()[:500]}")
             self._volumes.add(name)
@@ -661,7 +672,7 @@ class SandboxManager:
 
     async def start_turn(
         self, session_id: str, turn: int, image: str, env: Mapping[str, str], network: Any = None,
-        max_seconds: float = 7200.0, git: Optional[Mapping[str, Any]] = None,
+        max_seconds: float = 7200.0, git: Optional[Mapping[str, Any]] = None, project: Optional[str] = None,
     ) -> TurnProcess:
         """Start the turn's container behind its firewall.
 
@@ -676,11 +687,13 @@ class SandboxManager:
         `git` (`{"url", "ref"?, "push", "token"?, "username"?, "insecure"?}`): the session's
         repository. In a firewalled turn the git proxy then starts after the firewall and before
         the turn container, with the token; the turn container never gets it.
+
+        `project`: labels the session's containers and volumes with `io.bobos.project`.
         """
         policy = parse_network(network) if network is not None else self.network
-        spec = self.turn_spec(session_id, turn, image, env, policy)
+        spec = self.turn_spec(session_id, turn, image, env, policy, project)
         started = time.monotonic()
-        await self.ensure_volumes(session_id)
+        await self.ensure_volumes(session_id, project)
         # Containers left with these names belong to an earlier, lost attempt of this turn.
         for name in (spec.name, git_name(spec.name), infra_name(spec.name), f"{spec.name}-egress"):
             await self.remove_container(name)
