@@ -21,9 +21,11 @@ describe("deploymentBody", () => {
     expect(deploymentBody(form({ ref: "dev" })).repository).toBeUndefined();
   });
 
-  it("sends an empty cron as schedule: null, a deployment without a schedule", () => {
-    expect(deploymentBody(form({ cron: "  " })).schedule).toBeNull();
-    expect(previewBody(form({ cron: "" })).body.schedule).toBeNull();
+  it("sends an empty cron as a deployment without a schedule, with its time zone unless it is UTC", () => {
+    expect(deploymentBody(form({ cron: "  ", timezone: "UTC" })).schedule).toBeNull();
+    expect(previewBody(form({ cron: "", timezone: "UTC" })).body.schedule).toBeNull();
+    expect(deploymentBody(form({ cron: "  " })).schedule).toEqual({ cron: null, timezone: "America/Chicago" });
+    expect(previewBody(form({ cron: "" })).body.schedule).toEqual({ cron: null, timezone: "America/Chicago" });
   });
 });
 
@@ -109,6 +111,17 @@ describe("formOf", () => {
     const f = formOf(d);
     expect(f.cron).toBe("");
     expect(deploymentBody(f).schedule).toBeNull();
+  });
+
+  it("keeps the time zone of a deployment without a schedule, so that an edit changes nothing in it", () => {
+    const d = {
+      name: "n", description: "", agent: "hello", agent_version: 1, environment: "default", message: "M", repository: null, context: null,
+      schedule: { cron: null, timezone: "America/Chicago" },
+    } as unknown as Deployment;
+    const f = { ...formOf(d), message: "A new plan." };
+    expect(f.timezone).toBe("America/Chicago");
+    // The server stores what get showed: `changes` does not list the schedule.
+    expect(deploymentBody(f).schedule).toEqual(d.schedule);
   });
 
   it("keeps the memory stores with their instructions, and sends them back unchanged", () => {

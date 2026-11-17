@@ -121,12 +121,15 @@ export function formOf(d: Deployment): DeploymentForm {
 
 /**
  * The body of `POST /v1/deployments/apply`. Empty optional fields, and a context that is not
- * valid, are left out. An empty cron is `schedule: null`: a deployment without a schedule.
+ * valid, are left out. An empty cron is a deployment without a schedule: `schedule: null`, or
+ * `{cron: null, timezone}` when the time zone is not the server's default, UTC. So an edit of
+ * another field keeps the time zone, and changes nothing in the schedule.
  */
 export function deploymentBody(f: DeploymentForm): NewDeployment {
+  const cron = f.cron.trim();
   const body: NewDeployment = {
     name: f.name.trim(), agent: f.agent, message: f.message.trim(),
-    schedule: f.cron.trim() ? { cron: f.cron.trim(), timezone: f.timezone } : null,
+    schedule: cron ? { cron, timezone: f.timezone } : f.timezone && f.timezone !== "UTC" ? { cron: null, timezone: f.timezone } : null,
   };
   if (f.description.trim()) body.description = f.description.trim();
   if (f.environment && f.environment !== "default") body.environment = f.environment;

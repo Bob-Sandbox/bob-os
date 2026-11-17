@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CallerContext } from "../src/components/Layout";
 import type { Caller } from "../src/lib/access";
 import { ApiError, type Api, type Deployment, type DeploymentApplyResult, type NewDeployment } from "../src/lib/api";
+import { browserZone } from "../src/lib/deployment";
 import { ApiContext } from "../src/lib/hooks";
 import { DeploymentDetail, Deployments } from "../src/pages/Deployments";
 
@@ -270,16 +271,18 @@ describe("the new-deployment panel", () => {
     await type($<HTMLInputElement>("input[placeholder='Enter deployment name']"), "on-demand");
     await type($<HTMLTextAreaElement>("textarea[placeholder^='What should Bob do']"), "Say hello.");
     expect(text()).toContain("No schedule");
+    // The form's time zone is the browser's: kept unless it is UTC, the server's default.
+    const none = browserZone() === "UTC" ? null : { cron: null, timezone: browserZone() };
     await until(() => api.applyDeployment.mock.calls.length > 0);
     const [preview, dry] = api.applyDeployment.mock.calls.at(-1)!;
-    expect([preview.schedule, dry]).toEqual([null, true]);
+    expect([preview.schedule, dry]).toEqual([none, true]);
     expect(text()).not.toContain("Next runs");
     expect(button("Create").disabled).toBe(false);
     await click(button("Create"));
     await until(() => !host.querySelector(".side-panel"));
     const [body, saved] = api.applyDeployment.mock.calls.at(-1)!;
     expect(saved).toBe(false);
-    expect(body).toMatchObject({ name: "on-demand", message: "Say hello.", schedule: null });
+    expect(body).toMatchObject({ name: "on-demand", message: "Say hello.", schedule: none });
     await until(() => host.querySelector(".row-fresh"));
     expect($(".row-fresh").textContent).toContain("No schedule");
   });
@@ -334,7 +337,8 @@ describe("editing a deployment", () => {
   });
 
   it("edits a deployment without a schedule, and clears the cron of one with a schedule", async () => {
-    const api = fakeApi([dep("on-demand", { schedule: { cron: null, timezone: "UTC" } }), dep("nightly")], (b) => created({ name: b.name, action: "update", changes: ["message"] }));
+    const api = fakeApi([dep("on-demand", { schedule: { cron: null, timezone: "UTC" } }), dep("chicago", { schedule: { cron: null, timezone: "America/Chicago" } }), dep("nightly")],
+      (b) => created({ name: b.name, action: "update", changes: ["message"] }));
     await edit(api, "on-demand");
     expect($<HTMLInputElement>("input[placeholder^='e.g., 0 * * * *']").value).toBe("");
     await type(message(), "A new plan.");
@@ -342,6 +346,14 @@ describe("editing a deployment", () => {
     await click(button("Save"));
     await until(() => !host.querySelector(".side-panel"));
     expect(api.applyDeployment.mock.calls.at(-1)![0]).toMatchObject({ name: "on-demand", message: "A new plan.", schedule: null });
+    // A time zone other than UTC is sent back as it is, so that the schedule does not change.
+    await click($("[aria-label='Edit chicago']"));
+    await until(() => host.querySelector(".side-panel"));
+    await type(message(), "A new plan.");
+    await until(() => text().includes("Save changes: message."));
+    await click(button("Save"));
+    await until(() => !host.querySelector(".side-panel"));
+    expect(api.applyDeployment.mock.calls.at(-1)![0]).toMatchObject({ name: "chicago", message: "A new plan.", schedule: { cron: null, timezone: "America/Chicago" } });
     await click($("[aria-label='Edit nightly']"));
     await until(() => host.querySelector(".side-panel"));
     await type($<HTMLInputElement>("input[placeholder^='e.g., 0 * * * *']"), "");
@@ -349,7 +361,7 @@ describe("editing a deployment", () => {
     expect(button("Save").disabled).toBe(false);
     await click(button("Save"));
     await until(() => !host.querySelector(".side-panel"));
-    expect(api.applyDeployment.mock.calls.at(-1)![0]).toMatchObject({ name: "nightly", schedule: null });
+    expect(api.applyDeployment.mock.calls.at(-1)![0]).toMatchObject({ name: "nightly", schedule: { cron: null, timezone: "America/Chicago" } });
   });
 
   it("prefills the context, and the deployment's page shows it", async () => {

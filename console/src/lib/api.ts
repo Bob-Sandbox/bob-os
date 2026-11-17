@@ -475,8 +475,8 @@ export interface NewDeployment {
   agent_version?: number;
   environment?: string;
   repository?: { url: string; ref?: string; push?: string };
-  /** null: no schedule. */
-  schedule: { cron: string; timezone?: string } | null;
+  /** null, or a null cron: no schedule. */
+  schedule: { cron: string | null; timezone?: string } | null;
   message: string;
   context?: Record<string, unknown>;
   memory_stores?: MemoryAttachmentInput[];
