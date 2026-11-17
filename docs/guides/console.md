@@ -20,7 +20,7 @@ Without the CLI, open `<server-url>/console/` and paste the token when the conso
 
 The status bar at the bottom shows, from left to right: the health of the server, its version, the project, who you are (your member name and role, or `installation key`), the stack, and the sandbox backend. Each item has an icon and a tooltip. With an admin key or the installation key, a click on the project opens the list of projects, and you switch the project there.
 
-Every table shows 25 rows a page. The header row stays in place while the rows scroll, and the arrows below the table move between pages. A table is as tall as its rows. On the list pages (Sessions, Agents, Environments, Deployments, Memory, Members) a long table stops at the bottom of the window, and only its rows scroll. The arrows appear only when there is more than one page. To scroll with the keyboard, click the table or move to it with Tab, then use the arrow keys or Page Up and Page Down.
+Every table shows 25 rows a page. The header row stays in place while the rows scroll, and the arrows below the table move between pages. A table is as tall as its rows. On the list pages (Sessions, Agents, Environments, Deployments, Memory, Members) a long table stops at the bottom of the window, and only its rows scroll. The arrows appear only when there is more than one page. A list page remembers its page and how far you scrolled, and the Sessions page also remembers its filters: open a row, go back, and you are where you were. This lasts as long as the browser tab. To scroll with the keyboard, click the table or move to it with Tab, then use the arrow keys or Page Up and Page Down.
 
 ## Home
 

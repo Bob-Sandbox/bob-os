@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { readPlace, tableKey, writeKept, type TablePlace } from "../lib/kept";
 import { PAGE_SIZE, pageOf } from "../lib/paging";
+import { useCaller } from "./Layout";
 
 /**
  * Every table of the console: a card as tall as its rows, whose body scrolls under a pinned
@@ -16,9 +18,13 @@ import { PAGE_SIZE, pageOf } from "../lib/paging";
  * - `bar` sits in the card above the table; `before` are rows above the paged rows (a draft
  *   row); `empty` is shown in the card when there are no items and no `before`.
  * - The scroll area can take the keyboard focus (arrow keys, Page Up and Down), with a focus ring.
+ * - `id`: the table keeps its page and its rows' scroll offset for the project in sessionStorage
+ *   (`bobos.console.table.<project>.<id>`), so going to a row and back lands at the same place.
+ *   A kept place made for another `pageKey` is not used. The scroll offset is set again once the
+ *   rows are there; a list that got shorter shows its last page.
  */
 export function ScrollTable<T>({
-  items, head, row, label, pageSize = PAGE_SIZE, pageKey, className, bar, before, empty, fill = true,
+  items, head, row, label, pageSize = PAGE_SIZE, pageKey, className, bar, before, empty, fill = true, id,
 }: {
   items: readonly T[];
   head: ReactNode;
@@ -31,21 +37,49 @@ export function ScrollTable<T>({
   before?: ReactNode;
   empty?: ReactNode;
   fill?: boolean;
+  id?: string;
 }) {
-  const [wanted, setWanted] = useState(0);
+  const project = useCaller().project;
+  const key = id ? tableKey(project, id) : undefined;
+  const filters = JSON.stringify(pageKey ?? null);
+  // Where the table was, if it was there for the same filters.
+  const [kept] = useState<TablePlace | undefined>(() => {
+    const place = key ? readPlace(key) : undefined;
+    return place && place.filters === filters ? place : undefined;
+  });
+  const [wanted, setWanted] = useState(kept?.page ?? 0);
   const scroll = useRef<HTMLDivElement>(null);
-  const first = useRef(true);
-  useEffect(() => {
-    if (first.current) {
-      first.current = false;
-      return;
-    }
-    setWanted(0);
-  }, [pageKey]);
+  const restore = useRef<number | undefined>(kept?.top || undefined);
+  // The filters the table shows; compared by value, so a re-run of the effect (StrictMode) or a
+  // refresh with the same filters keeps the page.
+  const shownFilters = useRef(filters);
   const { items: shown, page, pages } = pageOf(items, wanted, pageSize);
+  const save = (at: number, top: number) => {
+    if (key) writeKept(key, { page: at, top, filters } satisfies TablePlace);
+  };
+  useEffect(() => {
+    if (shownFilters.current === filters) return;
+    shownFilters.current = filters;
+    // Other filters: another list, from its first page and its top.
+    setWanted(0);
+    restore.current = undefined;
+    if (scroll.current) scroll.current.scrollTop = 0;
+    save(0, 0);
+  }, [filters]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The kept scroll offset, once the rows are there.
+  useLayoutEffect(() => {
+    if (restore.current === undefined || !scroll.current || shown.length === 0) return;
+    scroll.current.scrollTop = restore.current;
+    restore.current = undefined;
+  });
   const go = (to: number) => {
     setWanted(to);
+    restore.current = undefined;
     if (scroll.current) scroll.current.scrollTop = 0;
+    save(to, 0);
+  };
+  const scrolled = () => {
+    if (restore.current === undefined && scroll.current) save(page, Math.round(scroll.current.scrollTop));
   };
   const nothing = items.length === 0 && !before;
   return (
@@ -54,7 +88,7 @@ export function ScrollTable<T>({
       {nothing && empty !== undefined ? (
         <div className="table-bar-body">{empty}</div>
       ) : (
-        <div className="table-scroll" ref={scroll} tabIndex={0} role="region" aria-label={label}>
+        <div className="table-scroll" ref={scroll} tabIndex={0} role="region" aria-label={label} onScroll={key ? scrolled : undefined}>
           <table className={`table${className ? ` ${className}` : ""}`}>
             <thead>{head}</thead>
             <tbody>

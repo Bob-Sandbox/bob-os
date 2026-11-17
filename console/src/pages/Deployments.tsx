@@ -99,6 +99,7 @@ export function Deployments() {
           ) : (
             <ScrollTable
               label="Deployments"
+              id="deployments"
               items={deps.error && !rows.length ? [] : rows}
               className="table-compact"
               pageKey={showArchived}

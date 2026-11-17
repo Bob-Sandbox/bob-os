@@ -9,6 +9,7 @@ import { ago, money, sessionStatus, shortId } from "../lib/format";
 import { DEFAULT_PUSH, hasGitToken, newSessionBody, PUSH_RULES, type PushRule } from "../lib/git";
 import { useAction, useApi, useAsync } from "../lib/hooks";
 import { loadExpanded, saveExpanded, toggled } from "../lib/expanded";
+import { readKept, writeKept } from "../lib/kept";
 import { sessionTree, visibleRows, type SessionNode, type SessionRow } from "../lib/sessionTree";
 import { ScrollTable } from "../components/ScrollTable";
 
@@ -25,9 +26,9 @@ const STATES = [
  * parent session (sessionTree): a parent row has a chevron that shows or hides its forks, and a
  * parent with its forks is one row for paging, so a group never splits across pages.
  */
-export function SessionTable({ sessions, showAgent = true, expanded, onToggle, pageKey, fill = true }: {
+export function SessionTable({ sessions, showAgent = true, expanded, onToggle, pageKey, fill = true, tableId }: {
   sessions: Session[]; showAgent?: boolean; expanded?: ReadonlySet<string>; onToggle?: (id: string) => void;
-  pageKey?: unknown; fill?: boolean;
+  pageKey?: unknown; fill?: boolean; tableId?: string;
 }) {
   const showStarter = hasMembers(useCaller());
   const tree = expanded !== undefined && onToggle !== undefined;
@@ -75,6 +76,7 @@ export function SessionTable({ sessions, showAgent = true, expanded, onToggle, p
   return (
     <ScrollTable
       label="Sessions"
+      id={tableId}
       items={groups}
       pageKey={pageKey}
       fill={fill}
@@ -94,16 +96,42 @@ export function SessionTable({ sessions, showAgent = true, expanded, onToggle, p
   );
 }
 
+/** The filters of the Sessions page, in its URL and kept for the project in sessionStorage. */
+const FILTERS = ["agent", "state", "limit", "mine"] as const;
+const filtersKey = (project: string) => `bobos.console.sessions.filters.${project}`;
+
 export function Sessions() {
   const api = useApi();
-  const [params, setParams] = useSearchParams();
+  const [urlParams, setParams] = useSearchParams();
+  const caller = useCaller();
+  // A plain /sessions (the menu link) gets the filters this tab had, so the kept page of the
+  // table is a page of the same list. Only when the page opens: clearing the filters later stays clear.
+  const opening = useRef(true);
+  const [kept] = useState(() => {
+    if (FILTERS.some((k) => urlParams.has(k))) return undefined;
+    const v = readKept(filtersKey(caller.project));
+    if (!v || typeof v !== "object") return undefined;
+    const next = new URLSearchParams(urlParams);
+    for (const k of FILTERS) {
+      const x = (v as Record<string, unknown>)[k];
+      if (typeof x === "string" && x) next.set(k, x);
+    }
+    return FILTERS.some((k) => next.has(k)) ? next : undefined;
+  });
+  const params = opening.current && kept ? kept : urlParams;
+  useEffect(() => {
+    if (opening.current && kept) setParams(kept, { replace: true });
+    opening.current = false;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const agent = params.get("agent") ?? "";
   const rawState = params.get("state") ?? "";
   const state = STATES.some((s) => s.id === rawState) ? rawState : ""; // an unknown state in the URL is ignored
   const limit = Number(params.get("limit") ?? 100) || 100;
-  const caller = useCaller();
   const members = hasMembers(caller);
   const mine = members && params.get("mine") === "1";
+  useEffect(() => {
+    writeKept(filtersKey(caller.project), Object.fromEntries(FILTERS.map((k) => [k, params.get(k) ?? ""])));
+  }, [caller.project, params]);
   const [creating, setCreating] = useState(params.get("new") === "1");
   // The sessions whose forks are shown: kept for the project in sessionStorage, so the choice
   // outlives the 3-second refresh, opening a session and coming back, and a reload of the tab.
@@ -163,7 +191,7 @@ export function Sessions() {
       {sessions.loading ? (
         <Loading label="Loading sessions" />
       ) : rows.length ? (
-        <SessionTable sessions={rows} expanded={expanded} onToggle={toggle} pageKey={`${agent}|${state}|${limit}|${mine}`} />
+        <SessionTable sessions={rows} expanded={expanded} onToggle={toggle} pageKey={`${agent}|${state}|${limit}|${mine}`} tableId="sessions" />
       ) : (
         !sessions.error && (
           <Empty title={agent || state || mine ? "No sessions match the filters" : "No sessions yet"}>

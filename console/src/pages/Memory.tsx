@@ -105,6 +105,7 @@ export function MemoryStores() {
           {stores.loading ? <Loading label="Loading memory stores" /> : rows.length ? (
             <ScrollTable
               label="Memory stores"
+              id="memory-stores"
               pageKey={`${query}|${created}|${status}`}
               items={rows}
               className="table-compact memory-table"

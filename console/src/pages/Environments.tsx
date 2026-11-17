@@ -37,6 +37,7 @@ export function Environments() {
       {envs.loading ? <Loading label="Loading environments" /> : rows.length ? (
         <ScrollTable
           label="Environments"
+          id="environments"
           pageKey={showArchived}
           items={rows}
           head={<tr><th>Environment</th><th>Status</th><th>Image</th><th>Updated</th></tr>}

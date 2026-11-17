@@ -28,6 +28,7 @@ export function Members() {
       {keys.loading ? <Loading /> : list.length ? (
         <ScrollTable
           label="Keys"
+          id="members"
           items={list}
           head={<tr><th>Name</th><th>Role</th><th>Prefix</th><th>Created</th><th>Last used</th><th>Status</th><th /></tr>}
           row={(k) => (

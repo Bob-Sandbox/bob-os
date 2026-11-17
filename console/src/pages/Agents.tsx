@@ -30,6 +30,7 @@ export function Agents() {
       {agents.loading ? <Loading label="Loading agents" /> : rows.length ? (
         <ScrollTable
           label="Agents"
+          id="agents"
           pageKey={showArchived}
           items={rows}
           head={<tr><th>Agent</th><th>Description</th><th className="num">Version</th><th>Updated</th></tr>}
