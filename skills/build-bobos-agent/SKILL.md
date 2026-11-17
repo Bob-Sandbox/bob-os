@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires the bobos CLI (Node.js 22 or later) and a Bob OS server.
 metadata:
   author: Bob-Sandbox
-allowed-tools: Bash(bobos:*) Read Write Edit
+allowed-tools: Bash(bobos:*) Bash(jq:*) Read Write Edit
 ---
 
 # Build a Bob OS agent
@@ -61,11 +61,13 @@ Start from [assets/agent.md](assets/agent.md). Every header key, the file rules 
 
 ## Workflow: create or change an agent
 
+**Output.** Read every `bobos` result as JSON: add `-o json`, or `--json <fields>` for top-level fields, and parse nested values with `jq`. Never read results with `-o wide` or `-o table`. Show the user a readable view, not JSON: a Markdown table for a list, a short key-value list for one object. The use-bobos skill has the full rules (see "Show results to the user").
+
 Copy this checklist and track it:
 
 ```text
 - [ ] 1. Write or edit the folder (start from assets/agent.md)
-- [ ] 2. Dry run: bobos apply <folder> --dry-run -o wide
+- [ ] 2. Dry run: bobos apply <folder> --dry-run -o json
 - [ ] 3. Fix every error and read every warning; repeat step 2 until clean
 - [ ] 4. Show the plan to the user; apply: bobos apply <folder> --yes
 - [ ] 5. Make sure every secret in `secrets` is in the vault (the user stores missing ones)
@@ -77,14 +79,14 @@ Copy this checklist and track it:
 **Dry run.** The dry run sends the definition to the server, which checks it fully and changes nothing:
 
 ```bash
-bobos apply my-reviewer --dry-run -o wide
+bobos apply my-reviewer --dry-run -o json | jq -c '.plan[] | {kind, name, action, changes, warnings}'
 ```
 
-```text
-+ agent my-reviewer (create)
+```json
+{"kind":"agent","name":"my-reviewer","action":"create","changes":["name","description","instructions"],"warnings":[]}
 ```
 
-`+` is create, `~` is update with the changed parts, `=` is unchanged. Without `-o wide`, the output is JSON: `{"dry_run": true, "plan": [{"kind", "name", "action", "changes", "version", "warnings"}]}`. An error prints `Error: agent <name> (<path>): <message>` and exits with code 1. Find the message in the validation error table of [references/agent-manifest.md](references/agent-manifest.md).
+The output is `{"dry_run": true, "plan": [{"kind", "name", "action", "changes", "version", "warnings"}]}`. `action` is `create`, `update` or `unchanged`; `changes` names the changed parts. Show the user the plan as a table of kind, name, action and changes, with every warning. An error prints `Error: agent <name> (<path>): <message>` and exits with code 1. Find the message in the validation error table of [references/agent-manifest.md](references/agent-manifest.md).
 
 **Apply.** Without a terminal, `bobos apply` needs `--yes`. Each real change makes a new version; an apply without changes makes none.
 
@@ -103,8 +105,9 @@ Success: Updated agent my-reviewer version 2
 bobos sessions start my-reviewer --repo https://github.com/octocat/Hello-World \
     --message "Review the most recent commit" --json id
 bobos sessions connect sesn_df958710ef114d35bb85453a < /dev/null
-bobos sessions events sesn_df958710ef114d35bb85453a -o wide
-bobos sessions result sesn_df958710ef114d35bb85453a -o wide
+bobos sessions events sesn_df958710ef114d35bb85453a -o json \
+    | jq -c '.events[] | select(.type == "agent.tool_call" or .type == "session.error") | {seq, type, data}'
+bobos sessions result sesn_df958710ef114d35bb85453a -o json | jq '{answer, files: .workspace.changed_files}'
 ```
 
 `bobos sessions connect` with stdin closed returns when the turn ends or an approval waits, always with exit code 0. Then check `bobos sessions get <id> --json state,reason,pending_approvals`. To wait without the event log, `bobos sessions wait <id> --timeout 10m` gives the outcome in its exit code: 0 completed, 3 awaiting approval, 4 another end, 5 timed out. In the events, look for a tool call that loads each skill, one that starts each subagent, and hook refusals. Ask the user before you answer an approval. The use-bobos skill has the full session workflow.
@@ -145,13 +148,13 @@ Workflow:
 
 ```text
 - [ ] 1. Write the YAML file
-- [ ] 2. Dry run: bobos apply node-tools.yaml --dry-run -o wide
+- [ ] 2. Dry run: bobos apply node-tools.yaml --dry-run -o json
 - [ ] 3. Apply and wait for the image: bobos apply node-tools.yaml --yes --wait
 - [ ] 4. If the build fails, read the build log, fix the file, apply again
 - [ ] 5. Test: start a session with --env node-tools
 ```
 
-With `--wait`, a failed build exits with code 1 and prints the end of the build log. `bobos environments get node-tools -o wide` shows the status and the full log. A session can use an environment only when its status is `ready`. Each turn uses the environment as it is at that moment, so a change applies to the next turn of every session that uses it.
+With `--wait`, a failed build exits with code 1 and prints the end of the build log. `bobos environments get node-tools -o json | jq '{status, build_log}'` gives the status and, for a failed build, the full log. A session can use an environment only when its status is `ready`. Each turn uses the environment as it is at that moment, so a change applies to the next turn of every session that uses it.
 
 ## Agents that use a memory store
 

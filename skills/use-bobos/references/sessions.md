@@ -38,7 +38,7 @@ On the first turn, the sandbox clones the repository into `/workspace/repository
 | `idle` | `limit` | `max_turns` or `max_cost` of the agent is used up for the whole session. A new message ends at once. Start a new session, or fork this one: a fork's usage starts at zero. |
 | `idle` | `interrupted` | Someone stopped the turn, or an operator stopped the sandbox. Send a message to continue. |
 | `idle` | `restarted` | Someone ran `bobos sessions restart`. Send a message to continue. |
-| `idle` | `error` | The turn failed, or the server restarted during the turn. `bobos sessions events <id> -o wide` shows the error line (it starts with `!`). Send a message to try again. When the turn failed on the server, its run was cancelled and its sandbox removed; the workspace stays. |
+| `idle` | `error` | The turn failed, or the server restarted during the turn. `bobos sessions events <id> -o json | jq '.events[] | select(.type == "session.error") | .data.message'` gives the error. Send a message to try again. When the turn failed on the server, its run was cancelled and its sandbox removed; the workspace stays. |
 | `ended` | `archived` | Closed for good. Events and result stay readable. |
 
 ## Wait for the outcome
@@ -73,8 +73,7 @@ A wait changes nothing, so a repeat after a lost answer or a timeout is safe. Ag
 
 An agent with `approval: ask` (the default) stops before an action that Bob wants approved. The approval waits until someone answers. If the server restarts while an approval waits, the session becomes `idle (error)`; send a message to continue.
 
-- `bobos sessions get <id> -o wide` prints one line per waiting approval: `approval apr_<id>: <tool> <input as JSON>`.
-- `bobos sessions get <id> --json pending_approvals` gives the same as JSON.
+- `bobos sessions get <id> --json pending_approvals` lists each waiting approval with its `id`, `tool` and `input`. Show the user the tool and its input in a readable form, such as the command in a code block.
 - `bobos sessions approve <id> <approval-id>` allows. `bobos sessions deny <id> <approval-id>` refuses; Bob continues without that action.
 - `Approval <id> is not pending on this session` means that someone already answered, or the turn ended.
 
@@ -99,7 +98,7 @@ An approved command runs with Bob's rights, secrets and network. Approval contro
 | `repository.pushed`, `repository.push_refused`, `repository.pull_request` | Pushes, refused pushes and pull requests. |
 | `memory.updated`, `memory.refused`, `memory.conflict` | Changes to an attached memory store that Bob OS saved, refused, or dropped because the store changed first. See [memory.md](memory.md#events). |
 
-`-o wide` renders the log as readable lines. `--follow` keeps the stream open and never returns by itself; do not use it from an agent.
+Filter the log with `jq` instead of reading all of it: `jq -c '.events[] | select(.type == "agent.message") | .data.text'` gives Bob's messages. In a terminal, the CLI shows the log as readable lines. `--follow` keeps the stream open and never returns by itself; do not use it from an agent.
 
 ## Results and patches
 

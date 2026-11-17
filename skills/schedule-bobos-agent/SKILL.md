@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires the bobos CLI (Node.js 22 or later) and a Bob OS server that supports deployments.
 metadata:
   author: Bob-Sandbox
-allowed-tools: Bash(bobos:*) Read Write Edit
+allowed-tools: Bash(bobos:*) Bash(jq:*) Read Write Edit
 ---
 
 # Schedule a Bob OS agent
@@ -52,28 +52,30 @@ Start from [assets/deployment.md](assets/deployment.md). Every field and rule is
 
 ## Workflow: create or change a deployment
 
+**Output.** Read every `bobos` result as JSON: add `-o json`, or `--json <fields>` for top-level fields, and parse nested values with `jq`. Never read results with `-o wide` or `-o table`. Show the user a readable view, not JSON: a Markdown table for a list, a short key-value list for one object. The use-bobos skill has the full rules (see "Show results to the user").
+
 Copy this checklist and track it:
 
 ```text
 - [ ] 1. The agent exists and is not archived: bobos agents list
 - [ ] 2. The owner's BOB_API_KEY (and GIT_TOKEN for a private repository) is in the vault
 - [ ] 3. Write deployments/<name>.md
-- [ ] 4. Dry run: bobos apply <path> --dry-run -o wide; fix errors, read warnings
+- [ ] 4. Dry run: bobos apply <path> --dry-run -o json; fix errors, read warnings
 - [ ] 5. Show the plan to the user; apply: bobos apply <path> --yes
-- [ ] 6. Check the fire times (none without a schedule): bobos deployments get <name> -o wide
+- [ ] 6. Check the fire times (none without a schedule): bobos deployments get <name> -o json
 - [ ] 7. Test now (with the user's consent): bobos deployments run <name>
 - [ ] 8. Wait for the session and read its result (use-bobos skill)
-- [ ] 9. Check the runs: bobos deployments runs <name> -o wide
+- [ ] 9. Check the runs: bobos deployments runs <name> -o json
 ```
 
 **Dry run.** It changes nothing. A missing agent or environment is only a warning in the dry run, but the real apply then fails. Treat such a warning as an error unless the same apply creates that agent.
 
 ```bash
-bobos apply deployments/weekday-hello.md --dry-run -o wide
+bobos apply deployments/weekday-hello.md --dry-run -o json | jq -c '.plan[] | {kind, name, action, warnings}'
 ```
 
-```text
-+ deployment weekday-hello (create)
+```json
+{"kind":"deployment","name":"weekday-hello","action":"create","warnings":[]}
 ```
 
 **Apply.** `bobos apply` takes a single file, a `deployments` folder, or a project folder with the agent and its deployments; it applies memory stores, environments and agents before deployments. `bobos deployments apply <path>` applies only the deployment files at the path, with the same `--dry-run` and `--yes`.
@@ -133,16 +135,16 @@ The input rules, the replay cases, `--retry` and the rules for input from outsid
 | `bobos deployments unpause <name>` | Runs again from the next fire time. Missed firings are not made up. |
 | `bobos deployments archive <name>` | Stops it for good. It cannot be unpaused, run or applied again, and its name stays taken. |
 
-Pause, unpause, run now and archive need the owner or an admin. Only the owner can send messages to a deployment's sessions. Without a terminal, output is JSON; add `-o wide` to read it, or `--json name,state,next_run_at` for some fields.
+Pause, unpause, run now and archive need the owner or an admin. Only the owner can send messages to a deployment's sessions. Read the output as JSON: `-o json`, or `--json name,state,next_run_at` for some fields.
 
 ## When a run fails or a session waits
 
-1. `bobos deployments list -o wide`: a deployment that paused itself shows `paused (<code>)`.
-2. `bobos deployments runs <name> --failed -o wide`: each failed run shows `<code>: <message>`. As JSON, `error.retryable: true` marks an error that can pass by itself, such as a full server: the same run can be started again later.
+1. `bobos deployments list -o json | jq '.deployments[] | select(.paused_reason) | {name, state, paused_reason}'`: a deployment that paused itself has `paused_reason.type` `error`, with the code in `paused_reason.error.code`.
+2. `bobos deployments runs <name> --failed -o json | jq '.runs[] | {id, scheduled_at, error}'`: each failed run has `error.code` and `error.message`. `error.retryable: true` marks an error that can pass by itself, such as a full server: the same run can be started again later.
 3. Fix the cause (see [references/runs-and-failures.md](references/runs-and-failures.md)), then ask the user before `bobos deployments unpause <name>`. A self-paused deployment stays paused until then.
-4. For a run that started, read its session: `bobos sessions result <session-id> -o wide`.
+4. For a run that started, read its session: `bobos sessions result <session-id> -o json`.
 
-An agent with `approval: ask` stops before actions that need approval, and nobody watches a scheduled session. The session waits `idle (awaiting_approval)` until the owner or an admin answers. `bobos status -o wide` counts the sessions that await approval. For a deployment that must finish alone, the agent needs `approval: auto` (build-bobos-agent skill); tell the user what that means.
+An agent with `approval: ask` stops before actions that need approval, and nobody watches a scheduled session. The session waits `idle (awaiting_approval)` until the owner or an admin answers. `bobos status -o json | jq '.sessions.awaiting_approval'` counts the sessions that await approval. For a deployment that must finish alone, the agent needs `approval: auto` (build-bobos-agent skill); tell the user what that means.
 
 ## The console
 

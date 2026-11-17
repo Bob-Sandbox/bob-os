@@ -46,7 +46,7 @@ Contents: starting the stack, connecting, permissions, sessions, memory stores, 
 | `Secrets not in the vault: <NAME>.` | The agent or environment names a missing secret. The user runs `bobos secrets set <NAME>`. |
 | `Environment '<name>' is building` or `is failed` (`environment_not_ready`) | Only a `ready` environment can be used. `bobos environments get <name>` shows the status and the build log. |
 | `environment_archived` | The environment was archived. Apply its file again, or use another environment. |
-| Session is `idle (error)` | `bobos sessions events <id> -o wide` shows the error line, which starts with `!`. Send a message to try again; the workspace is kept. `Invalid or expired API key` means the user must set `BOB_API_KEY` again. |
+| Session is `idle (error)` | `bobos sessions events <id> -o json | jq '.events[] | select(.type == "session.error") | .data.message'` gives the error. Send a message to try again; the workspace is kept. `Invalid or expired API key` means the user must set `BOB_API_KEY` again. |
 | `Bob could not resume this session's conversation` | Bob lost or still locks its conversation. Send the next message: it starts a new Bob conversation in the same workspace. Bob does not remember the earlier turns; files and branch are unchanged. |
 | Stop reason `cancelled` and nobody interrupted | The sandbox stopped the turn, often because the machine is short of memory. The warning is under the `turn.completed` line. Run fewer sessions at once, or give the machine more memory. |
 | `�` in a tool result or a message | The text had a NUL character (binary output, `/proc/<pid>/cmdline`, `find -print0`). The database cannot store a NUL, so Bob OS shows `�` in its place. Nothing to fix. |

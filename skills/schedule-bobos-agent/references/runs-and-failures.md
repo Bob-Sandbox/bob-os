@@ -125,7 +125,7 @@ These rules do not protect the owner's Bob API key: it is in every sandbox, and 
 
 ## Approvals in scheduled sessions
 
-With `approval: ask`, a scheduled session that needs an approval waits `idle (awaiting_approval)` until the owner or an admin answers. Nothing reminds anyone. Find these sessions with `bobos status -o wide` (the count) and `bobos sessions list --state idle -o wide`, then `bobos sessions get <session-id>` for the request. `bobos sessions wait <session-id>` and `bobos deployments run --wait` exit with code 3 for such a session. Ask the user for each decision. For a deployment that must finish alone, the agent needs `approval: auto`, which lets Bob act without a person.
+With `approval: ask`, a scheduled session that needs an approval waits `idle (awaiting_approval)` until the owner or an admin answers. Nothing reminds anyone. Find these sessions with `bobos status -o json` (`sessions.awaiting_approval` is the count) and `bobos sessions list --state idle -o json | jq '.sessions[] | select(.reason == "awaiting_approval") | {id, agent, pending_approvals}'`, then `bobos sessions get <session-id> --json pending_approvals` for the request. `bobos sessions wait <session-id>` and `bobos deployments run --wait` exit with code 3 for such a session. Ask the user for each decision. For a deployment that must finish alone, the agent needs `approval: auto`, which lets Bob act without a person.
 
 ## Who can do what
 

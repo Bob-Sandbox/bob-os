@@ -18,7 +18,7 @@ description: Conventions and lessons that agents learn about our repositories. K
 ```
 
 ```bash
-bobos apply memory/team-notes.yaml --dry-run -o wide
+bobos apply memory/team-notes.yaml --dry-run -o json
 bobos apply memory/team-notes.yaml --yes
 ```
 
@@ -45,10 +45,10 @@ The file must be in a folder named `memory`; otherwise `bobos apply` reads a `.y
 ```bash
 bobos memory import team-notes ./notes
 bobos memory put team-notes /conventions/testing.md --file testing.md
-bobos memory ls team-notes --depth 1 -o wide
+bobos memory ls team-notes --depth 1 -o json
 ```
 
-With `-o wide`, they report:
+`import` and `put` report on stderr:
 
 ```text
 Success: Imported 3 memories into team-notes.
@@ -92,7 +92,7 @@ Git excludes `.bobos/memory/`. Memory files never go into the session branch, th
 
 ## Events
 
-| Type | `data` | Line in `-o wide` |
+| Type | `data` | Line in a terminal |
 |---|---|---|
 | `memory.updated` | `store`, `created`, `updated`, `deleted` (lists of paths) | `· memory team-notes: created /a.md; updated /b.md` |
 | `memory.refused` | `store`, `path` (when one file), `reason` | `! memory team-notes: refused /big.log (larger than 100 KB)` |
@@ -113,7 +113,7 @@ Reasons of `memory.refused`:
 Every change makes a version that names the session or the member that made it.
 
 ```bash
-bobos memory versions team-notes /conventions/testing.md -o wide
+bobos memory versions team-notes /conventions/testing.md -o json
 bobos memory restore team-notes memver_8c1f0e2a
 ```
 

@@ -62,7 +62,7 @@ bobos local upgrade --dry-run
 bobos local upgrade
 ```
 
-`bobos status -o wide` then shows the new version and the checks.
+`bobos status -o json` then gives the new `version` and the checks (`engine`, `database`).
 
 ## Stop and delete
 
