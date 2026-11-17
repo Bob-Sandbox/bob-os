@@ -14,8 +14,10 @@ and is claimed at a later poll. Only an occurrence that fell due while no poller
 60 seconds before this server started) is skipped, without a run.
 
 A firing first writes its run, then starts the session, then completes the run with the
-session id or the error, retrying the database writes. A run left incomplete (the server
-stopped hard, or the database refused every retry) is completed as failed later.
+session id or the error, retrying the database writes. The transaction that starts the
+session's first turn also links the run to the session, so a run with a session always started
+a turn, and never gets an error. A run left without a session and an error (the server stopped
+hard, or the database refused every retry) is completed as failed later.
 
 The cron and time zone code is Agno's (`agno.scheduler.cron`); the Agno schedule tables and
 executor are not used (the executor records no session id for /v1/sessions, and it signs every
@@ -480,9 +482,14 @@ class Deployments:
 
     def _finish(self, row: dict[str, Any], run: dict[str, Any], session_id: str | None,
                 error: dict[str, Any] | None) -> dict[str, Any]:
-        """Complete the run; after an error the next firing cannot fix, pause an active deployment."""
+        """Complete the run. A session that the turn's start linked stays, and a run with a session
+        never has an error. After an error the next firing cannot fix, pause an active deployment."""
         d, r = db.deployments, db.deployment_runs
         with self.engine.begin() as conn:
+            linked = conn.execute(select(r.c.session_id).where(r.c.id == run["id"]).with_for_update()).scalar()
+            session_id = linked or session_id
+            if session_id is not None:
+                error = None
             conn.execute(update(r).where(r.c.id == run["id"]).values(session_id=session_id, error=error))
             if error is not None and error["code"] in UNFIXABLE:
                 current = self._row(conn, row["project"], row["name"], lock=True)
@@ -494,7 +501,8 @@ class Deployments:
 
     def settle_stale(self, older_than: datetime) -> int:
         """Complete as failed the runs that no task of this server completes any more: the server
-        stopped during the firing, or the database refused every write of its result."""
+        stopped during the firing, or the database refused every write of its result. Only runs
+        without a session: the turn's start links its run in the same transaction."""
         r = db.deployment_runs
         query = update(r).where(r.c.session_id.is_(None), r.c.error.is_(None), r.c.created_at < older_than)
         if self._live_runs:
@@ -502,8 +510,8 @@ class Deployments:
         with self.engine.begin() as conn:
             return conn.execute(query.values(error={
                 "code": "run_interrupted",
-                "message": "The server stopped, or could not record the result, while this run started its "
-                           "session. If a session started, it is in the session list."})).rowcount
+                "message": "The server stopped while this run started its session, or could not record why "
+                           "the start failed. No session started."})).rowcount
 
     # -- firing --------------------------------------------------------------------
 
@@ -520,8 +528,8 @@ class Deployments:
                 log.warning("deployment write failed (%s); trying again in %ss", type(error).__name__, delay)
                 await asyncio.sleep(delay)
 
-    async def _start(self, row: dict[str, Any]) -> str:
-        """Start the session of a firing as the owner; its id."""
+    async def _start(self, row: dict[str, Any], run_id: str) -> str:
+        """Start the session of a firing as the owner, linked to its run; its id."""
         who = await db.off_loop(self._owner, row)
         # A pinned version starts even when the agent is archived; a deployment must not.
         agent = await db.off_loop(self.agents.get, row["project"], row["agent"])
@@ -534,7 +542,7 @@ class Deployments:
             body["repository"] = row["repository"]
         if row["memory_stores"]:
             body["memory_stores"] = row["memory_stores"]
-        return (await self.sessions.create(who, body))["id"]
+        return (await self.sessions.create(who, body, run_id=run_id))["id"]
 
     async def _complete(self, row: dict[str, Any], run: dict[str, Any], session_id: str | None,
                         error: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -549,20 +557,25 @@ class Deployments:
 
     async def fire(self, project: str, name: str, trigger: str,
                    scheduled_at: datetime | None = None) -> dict[str, Any] | None:
-        """One firing: write the run, start the session as the owner, complete the run. The run
-        is completed also when the firing is cancelled (shutdown). None when a scheduled firing
-        no longer applies."""
+        """One firing: write the run, start the session as the owner, complete the run. None when
+        a scheduled firing no longer applies, or when the run's result could not be recorded."""
         begun = await self._retry(self._begin, project, name, trigger, scheduled_at)
         if begun is None:
             return None
-        row, run = begun
+        return await self._fire(*begun)
+
+    async def _fire(self, row: dict[str, Any], run: dict[str, Any]) -> dict[str, Any] | None:
+        """Start the session of a written run and complete the run, also when the firing is
+        cancelled (shutdown). None when the run's result could not be recorded."""
+        project, name = row["project"], row["name"]
         session_id, error = None, None
         try:
-            session_id = await self._start(row)
+            session_id = await self._start(row, run["id"])
         except ApiError as failure:
             error = {"code": failure.code, "message": failure.message}
         except asyncio.CancelledError:
-            error = {"code": "run_interrupted", "message": "The server stopped while this run started its session"}
+            error = {"code": "run_interrupted",
+                     "message": "The server stopped while this run started its session. No session started."}
             raise
         except Exception as failure:
             log.warning("deployment %s/%s could not start a session: %s", project, name, type(failure).__name__)
@@ -570,15 +583,30 @@ class Deployments:
         finally:
             # Shielded: a cancel of this firing does not cancel the write of its result.
             result = await asyncio.shield(asyncio.ensure_future(self._complete(row, run, session_id, error)))
-        log.info("deployment %s/%s fired (%s): %s", project, name, trigger, session_id or error["code"])
+        log.info("deployment %s/%s fired (%s): %s", project, name, run["trigger"], session_id or error["code"])
         return result
 
     async def run_now(self, project: str, name: str) -> dict[str, Any]:
         """A manual run: works while paused, not once archived."""
-        run = await self.fire(project, name, "manual")
-        if run is None:
-            raise ApiError(500, "run_not_recorded", "The run started, but the server could not record it; see its log")
-        return run
+        row, run = await self._retry(self._begin, project, name, "manual", None)
+        result = await self._fire(row, run)
+        if result is None:
+            # The result write failed: a new read of the run decides. The turn's start links its session.
+            try:
+                stored = await db.off_loop(self._stored_run, run["id"])
+            except Exception:
+                stored = None
+            if stored is None or stored["session_id"] is None:
+                raise ApiError(500, "run_not_recorded",
+                               "The server could not record the run's result, and the run shows no session; see its log")
+            result = public_run(stored)
+        return result
+
+    def _stored_run(self, run_id: str) -> dict[str, Any] | None:
+        r = db.deployment_runs
+        with self.engine.connect() as conn:
+            row = conn.execute(select(r).where(r.c.id == run_id)).mappings().first()
+            return dict(row) if row else None
 
     async def poll(self) -> list[asyncio.Task]:
         """Claim what is due, as far as free firing slots allow, and fire each in a task of its

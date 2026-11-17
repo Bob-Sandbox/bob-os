@@ -212,12 +212,14 @@ class SessionStore:
         expect_run: str | None = None,
         fn: Any = None,
         open_project: bool = False,
+        then: Any = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Append events and update the session in one transaction.
 
         `fn(row) -> (items, updates)` computes them from the locked row instead, for changes
         that depend on the current state. With `open_project`, the session's project must not be
-        archived. Returns the new row and the stored events.
+        archived. `then(conn)` runs in the same transaction, after the update (a deployment run's
+        link to the session). Returns the new row and the stored events.
         """
         with self.engine.begin() as conn:
             row = conn.execute(
@@ -245,6 +247,8 @@ class SessionStore:
                 conn.execute(db.events.insert(), stored)
             values = {**updates, "last_seq": seq, "updated_at": stamp}
             conn.execute(update(db.sessions).where(db.sessions.c.id == session_id).values(**values))
+            if then is not None:
+                then(conn)
             row.update(values)
             return row, [_event(e) for e in stored]
 
@@ -380,11 +384,13 @@ class SessionManager:
     # -- helpers ------------------------------------------------------------
 
     async def _append(self, session_id: str, items: list[tuple[str, dict]], updates: dict | None = None,
-                      expect_run: str | None = None, fn: Any = None, open_project: bool = False) -> dict[str, Any]:
+                      expect_run: str | None = None, fn: Any = None, open_project: bool = False,
+                      then: Any = None) -> dict[str, Any]:
         redact = self._redactors.get(session_id)
         if redact is not None and fn is None:
             items = [(kind, redact(data)) for kind, data in items]
-        row, stored = await db.off_loop(self.store.append, session_id, items, updates, expect_run, fn, open_project)
+        row, stored = await db.off_loop(self.store.append, session_id, items, updates, expect_run, fn, open_project,
+                                        then)
         for event in stored:
             self.bus.publish(session_id, event)
         return row
@@ -459,8 +465,11 @@ class SessionManager:
 
     # -- API operations -------------------------------------------------------
 
-    async def create(self, who: Identity, body: dict[str, Any]) -> dict[str, Any]:
-        """Start a session in the caller's project; its turns use the caller's secrets."""
+    async def create(self, who: Identity, body: dict[str, Any], *, run_id: str | None = None) -> dict[str, Any]:
+        """Start a session in the caller's project; its turns use the caller's secrets.
+
+        `run_id` (a deployment run, never from `body`) is linked to the session in the transaction
+        that starts its first turn: a run with a session always started a turn."""
         agent = body.get("agent")
         message = body.get("message")
         if not isinstance(agent, str) or not agent:
@@ -491,15 +500,30 @@ class SessionManager:
             "created_at": now, "updated_at": now,
         }
         row["title"] = (await self._redactor(row))(title or message.strip().splitlines()[0][:80])
-        run_id = str(uuid4())
-        request = await self._request(row, message, run_id)  # validates environment and secrets first
+        request = await self._request(row, message, str(uuid4()))  # validates environment and secrets first
+        # The slot is reserved in the same step as the check (no await between), so two starts
+        # cannot both pass, and a 429 leaves no session behind.
         self._check_capacity(row["id"])
-        # The stores are checked again, locked, in the transaction that inserts the session.
-        attach = (lambda conn: self.memory.attach(conn, who.project, row["id"], memory_stores)) if memory_stores else None
-        await db.off_loop(self.store.insert, row, attach)
-        return await self._start_turn(row, request, kind="message", user_text=message)
+        self._requests[row["id"]] = request
+        link = None
+        if run_id is not None:
+            def link(conn: Any) -> None:
+                r = db.deployment_runs
+                conn.execute(update(r).where(r.c.id == run_id, r.c.session_id.is_(None)).values(session_id=row["id"]))
+        try:
+            # The stores are checked again, locked, in the transaction that inserts the session.
+            attach = (lambda conn: self.memory.attach(conn, who.project, row["id"], memory_stores)) if memory_stores else None
+            await db.off_loop(self.store.insert, row, attach)
+            return await self._start_turn(row, request, kind="message", user_text=message, then=link)
+        except BaseException:
+            # Before the turn launched, the reservation is this call's to release; after, the turn owns it.
+            if self._requests.get(row["id"]) is request and row["id"] not in self._tasks:
+                self._requests.pop(row["id"], None)
+            raise
 
-    async def _start_turn(self, session: dict, request: TurnRequest, kind: str, user_text: str | None) -> dict:
+    async def _start_turn(self, session: dict, request: TurnRequest, kind: str, user_text: str | None,
+                          then: Any = None) -> dict:
+        """`then(conn)` runs in the transaction that starts the turn."""
         session_id = session["id"]
         def change(row: dict) -> tuple[list, dict]:
             if row["state"] == "ended":
@@ -539,7 +563,7 @@ class SessionManager:
         self._redactors[session_id] = redact
         try:
             # A turn starts only in an open project: `archive` refuses a project with a live turn.
-            row = await self._append(session_id, [], fn=redacted, open_project=True)
+            row = await self._append(session_id, [], fn=redacted, open_project=True, then=then)
         except BaseException:
             if previous is None:
                 self._requests.pop(session_id, None)
@@ -681,8 +705,9 @@ class SessionManager:
         return await self._start_turn(row, request, kind="message", user_text=message)
 
     def _check_capacity(self, session_id: str) -> None:
-        """Refuse a new turn when `max_sandboxes` turns are live. `_requests` holds every live turn,
-        and is set before the first await of a start, so two starts cannot both pass."""
+        """Refuse a new turn when `max_sandboxes` turns are live. `_requests` holds every live turn
+        and every reserved slot. A start sets it before its next await after this check (`create`
+        right here, `_start_turn` just after its own check), so two starts cannot both pass."""
         limit = getattr(self, "max_sandboxes", DEFAULT_MAX_SANDBOXES)
         live = sum(1 for sid in self._requests if sid != session_id)
         if live >= limit:

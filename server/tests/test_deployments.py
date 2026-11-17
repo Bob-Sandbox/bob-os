@@ -11,6 +11,7 @@ from datetime import timedelta
 from sqlalchemy import text
 
 from bobos_server import db
+from bobos_server.errors import ApiError
 from conftest import make_settings, running_app
 from test_api import AGENT, setup_agent, wait_idle
 from test_projects import error, make_project
@@ -151,10 +152,10 @@ def slow_sessions(client, started: asyncio.Event, release: asyncio.Event):
     manager = client.app.state.bobos.sessions
     create = manager.create
 
-    async def slow(who, body):
+    async def slow(who, body, **kwargs):
         started.set()
         await release.wait()
-        return await create(who, body)
+        return await create(who, body, **kwargs)
 
     manager.create = slow
 
@@ -229,6 +230,97 @@ async def test_every_claimed_firing_ends_with_a_run(database_url, monkeypatch):
         assert await asyncio.to_thread(deps.settle_stale, db.now() - timedelta(minutes=2)) == 1
         runs = (await client.get("/v1/deployments/nightly-review/runs")).json()["runs"]
         assert next(r for r in runs if r["id"] == "drun_stale")["error"]["code"] == "run_interrupted"
+
+
+async def test_a_run_whose_result_write_fails_reads_its_session(database_url, monkeypatch):
+    from bobos_server import deployments
+
+    monkeypatch.setattr(deployments, "RETRY_DELAYS", (0.01, 0.01))
+    async with running_app(settings(database_url)) as client:
+        deps = client.app.state.bobos.deployments
+        await setup_agent(client)
+        await client.post("/v1/deployments/apply", json=DEPLOYMENT)
+        finish = deps._finish
+
+        def broken(*args):
+            raise RuntimeError("database gone")
+
+        deps._finish = broken
+        # The turn's start linked the session to the run: a new read of the run finds it.
+        r = await client.post("/v1/deployments/nightly-review/run")
+        assert r.status_code == 200, r.text
+        run = r.json()
+        assert run["session_id"] and run["error"] is None
+        [stored] = (await client.get("/v1/deployments/nightly-review/runs")).json()["runs"]
+        assert stored["session_id"] == run["session_id"] and stored["error"] is None
+        await wait_idle(client, run["session_id"])
+        # No session started: the run cannot be read as started, so it is still a 500.
+        await client.delete("/v1/secrets/BOB_API_KEY")
+        error(await client.post("/v1/deployments/nightly-review/run"), 500, "run_not_recorded")
+        deps._finish = finish
+
+
+async def test_a_run_with_a_session_never_gets_an_error(database_url):
+    async with running_app(settings(database_url)) as client:
+        deps = client.app.state.bobos.deployments
+        manager = deps.sessions
+        await setup_agent(client)
+        await client.post("/v1/deployments/apply", json=DEPLOYMENT)
+        create = manager.create
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def then_wait(who, body, **kwargs):
+            session = await create(who, body, **kwargs)
+            started.set()
+            await release.wait()
+            return session
+
+        # The firing is cancelled after the turn started: the run keeps its session.
+        manager.create = then_wait
+        due(client)
+        [task] = await deps.poll()
+        await asyncio.wait_for(started.wait(), 5)
+        await deps.stop()
+        assert task.cancelled()
+        [run] = (await client.get("/v1/deployments/nightly-review/runs")).json()["runs"]
+        assert run["session_id"] and run["error"] is None
+        await wait_idle(client, run["session_id"])
+
+        # An error after the turn started is not recorded, and does not pause the deployment.
+        async def then_fail(who, body, **kwargs):
+            await create(who, body, **kwargs)
+            raise ApiError(409, "agent_archived", "after the start")
+
+        manager.create = then_fail
+        run = (await client.post("/v1/deployments/nightly-review/run")).json()
+        assert run["session_id"] and run["error"] is None
+        assert (await client.get("/v1/deployments/nightly-review")).json()["state"] == "active"
+        manager.create = create
+        await wait_idle(client, run["session_id"])
+
+
+async def test_the_stale_run_sweep_completes_only_runs_without_a_session(database_url):
+    async with running_app(settings(database_url)) as client:
+        deps = client.app.state.bobos.deployments
+        await setup_agent(client)
+        await client.post("/v1/deployments/apply", json=DEPLOYMENT)
+        with client.app.state.bobos.engine.begin() as conn:
+            conn.execute(text("INSERT INTO bobos.deployment_runs VALUES"
+                              " ('drun_linked', 'default', 'nightly-review', 'schedule', now(), 1, 'sesn_x', NULL,"
+                              " now() - interval '1 hour'), ('drun_lost', 'default', 'nightly-review', 'schedule',"
+                              " now(), 1, NULL, NULL, now() - interval '1 hour')"))
+        assert await asyncio.to_thread(deps.settle_stale, db.now() - timedelta(minutes=2)) == 1
+        runs = {r["id"]: r for r in (await client.get("/v1/deployments/nightly-review/runs")).json()["runs"]}
+        assert runs["drun_linked"]["session_id"] == "sesn_x" and runs["drun_linked"]["error"] is None
+        assert runs["drun_lost"]["error"]["code"] == "run_interrupted"
+        assert "No session started" in runs["drun_lost"]["error"]["message"]
+        # A session body cannot link itself to a run: only a firing passes its run id.
+        _, run = await asyncio.to_thread(deps._begin, "default", "nightly-review", "manual", None)
+        deps._live_runs.discard(run["id"])
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "hi", "run_id": run["id"]})).json()
+        await wait_idle(client, s["id"])
+        runs = {r["id"]: r for r in (await client.get("/v1/deployments/nightly-review/runs")).json()["runs"]}
+        assert runs[run["id"]]["session_id"] is None
 
 
 async def test_a_pause_after_the_claim_stops_the_firing(database_url):
@@ -356,9 +448,9 @@ async def test_an_edit_keeps_the_hidden_secrets(database_url):
         sessions, sent = client.app.state.bobos.deployments.sessions, []
         create = sessions.create
 
-        async def spy(who, body):
+        async def spy(who, body, **kwargs):
             sent.append(body["message"])
-            return await create(who, body)
+            return await create(who, body, **kwargs)
 
         sessions.create = spy
         await client.post("/v1/deployments/nightly-review/run")

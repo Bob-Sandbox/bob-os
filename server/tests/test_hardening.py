@@ -7,8 +7,10 @@ import asyncio
 import logging
 
 import pytest
+from sqlalchemy import text
 
 from bobos_server.app import NoQueryString
+from bobos_server.projects import installation
 from bobos_server.runner import FakeRunner
 from bobos_server.sessions import _usage, budget, used_up
 from conftest import make_settings, running_app
@@ -108,6 +110,59 @@ async def test_too_many_sandboxes_is_a_429(database_url):
         await wait_idle(client, first["id"])
         r = await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "now"})
         assert r.status_code == 200
+
+
+def _sessions(client) -> int:
+    with client.app.state.bobos.engine.connect() as conn:
+        return conn.execute(text("SELECT count(*) FROM bobos.sessions")).scalar()
+
+
+async def test_a_429_leaves_no_session(database_url):
+    # Before: the slot was reserved only after the session was written, so starts at the same time
+    # could all pass the check, and each one refused later left an idle session without events.
+    async with running_app(make_settings(database_url, max_sandboxes=1), runner=FakeRunner(slow_seconds=20)) as client:
+        await setup_agent(client)
+        first = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "SLOW"})).json()
+        r = await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "another"})
+        assert r.status_code == 429 and _sessions(client) == 1
+        await client.post(f"/v1/sessions/{first['id']}/interrupt")
+        await wait_idle(client, first["id"])
+        answers = await asyncio.gather(*(client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "SLOW"})
+                                         for _ in range(4)))
+        assert sorted(a.status_code for a in answers) == [200, 429, 429, 429]
+        assert _sessions(client) == 2
+        [won] = [a.json() for a in answers if a.status_code == 200]
+        await client.post(f"/v1/sessions/{won['id']}/interrupt")
+        await wait_idle(client, won["id"])
+
+
+async def test_a_start_that_fails_releases_its_slot(database_url):
+    async with running_app(make_settings(database_url, max_sandboxes=2), runner=FakeRunner(slow_seconds=20)) as client:
+        await setup_agent(client)
+        manager = client.app.state.bobos.sessions
+        first = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "SLOW"})).json()
+        insert, append = manager.store.insert, manager.store.append
+
+        def no_insert(*args):
+            raise RuntimeError("database gone")
+
+        def no_new_turn(session_id, *args):  # the first session's turn still writes its events
+            if session_id != first["id"]:
+                raise RuntimeError("database gone")
+            return append(session_id, *args)
+
+        # One slot is free. The insert fails, then the start of the first turn: each frees the slot.
+        for name, broken in (("insert", no_insert), ("append", no_new_turn)):
+            setattr(manager.store, name, broken)
+            with pytest.raises(RuntimeError):
+                await manager.create(installation("default"), {"agent": "pr-reviewer", "message": "x"})
+            setattr(manager.store, name, {"insert": insert, "append": append}[name])
+            assert set(manager._requests) == {first["id"]}, name
+        r = await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "now"})
+        assert r.status_code == 200
+        await wait_idle(client, r.json()["id"])
+        await client.post(f"/v1/sessions/{first['id']}/interrupt")
+        await wait_idle(client, first["id"])
 
 
 def test_max_sandboxes_setting():

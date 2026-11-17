@@ -90,7 +90,6 @@ The folder `bot/` holds the agent `issue-implementer` and the deployment `implem
 ```markdown
 ---
 name: implement-issue
-description: Implements a GitHub issue and opens a pull request.
 agent: issue-implementer
 repository: {url: https://github.com/acme/shop, push: session}
 schedule: null
@@ -149,11 +148,12 @@ In a script, the output is the run as JSON:
 | `failed` | No session started, and no Bob credits were spent. `error` says why. The command exits with code 1. |
 | `starting` | Not yet. The CLI reads the run again every 2 seconds, for at most 3 minutes. |
 
-In a script, keep the session id for the next steps:
+In a script, write the run to a file and check the exit code. Then keep the session id for the next steps:
 
 ```bash
-SESSION_ID=$(bobos deployments run implement-issue --input-file issue.json \
-    --idempotency-key gh-acme/shop-9876543210 --retry 30m | jq -r .session_id)
+bobos deployments run implement-issue --input-file issue.json \
+    --idempotency-key gh-acme/shop-9876543210 --retry 30m > run.json || exit $?
+SESSION_ID=$(jq -r .session_id run.json)
 ```
 
 `--input <json>` gives the input on the command line, and `--input-file -` reads it from standard input. Never put text from outside, such as an issue body, on a shell command line: write it to a file first. The input is at most 64 KB as compact JSON and at most 16 levels deep. Bob OS never cuts it: a larger input fails with `422 input_too_large`.
@@ -199,7 +199,7 @@ Only the start of the first line, `Input for this run (from member github-bot)`,
 
 **The label is not a control.** Text in an issue can still try to steer Bob. The controls are the limits and the push rule of step 2.
 
-The run does not store the input. The session does, in its first message. `bobos sessions delete <session-id>` removes it.
+The run does not store the input. The session does, in its first message. On the native sandbox backend, `bobos sessions delete <session-id>` removes it. A fork of the session keeps its own copy.
 
 ## Step 4: Retry safely
 
