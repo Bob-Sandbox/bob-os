@@ -62,6 +62,11 @@ PUSH_RULES = ("branches", "session", "all", "off")
 ARCHIVE_WAIT_SECONDS = 60.0
 # A quiet event stream sends a keepalive this often.
 KEEPALIVE_SECONDS = 15.0
+# A wait reads the session again and checks the caller's key at least this often.
+WAIT_CHECK_SECONDS = 15.0
+# The outcome of each reason of an idle session (docs/API.md section 3.4).
+OUTCOMES = {"awaiting_approval": "awaiting_approval", "end_turn": "completed", "error": "failed",
+            "limit": "limit", "interrupted": "interrupted", "restarted": "restarted"}
 # At most this many warnings about events of one turn that could not be stored.
 MAX_LEFT_OUT = 20
 # How long a turn that failed on the server waits for its cancelled run to end before it closes it.
@@ -144,6 +149,18 @@ def public(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def outcome(row: dict[str, Any]) -> str | None:
+    """How the session's turn went, in one word (docs/API.md section 3.4): None while it runs. A
+    reason that this table does not know is its own outcome."""
+    if row["state"] == "running":
+        return None
+    if row["state"] == "ended":
+        return "archived"
+    if row["reason"] is None:
+        return "idle"  # no turn has ended
+    return OUTCOMES.get(row["reason"], row["reason"])
+
+
 # The usage of one session, by day, added to `deleted_usage`: the same counts as stack._usage_rows.
 _KEEP_USAGE = f"""
 INSERT INTO {db.SCHEMA}.deleted_usage (project, agent, member, day, sessions, turns, cost)
@@ -212,12 +229,14 @@ class SessionStore:
         expect_run: str | None = None,
         fn: Any = None,
         open_project: bool = False,
+        then: Any = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Append events and update the session in one transaction.
 
         `fn(row) -> (items, updates)` computes them from the locked row instead, for changes
         that depend on the current state. With `open_project`, the session's project must not be
-        archived. Returns the new row and the stored events.
+        archived. `then(conn)` runs in the same transaction, after the update (a deployment run's
+        link to the session). Returns the new row and the stored events.
         """
         with self.engine.begin() as conn:
             row = conn.execute(
@@ -245,6 +264,8 @@ class SessionStore:
                 conn.execute(db.events.insert(), stored)
             values = {**updates, "last_seq": seq, "updated_at": stamp}
             conn.execute(update(db.sessions).where(db.sessions.c.id == session_id).values(**values))
+            if then is not None:
+                then(conn)
             row.update(values)
             return row, [_event(e) for e in stored]
 
@@ -255,6 +276,24 @@ class SessionStore:
                 .order_by(db.events.c.seq).limit(limit)
             ).mappings()
             return [_event(r) for r in rows]
+
+    def last_error(self, session_id: str) -> str | None:
+        """The message of the session's last `session.error` event."""
+        e = db.events
+        with self.engine.connect() as conn:
+            data = conn.execute(select(e.c.data).where(e.c.session_id == session_id, e.c.type == "session.error")
+                                .order_by(e.c.seq.desc()).limit(1)).scalar()
+        return (data or {}).get("message")
+
+    def pull_requests(self, session_id: str) -> list[dict[str, Any]]:
+        """The session's pull requests, oldest first: the data of each `repository.pull_request`
+        event, with the event's seq."""
+        e = db.events
+        with self.engine.connect() as conn:
+            rows = conn.execute(select(e.c.seq, e.c.data).where(e.c.session_id == session_id,
+                                                                e.c.type == "repository.pull_request")
+                                .order_by(e.c.seq))
+            return [{**row.data, "seq": row.seq} for row in rows]
 
     def delete(self, session_id: str) -> None:
         """Remove the session's events and the session, in one transaction. Their usage (the
@@ -380,11 +419,13 @@ class SessionManager:
     # -- helpers ------------------------------------------------------------
 
     async def _append(self, session_id: str, items: list[tuple[str, dict]], updates: dict | None = None,
-                      expect_run: str | None = None, fn: Any = None, open_project: bool = False) -> dict[str, Any]:
+                      expect_run: str | None = None, fn: Any = None, open_project: bool = False,
+                      then: Any = None) -> dict[str, Any]:
         redact = self._redactors.get(session_id)
         if redact is not None and fn is None:
             items = [(kind, redact(data)) for kind, data in items]
-        row, stored = await db.off_loop(self.store.append, session_id, items, updates, expect_run, fn, open_project)
+        row, stored = await db.off_loop(self.store.append, session_id, items, updates, expect_run, fn, open_project,
+                                        then)
         for event in stored:
             self.bus.publish(session_id, event)
         return row
@@ -459,8 +500,11 @@ class SessionManager:
 
     # -- API operations -------------------------------------------------------
 
-    async def create(self, who: Identity, body: dict[str, Any]) -> dict[str, Any]:
-        """Start a session in the caller's project; its turns use the caller's secrets."""
+    async def create(self, who: Identity, body: dict[str, Any], *, run_id: str | None = None) -> dict[str, Any]:
+        """Start a session in the caller's project; its turns use the caller's secrets.
+
+        `run_id` (a deployment run, never from `body`) is linked to the session in the transaction
+        that starts its first turn: a run with a session always started a turn."""
         agent = body.get("agent")
         message = body.get("message")
         if not isinstance(agent, str) or not agent:
@@ -491,15 +535,34 @@ class SessionManager:
             "created_at": now, "updated_at": now,
         }
         row["title"] = (await self._redactor(row))(title or message.strip().splitlines()[0][:80])
-        run_id = str(uuid4())
-        request = await self._request(row, message, run_id)  # validates environment and secrets first
+        request = await self._request(row, message, str(uuid4()))  # validates environment and secrets first
+        # The slot is reserved in the same step as the check (no await between), so two starts
+        # cannot both pass, and a 429 leaves no session behind.
         self._check_capacity(row["id"])
-        # The stores are checked again, locked, in the transaction that inserts the session.
-        attach = (lambda conn: self.memory.attach(conn, who.project, row["id"], memory_stores)) if memory_stores else None
-        await db.off_loop(self.store.insert, row, attach)
-        return await self._start_turn(row, request, kind="message", user_text=message)
+        self._requests[row["id"]] = request
+        link = None
+        if run_id is not None:
+            def link(conn: Any) -> None:
+                r = db.deployment_runs
+                linked = conn.execute(update(r).where(r.c.id == run_id, r.c.session_id.is_(None), r.c.error.is_(None))
+                                      .values(session_id=row["id"])).rowcount
+                if linked != 1:  # the run was completed as failed meanwhile (a cancelled firing): no turn starts
+                    raise ApiError(409, "run_interrupted", "The run was completed before its session started. "
+                                                           "No session started.")
+        try:
+            # The stores are checked again, locked, in the transaction that inserts the session.
+            attach = (lambda conn: self.memory.attach(conn, who.project, row["id"], memory_stores)) if memory_stores else None
+            await db.off_loop(self.store.insert, row, attach)
+            return await self._start_turn(row, request, kind="message", user_text=message, then=link)
+        except BaseException:
+            # Before the turn launched, the reservation is this call's to release; after, the turn owns it.
+            if self._requests.get(row["id"]) is request and row["id"] not in self._tasks:
+                self._requests.pop(row["id"], None)
+            raise
 
-    async def _start_turn(self, session: dict, request: TurnRequest, kind: str, user_text: str | None) -> dict:
+    async def _start_turn(self, session: dict, request: TurnRequest, kind: str, user_text: str | None,
+                          then: Any = None) -> dict:
+        """`then(conn)` runs in the transaction that starts the turn."""
         session_id = session["id"]
         def change(row: dict) -> tuple[list, dict]:
             if row["state"] == "ended":
@@ -539,7 +602,7 @@ class SessionManager:
         self._redactors[session_id] = redact
         try:
             # A turn starts only in an open project: `archive` refuses a project with a live turn.
-            row = await self._append(session_id, [], fn=redacted, open_project=True)
+            row = await self._append(session_id, [], fn=redacted, open_project=True, then=then)
         except BaseException:
             if previous is None:
                 self._requests.pop(session_id, None)
@@ -681,8 +744,9 @@ class SessionManager:
         return await self._start_turn(row, request, kind="message", user_text=message)
 
     def _check_capacity(self, session_id: str) -> None:
-        """Refuse a new turn when `max_sandboxes` turns are live. `_requests` holds every live turn,
-        and is set before the first await of a start, so two starts cannot both pass."""
+        """Refuse a new turn when `max_sandboxes` turns are live. `_requests` holds every live turn
+        and every reserved slot. A start sets it before its next await after this check (`create`
+        right here, `_start_turn` just after its own check), so two starts cannot both pass."""
         limit = getattr(self, "max_sandboxes", DEFAULT_MAX_SANDBOXES)
         live = sum(1 for sid in self._requests if sid != session_id)
         if live >= limit:
@@ -960,7 +1024,41 @@ class SessionManager:
             workspace.pop("patch", None)
             workspace.pop("patch_base64", None)
         return {"session": public(row), "answer": row["answer"], "usage": row["usage"] or {},
-                "workspace": workspace}
+                "workspace": workspace,
+                "pull_requests": await db.off_loop(self.store.pull_requests, session_id)}
+
+    async def wait(self, project: str, session_id: str, timeout: float, allowed: Any) -> dict[str, Any]:
+        """The session's outcome (docs/API.md section 3.4): at once when it is not running, else when
+        it leaves `running` or `timeout` seconds pass (outcome None). `allowed()` says whether the
+        caller's key still works; it is checked every WAIT_CHECK_SECONDS, as for the event stream."""
+        queue = self.bus.subscribe(session_id)  # before the read, so no state change falls between
+        try:
+            row = await self._row(session_id, project)
+            now = time.monotonic()
+            deadline, check = now + timeout, now + WAIT_CHECK_SECONDS
+            while row["state"] == "running" and time.monotonic() < deadline:
+                # The deadlines are kept here: deltas can keep the queue busy for the whole wait.
+                try:
+                    item = await asyncio.wait_for(queue.get(), max(0.0, min(deadline, check) - time.monotonic()))
+                    fresh = item.get("type") in ("session.state", "_resync")
+                except asyncio.TimeoutError:
+                    fresh = False
+                now = time.monotonic()
+                if now >= check:
+                    if not await allowed():
+                        raise ApiError(401, "unauthorized", "The key no longer works: it was revoked, "
+                                                            "or its project was archived")
+                    check = now + WAIT_CHECK_SECONDS
+                    fresh = True  # the backstop read
+                if fresh or now >= deadline:  # at the deadline: one last read, so the answer is current
+                    row = await self._row(session_id, project)
+        finally:
+            self.bus.unsubscribe(session_id, queue)
+        result = outcome(row)
+        error = None
+        if result == "failed":
+            error = {"message": await db.off_loop(self.store.last_error, session_id) or "The turn failed"}
+        return {"outcome": result, "error": error, "session": public(row)}
 
     async def follow(self, session_id: str, after: int) -> AsyncIterator[dict[str, Any]]:
         """Stored events after `after`, then live ones (with deltas) in the order they happened,

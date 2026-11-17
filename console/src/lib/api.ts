@@ -456,7 +456,8 @@ export interface Deployment {
   context?: Record<string, unknown> | null;
   /** The memory stores each run attaches (absent on a server before memory stores). */
   memory_stores?: MemoryAttachment[];
-  schedule: { cron: string; timezone: string };
+  /** `cron` is null for a deployment without a schedule: only a run call starts it. */
+  schedule: { cron: string | null; timezone: string };
   state: "active" | "paused" | "archived";
   paused_reason: { type: "manual" | "error"; error?: { code: string; message: string }; run_id?: string } | null;
   owner: { id: string; name: string };
@@ -474,7 +475,8 @@ export interface NewDeployment {
   agent_version?: number;
   environment?: string;
   repository?: { url: string; ref?: string; push?: string };
-  schedule: { cron: string; timezone?: string };
+  /** null, or a null cron: no schedule. */
+  schedule: { cron: string | null; timezone?: string } | null;
   message: string;
   context?: Record<string, unknown>;
   memory_stores?: MemoryAttachmentInput[];

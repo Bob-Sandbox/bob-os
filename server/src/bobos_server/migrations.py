@@ -263,6 +263,24 @@ def _admin_keys(conn: Connection) -> None:
         conn.execute(text(statement))
 
 
+def _run_keys(conn: Connection) -> None:
+    """Deployments without a schedule (`cron` NULL), and on each run the key that started it and
+    its idempotency key (docs/API.md section 3.10). An idempotency key is unique for a deployment
+    and a caller; a failed run releases it (NULL). Older runs keep NULL in the new columns."""
+    s = db.SCHEMA
+    statements = [
+        f"ALTER TABLE {s}.deployments ALTER COLUMN cron DROP NOT NULL",
+        f"ALTER TABLE {s}.deployment_runs ADD COLUMN IF NOT EXISTS triggered_by varchar(32)",
+        f"ALTER TABLE {s}.deployment_runs ADD COLUMN IF NOT EXISTS triggered_by_name varchar(40)",
+        f"ALTER TABLE {s}.deployment_runs ADD COLUMN IF NOT EXISTS idempotency_key varchar(255)",
+        f"ALTER TABLE {s}.deployment_runs ADD COLUMN IF NOT EXISTS idempotency_fingerprint char(64)",
+        f"CREATE UNIQUE INDEX IF NOT EXISTS deployment_runs_idempotency_key ON {s}.deployment_runs"
+        " (project, deployment, triggered_by, idempotency_key) WHERE idempotency_key IS NOT NULL",
+    ]
+    for statement in statements:
+        conn.execute(text(statement))
+
+
 STEPS: tuple[Step, ...] = (
     Step(1, "tables of Bob OS 0.1", _baseline),
     Step(2, "index on events (type, created_at)", _events_by_type),
@@ -274,6 +292,7 @@ STEPS: tuple[Step, ...] = (
     Step(8, "memory stores", _memory_stores),
     Step(9, "source of a forked session", _forked_from),
     Step(10, "admin keys of the installation", _admin_keys),
+    Step(11, "deployments without a schedule, and run keys", _run_keys),
 )
 LATEST = STEPS[-1].version
 

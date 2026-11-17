@@ -1,6 +1,6 @@
 # The deployment file
 
-Contents: where the file goes, fields, memory stores, cron expressions, time zones and daylight saving time, context, the agent version, how apply finds deployments, errors.
+Contents: where the file goes, fields, memory stores, cron expressions, time zones and daylight saving time, deployments without a schedule, context, the agent version, how apply finds deployments, errors.
 
 ## Where the file goes
 
@@ -37,7 +37,7 @@ The YAML header holds the fields. Any other key is refused (`unknown deployment 
 | `agent_version` | no | A positive integer. Without it, the current version at apply time. |
 | `environment` | no | Default `default`. It must exist when you apply, and be `ready` when a run starts. |
 | `repository` | no | `{url, ref, push}`, as `--repo`, `--ref` and `--push` of `bobos sessions start`. `url` is an HTTPS git URL without a user name or password. `push` is `branches` (default), `session`, `all` or `off`. A private repository needs a `GIT_TOKEN` of the owner or the project. |
-| `schedule.cron` | yes | Five fields. At most 120 characters. |
+| `schedule.cron` | yes, or `schedule: null` | Five fields. At most 120 characters. `schedule: null` makes a deployment that only a run starts. See [Deployments without a schedule](#deployments-without-a-schedule). |
 | `schedule.timezone` | no | An IANA time zone such as `America/Chicago` or `Europe/Berlin`. Default `UTC`. |
 | `context` | no | A mapping, at most 16 KB as JSON. |
 | `memory_stores` | no | A list of memory stores that each session attaches: `{store, access, instructions}`. See [Memory stores](#memory-stores). |
@@ -100,6 +100,26 @@ The schedule follows the wall clock of its time zone: `0 9 * * 1-5` in `America/
 
 To avoid both, schedule outside 01:00 to 03:00, or use `UTC`.
 
+## Deployments without a schedule
+
+A deployment with `schedule: null` never fires by itself. Only `bobos deployments run`, the console's **Run now**, or a call from a script, a CI job or a bot starts it:
+
+```markdown
+---
+name: hello-on-demand
+agent: hello
+repository: {url: https://github.com/octocat/Hello-World, push: "off"}
+schedule: null
+---
+
+Read the README of the repository and summarize what the project is in three sentences.
+```
+
+- Write `schedule: null` in full. A file without the key `schedule` is refused (`invalid_schedule`), and `bobos apply` needs the key to know that a file outside a `deployments` folder is a deployment.
+- `bobos deployments list` and `bobos deployments get` show `none` as the schedule. As JSON, `schedule` is `{"cron": null, "timezone": "UTC"}` (or the time zone that the file gave), `next_run_at` is `null` and `upcoming_runs_at` is empty.
+- A new apply can add a cron or remove it. The plan shows `update: schedule`.
+- Pause, unpause, run and archive work as for any deployment. Pause does not stop it: a run works also while a deployment is paused.
+
 ## Context
 
 `context` is a set of keys and values for each run, such as `{team: web, labels: [bug]}`. Each run adds it after the body as a fenced JSON block under the line `Context for this run (from deployment <name>):`. Use it for values that change more often than the task: a team name, labels, a date range. `bobos deployments get` shows it.
@@ -118,7 +138,7 @@ To avoid both, schedule outside 01:00 to 03:00, or use `UTC`.
 | Path given to `bobos apply` | Read as |
 |---|---|
 | A `.md` file in a folder named `deployments` | A deployment |
-| A `.md` file whose header has `schedule` | A deployment |
+| A `.md` file whose header has `schedule` (also `schedule: null`) | A deployment |
 | Any other `.md` file | An agent manifest |
 | A project folder | `memory/*.yaml`, `environments/*.yaml`, `agents/<name>/agent.md`, `<name>/agent.md`, then `deployments/*.md` |
 
@@ -131,7 +151,7 @@ To avoid both, schedule outside 01:00 to 03:00, or use `UTC`.
 | `has a "message" in its YAML header` | Move the message to the body. |
 | `unknown deployment key: '<key>'` | Remove the key. |
 | `unknown schedule key: '<key>' (allowed: cron, timezone)` | Remove the key. |
-| `schedule is required: {cron, timezone}` | Add `schedule`. |
+| `schedule is required: {cron, timezone}` | Add `schedule`: a cron, or `schedule: null` for a deployment without a schedule. A server from before deployments without a schedule gives this error for `schedule: null` too: it needs a newer Bob OS. |
 | `schedule.cron must be a five-field cron expression` | Fix the expression. |
 | `schedule.cron '<cron>' never fires` | Choose a date that exists. |
 | `schedule.timezone must be an IANA time zone` | Use a name such as `UTC` or `America/Chicago`. |

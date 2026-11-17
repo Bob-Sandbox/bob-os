@@ -1,11 +1,12 @@
 import chalk from "chalk";
 import type { Command } from "commander";
 import { ApiError, enc, type ApiClient } from "../lib/api.js";
-import { act, clientOf, targetFlag } from "../lib/context.js";
+import { act, clientOf, Exit, targetFlag } from "../lib/context.js";
 import { fetchEvents, followEvents, type Session, type SessionEvent } from "../lib/events.js";
 import { parseMemoryFlag, type MemoryAttachment } from "../lib/memory.js";
 import { fmt, getOutputFormat, info, money, outputDetail, outputList, print, reportMutation, sessionStateText, wantsJson } from "../lib/output.js";
 import { Renderer, usageLine } from "../lib/render.js";
+import { parseDuration, waitExitCode, waitForOutcome, type WaitResult } from "../lib/runs.js";
 import { connect } from "./connect.js";
 import { confirmed } from "./projects.js";
 
@@ -44,8 +45,30 @@ function stateText(s: Session | undefined): string {
   return `${s?.state ?? "?"}${s?.reason ? ` (${s.reason})` : ""}`;
 }
 
+/** A wait result: the raw result as JSON, else the outcome, the state, and what to do next. */
+export function showWait(cmd: Command, r: WaitResult, timedOut: boolean): void {
+  const s = r.session;
+  if (timedOut) info(chalk.yellow("The wait timed out. The turn still runs."));
+  outputDetail(cmd, r as unknown as Record<string, unknown>, {
+    labels: ["Session", "Outcome", "State", ...(r.error ? ["Error"] : [])],
+    keys: ["session", "outcome", "state", ...(r.error ? ["error"] : [])],
+    display: {
+      session: s?.id,
+      outcome: r.outcome ?? "none yet (the turn still runs)",
+      state: s ? sessionStateText(s.state, s.reason) : "",
+      error: r.error?.message,
+    },
+  });
+  if (getOutputFormat(cmd) !== "table" || r.outcome !== "awaiting_approval" || !s) return;
+  const p = targetFlag(cmd);
+  for (const a of s.pending_approvals ?? []) {
+    print(chalk.yellow(`approval ${a.id}: ${a.tool} ${JSON.stringify(a.input)}`));
+    print(`  bobos${p} sessions approve|deny ${s.id} ${a.id}`);
+  }
+}
+
 async function result(client: ApiClient, cmd: Command, id: string, patch: boolean): Promise<void> {
-  const r = await client.get<any>(`/v1/sessions/${enc(id)}/result`, { patch });
+  const r = await client.request<any>("GET", `/v1/sessions/${enc(id)}/result`, { query: { patch }, retry: true });
   if (wantsJson(cmd)) return outputDetail(cmd, r, { labels: [], keys: [] });
   const ws = r.workspace ?? {};
   const s: Session | undefined = r.session;
@@ -58,6 +81,8 @@ async function result(client: ApiClient, cmd: Command, id: string, patch: boolea
   const u = usageLine(r.usage);
   if (u) print(`${chalk.bold("Usage:")} ${u}`);
   if (ws.branch) print(`${chalk.bold("Branch:")} ${ws.branch}${ws.head_commit ? ` at ${String(ws.head_commit).slice(0, 12)}` : ""}`);
+  // A server from before the integration API sends no `pull_requests`.
+  for (const pr of (r.pull_requests ?? []) as { url: string }[]) print(`${chalk.bold("Pull request:")} ${pr.url}`);
   const files = (ws.changed_files ?? []) as { path: string; status: string }[];
   print(`${chalk.bold("Changes:")} ${files.length} file${files.length === 1 ? "" : "s"}`);
   for (const f of files) print(`  ${f.status} ${f.path}`);
@@ -327,6 +352,20 @@ export function registerSessions(program: Command): void {
           onReconnect: (seq) => info(chalk.dim(`(stream dropped; connecting again after ${seq})`)),
         });
         renderer.endLine();
+      }),
+    );
+
+  sessions
+    .command("wait <id>")
+    .description("Wait until the session's turn ends; the exit code is 0 completed, 3 awaiting approval, 4 another end, 5 timed out")
+    .option("--timeout <duration>", "stop waiting after this long, for example 30m (default: no limit)")
+    .action(
+      act(async (id: string, opts: { timeout?: string }, cmd: Command) => {
+        const timeoutMs = opts.timeout !== undefined ? parseDuration(opts.timeout, "--timeout") : undefined;
+        const { result: r, timedOut } = await waitForOutcome(clientOf(cmd), id, { timeoutMs });
+        showWait(cmd, r, timedOut);
+        const code = waitExitCode(r, timedOut);
+        if (code !== 0) throw new Exit(code);
       }),
     );
 

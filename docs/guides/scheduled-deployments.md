@@ -43,7 +43,7 @@ Read the README of the repository and summarize what the project is in three sen
 | `agent_version` | no | The agent version that each session runs. Without it, the deployment uses the version that is current when you apply it. |
 | `environment` | no | The environment of each session. Default: `default`. |
 | `repository` | no | `{url, ref, push}`, as `--repo`, `--ref` and `--push` of `bobos sessions start`. `url` is an HTTPS git URL without a user name or password. `push` is `branches` (default), `session`, `all` or `off`. A private repository needs a `GIT_TOKEN` secret of the owner or the project. |
-| `schedule.cron` | yes | Five fields: minute, hour, day of month, month, day of week. `0 9 * * 1-5` is 9:00 from Monday to Friday. At most 120 characters. |
+| `schedule.cron` | yes, or `schedule: null` | Five fields: minute, hour, day of month, month, day of week. `0 9 * * 1-5` is 9:00 from Monday to Friday. At most 120 characters. `schedule: null` makes a deployment that only a run starts; see [Deployments without a schedule](#deployments-without-a-schedule). |
 | `schedule.timezone` | no | An IANA time zone, such as `America/Chicago` or `Europe/Berlin`. Default: `UTC`. |
 | `context` | no | Keys and values for each run, such as `{team: web, labels: [bug]}`. Each run adds them to the first message as a JSON block. At most 16 KB. |
 | `memory_stores` | no | [Memory stores](memory.md) that each session attaches, at most 8: a list of `{store, access, instructions}`. `access` is `read_write` (default) or `read_only`. `instructions` (at most 4,096 characters) tells Bob how to use that store in these sessions. Each store must exist and not be archived when you apply. |
@@ -282,6 +282,31 @@ To avoid both, schedule outside 01:00 to 03:00, or use `UTC`.
 
 A firing that fell due while the server was stopped is not made up. When the server starts, the schedule continues at its next time, and the missed firing leaves no run. A firing that fell due while the server was running fires, even if it starts late, for example because the server was busy.
 
+## Deployments without a schedule
+
+A deployment with `schedule: null` never fires by itself. Only run now, or a run from a CI job, a bot or a script, starts it:
+
+```markdown
+---
+name: hello-on-demand
+agent: hello
+repository: {url: https://github.com/octocat/Hello-World, push: "off"}
+schedule: null
+---
+
+Read the README of the repository and summarize what the project is in three sentences.
+```
+
+Write `schedule: null` in full: a file without the key `schedule` is refused (`invalid_schedule`). `deployments list` and `deployments get` show `none` as the schedule, and the console shows **No schedule**; its form saves an empty cron as a deployment without a schedule, and keeps its time zone. Pause does not stop such a deployment, because run now works also while a deployment is paused. A new apply can add a cron or remove it.
+
+Every deployment, with or without a schedule, can also take a run with input: a JSON object that Bob OS adds to the first message of that run's session:
+
+```bash
+bobos deployments run hello-on-demand --input '{"focus": "the license"}' --idempotency-key hello-test-1
+```
+
+[Start work from another system](integrations.md) explains the input, safe retries with an idempotency key, waiting for the outcome, and the bot's key.
+
 ## The console
 
 The console's **Deployments** page lists the deployments with an **Enabled** switch that pauses and unpauses them, the schedule, the agent version and the next run. **Create deployment** opens a panel that creates a deployment from a form and shows its next runs as you type. **Edit** opens the same panel for an existing deployment. A deployment's page shows the schedule and the next runs in your browser's time, what each session gets (agent version, environment, repository, and the owner it runs as), the first message, and the runs with a link to each session. **Run now**, **Pause**, **Unpause** and **Archive** do what the commands do; they are turned off for a member who is not the owner or an admin. See [The console](console.md).
@@ -289,5 +314,6 @@ The console's **Deployments** page lists the deployments with an **Enabled** swi
 ## Next steps
 
 - [Run sessions](run-sessions.md): follow a session, answer approvals, get the result.
+- [Start work from another system](integrations.md): start a deployment from a CI job, a bot or a script, with input.
 - [Projects and members](projects-and-members.md): keys, roles and the cost of each member.
 - [CLI reference](../reference/cli.md#deployments): every `deployments` command and option.

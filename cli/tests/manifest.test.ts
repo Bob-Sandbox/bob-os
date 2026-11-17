@@ -6,6 +6,7 @@ import {
   hookScript,
   loadAgent,
   loadDefinitions,
+  loadDeployments,
   parseFrontmatter,
 } from "../src/lib/manifest.js";
 
@@ -240,6 +241,20 @@ describe("loadDefinitions", () => {
     expect(lastEnv).toBeLessThan(firstAgent);
   });
 
+  it("leaves examples/github-issue-bot out of examples/, and loads it from its own folder", () => {
+    const all = loadDefinitions(EXAMPLES).map((x) => x.name);
+    expect(all).not.toContain("issue-implementer");
+    expect(all).not.toContain("implement-issue");
+    const bot = loadDefinitions(join(EXAMPLES, "github-issue-bot"));
+    expect(bot.map((x) => `${x.kind}:${x.name}`)).toEqual(["agent:issue-implementer", "deployment:implement-issue"]);
+    // The rules of docs/API.md section 4 for a deployment that takes input from outside.
+    const agent = bot[0].kind === "agent" ? bot[0].payload : undefined;
+    expect(agent?.manifest).toMatchObject({ approval: "ask", limits: { max_turns: expect.any(Number), max_cost: expect.any(Number) } });
+    expect(JSON.stringify(agent)).not.toContain("GIT_TOKEN");
+    expect(bot[1].payload).toMatchObject({ schedule: null, repository: { push: "session" } });
+    expect(bot[1].payload).not.toHaveProperty("memory_stores");
+  });
+
   it("loads deployments last, from deployments/*.md and from a single file", () => {
     const d = tmp();
     write(d, "agents/a/agent.md", "---\nname: a\n---\nA");
@@ -255,6 +270,18 @@ describe("loadDefinitions", () => {
     expect(loadDefinitions(join(d, "agents", "a", "agent.md"))[0].kind).toBe("agent");
     write(d, "deployments/bad.md", "---\nname: bad\nmessage: hi\n---\n");
     expect(() => loadDefinitions(join(d, "deployments", "bad.md"))).toThrow(/The message is the Markdown body/);
+  });
+
+  it("loads a deployment with schedule: null, also outside a deployments folder", () => {
+    const d = tmp();
+    write(d, "agents/a/agent.md", "---\nname: a\n---\nA");
+    write(d, "on-demand.md", "---\nname: on-demand\nagent: a\nschedule: null\n---\nRun it.");
+    write(d, "deployments/manual.md", "---\nname: manual\nagent: a\nschedule: {cron: null, timezone: UTC}\n---\nRun it.");
+    const one = loadDefinitions(join(d, "on-demand.md"));
+    expect(one.map((x) => `${x.kind}:${x.name}`)).toEqual(["deployment:on-demand"]);
+    expect(one[0].payload).toEqual({ name: "on-demand", agent: "a", schedule: null, message: "Run it." });
+    expect(loadDefinitions(d).map((x) => `${x.kind}:${x.name}`)).toEqual(["agent:a", "deployment:manual"]);
+    expect(loadDeployments(d).map((x) => x.name)).toEqual(["on-demand", "manual"]);
   });
 
   it("rejects two agents with the same name", () => {

@@ -13,6 +13,7 @@ repository: {url: https://github.com/octocat/Hello-World, push: "off"}
 
 # Five fields: minute hour day-of-month month day-of-week. Quote the expression.
 # timezone is an IANA name; the default is UTC.
+# Or schedule: null for a deployment that only `bobos deployments run` starts.
 schedule: {cron: "0 9 * * 1-5", timezone: America/Chicago}
 
 # Optional. Added to the first message of each run as a JSON block.

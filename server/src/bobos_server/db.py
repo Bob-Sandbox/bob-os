@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, TypeVar
 
 from sqlalchemy import (
+    CHAR,
     JSON,
     BigInteger,
     Boolean,
@@ -32,7 +33,7 @@ metadata = MetaData(schema=SCHEMA)
 # columns with IS NULL (migration step 6 converted the `null` values that were stored before).
 Json = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
 
-# Schema version 10. The shapes of older versions are in migrations.py.
+# Schema version 11. The shapes of older versions are in migrations.py.
 projects = Table(
     "projects",
     metadata,
@@ -162,7 +163,7 @@ deleted_usage = Table(
 
 # A saved session start plus a cron schedule (`deployments/<name>.md`). `owner` is the member who
 # applied it: its sessions start as that member. `state` is active, paused or archived;
-# `next_run_at` is set only while active.
+# `next_run_at` is set only while active, and only with a `cron` (NULL: only a call runs it).
 deployments = Table(
     "deployments",
     metadata,
@@ -176,7 +177,7 @@ deployments = Table(
     Column("message", Text, nullable=False),
     Column("context", Json),
     Column("memory_stores", Json),
-    Column("cron", String(120), nullable=False),
+    Column("cron", String(120)),
     Column("timezone", String(64), nullable=False),
     Column("state", String(16), nullable=False),
     Column("paused_reason", Json),
@@ -188,6 +189,9 @@ deployments = Table(
 )
 
 # One firing of a deployment: the session it started, or the error that stopped it.
+# `triggered_by` is the key that called a manual run (NULL for a scheduled run). The idempotency
+# key is unique for a deployment and that key; a failed run releases it (NULL). The fingerprint is
+# the SHA-256 of the run's input (NULL without input); the input itself is not stored.
 deployment_runs = Table(
     "deployment_runs",
     metadata,
@@ -200,6 +204,10 @@ deployment_runs = Table(
     Column("session_id", String(64)),
     Column("error", Json),
     Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("triggered_by", String(32)),
+    Column("triggered_by_name", String(40)),
+    Column("idempotency_key", String(255)),
+    Column("idempotency_fingerprint", CHAR(64)),
 )
 
 

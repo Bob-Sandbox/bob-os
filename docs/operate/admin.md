@@ -24,7 +24,7 @@ Checks the configuration, the database and its schema version, that the vault ke
 
 ```text
 ok    configuration: stack bobos, backend native, sandbox image ghcr.io/bob-sandbox/bobos-sandbox:<version>
-ok    database: reachable, schema version 10, 2 projects, 3 active keys, 1 active admin keys
+ok    database: reachable, schema version 11, 2 projects, 3 active keys, 1 active admin keys
 ok    vault: 2 secrets open with BOBOS_VAULT_KEY
 ok    engine: podman-remote answers
 ok    sandbox image: ghcr.io/bob-sandbox/bobos-sandbox:<version> present, version <version>
@@ -48,7 +48,7 @@ The container's health check. It asks `/v1/health` of the server in the same con
 
 ### `migrate [--wait <seconds>]`
 
-Creates or updates the database schema. It is safe to run again: `schema version 4 (already up to date)`. `--wait` retries while the database does not answer. The bundle's `migrate` service runs it before every server start, so an upgrade migrates the database by itself. Schema version 3 adds [projects and members](../guides/projects-and-members.md): the tables `projects` and `api_keys`, and a project on every secret, environment and session. The migration puts every existing row into the project `default` and loses nothing. Schema version 4 adds the table `deleted_usage`, which keeps the usage of deleted sessions. Schema version 10 adds the table `admin_keys`, and turns each project key with the role `admin` into a `member`: an admin is now a key of the whole installation. Create new admin keys for the people who need them.
+Creates or updates the database schema. It is safe to run again: `schema version 4 (already up to date)`. `--wait` retries while the database does not answer. The bundle's `migrate` service runs it before every server start, so an upgrade migrates the database by itself. Schema version 3 adds [projects and members](../guides/projects-and-members.md): the tables `projects` and `api_keys`, and a project on every secret, environment and session. The migration puts every existing row into the project `default` and loses nothing. Schema version 4 adds the table `deleted_usage`, which keeps the usage of deleted sessions. Schema version 10 adds the table `admin_keys`, and turns each project key with the role `admin` into a `member`: an admin is now a key of the whole installation. Create new admin keys for the people who need them. Schema version 11 lets a deployment have no schedule, and adds to each deployment run the key that started it and its idempotency key ([integrations](../guides/integrations.md)).
 
 ### `token create`
 

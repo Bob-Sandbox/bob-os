@@ -107,7 +107,7 @@ bobos sessions events sesn_df958710ef114d35bb85453a -o wide
 bobos sessions result sesn_df958710ef114d35bb85453a -o wide
 ```
 
-`bobos sessions connect` with stdin closed returns when the turn ends or an approval waits, always with exit code 0. Then check `bobos sessions get <id> --json state,reason,pending_approvals`. In the events, look for a tool call that loads each skill, one that starts each subagent, and hook refusals. Ask the user before you answer an approval. The use-bobos skill has the full session workflow.
+`bobos sessions connect` with stdin closed returns when the turn ends or an approval waits, always with exit code 0. Then check `bobos sessions get <id> --json state,reason,pending_approvals`. To wait without the event log, `bobos sessions wait <id> --timeout 10m` gives the outcome in its exit code: 0 completed, 3 awaiting approval, 4 another end, 5 timed out. In the events, look for a tool call that loads each skill, one that starts each subagent, and hook refusals. Ask the user before you answer an approval. The use-bobos skill has the full session workflow.
 
 **Iterate.** After a fix, apply again and start a new session: each session records the agent version it started with.
 
@@ -121,7 +121,7 @@ bobos sessions result sesn_df958710ef114d35bb85453a -o wide
 | `bobos sessions start my-reviewer --agent-version 2 --message "..."` | Runs an older version. |
 | `bobos agents archive my-reviewer` | Hides the agent and stops new sessions. No prompt: confirm with the user first. `bobos apply` brings it back. |
 
-A scheduled deployment stays on its agent version until the deployment is applied again. If the agent has deployments, tell the user (schedule-bobos-agent skill).
+A deployment, with or without a schedule, stays on its agent version until the deployment is applied again. If the agent has deployments, tell the user (schedule-bobos-agent skill).
 
 ## Environments
 

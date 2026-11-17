@@ -26,6 +26,8 @@ bobos apply examples --yes --wait
 | [`node-gh`](#node-gh) | Environment | The GitHub CLI on top of the base image. |
 | [`team-notes`](#team-notes) | Memory store | A store that sessions attach, so that the agent keeps what it learns. |
 
+The [`github-issue-bot`](#github-issue-bot) example is not part of this apply. You apply it on purpose.
+
 ## hello
 
 [`examples/hello/agent.md`](../../examples/hello/agent.md) has a name, a description and two lines of instructions. It answers questions about the workspace.
@@ -108,6 +110,21 @@ bobos sessions start hello --memory team-notes \
 ```
 
 Expected result: when the turn ends, the event log shows `· memory team-notes: created /conventions/commits.md`, and `bobos memory cat team-notes /conventions/commits.md` prints the note. A second session with `--memory team-notes` can read it. [Memory stores](memory.md) walks through the rest.
+
+## github-issue-bot
+
+[`examples/github-issue-bot/`](../../examples/github-issue-bot/) is a bot that implements GitHub issues. A person labels an issue `bob`. A GitHub Actions workflow starts the deployment `implement-issue` with the issue as input, waits for the session, and comments on the issue with the pull request.
+
+| Part | Role |
+|---|---|
+| `issue-implementer/` | The agent, with limits. |
+| `deployments/implement-issue.md` | A deployment with `schedule: null` and the push rule `session`. |
+| `workflow.yml` | The GitHub Actions workflow, for `.github/workflows/` of the issue repository. |
+| `README.md` | The setup steps. |
+
+`bobos apply examples` does not apply it. It needs a project and a key of its own, its own Bob API key and a git token for one repository. Set these up as [Start work from another system](integrations.md) shows, then apply the folder as the bot's key.
+
+Expected result: a comment on the issue with the URL of the pull request that Bob opened.
 
 ## Next steps
 

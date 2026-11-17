@@ -20,6 +20,13 @@ describe("deploymentBody", () => {
     expect(deploymentBody(form({ repo: "https://github.com/a/b" })).repository).toEqual({ url: "https://github.com/a/b", push: "branches" });
     expect(deploymentBody(form({ ref: "dev" })).repository).toBeUndefined();
   });
+
+  it("sends an empty cron as a deployment without a schedule, with its time zone unless it is UTC", () => {
+    expect(deploymentBody(form({ cron: "  ", timezone: "UTC" })).schedule).toBeNull();
+    expect(previewBody(form({ cron: "", timezone: "UTC" })).body.schedule).toBeNull();
+    expect(deploymentBody(form({ cron: "  " })).schedule).toEqual({ cron: null, timezone: "America/Chicago" });
+    expect(previewBody(form({ cron: "" })).body.schedule).toEqual({ cron: null, timezone: "America/Chicago" });
+  });
 });
 
 describe("previewBody", () => {
@@ -94,6 +101,27 @@ describe("formOf", () => {
       name: "n", cron: "0 9 * * 1", agent: "hello", environment: "py", message: "M", description: "D", timezone: "Europe/Berlin",
       agentVersion: "1", repo: "https://github.com/a/b", ref: "dev", push: "off", context: '{\n  "team": "web"\n}', memoryStores: [],
     });
+  });
+
+  it("reads a null cron as an empty one, and saves it as null again", () => {
+    const d = {
+      name: "n", description: "", agent: "hello", agent_version: 1, environment: "default", message: "M", repository: null, context: null,
+      schedule: { cron: null, timezone: "UTC" },
+    } as unknown as Deployment;
+    const f = formOf(d);
+    expect(f.cron).toBe("");
+    expect(deploymentBody(f).schedule).toBeNull();
+  });
+
+  it("keeps the time zone of a deployment without a schedule, so that an edit changes nothing in it", () => {
+    const d = {
+      name: "n", description: "", agent: "hello", agent_version: 1, environment: "default", message: "M", repository: null, context: null,
+      schedule: { cron: null, timezone: "America/Chicago" },
+    } as unknown as Deployment;
+    const f = { ...formOf(d), message: "A new plan." };
+    expect(f.timezone).toBe("America/Chicago");
+    // The server stores what get showed: `changes` does not list the schedule.
+    expect(deploymentBody(f).schedule).toEqual(d.schedule);
   });
 
   it("keeps the memory stores with their instructions, and sends them back unchanged", () => {

@@ -83,20 +83,41 @@ See [Projects and members](../guides/projects-and-members.md).
 
 ## Deployments
 
-A deployment runs an agent on a schedule. For a step-by-step guide, see [Scheduled deployments](../guides/scheduled-deployments.md). It is a file `deployments/<name>.md`: the YAML header holds `name`, `agent`, `schedule` and the optional `description`, `agent_version`, `environment`, `repository`, `context` and `memory_stores` (the memory stores each session attaches: `{store, access, instructions}`), and the Markdown body is the first message. `context` is a map of keys and values that each run adds to its first message as JSON; `deployments get` shows it.
+A deployment runs an agent on a schedule, or when a run command starts it. For a step-by-step guide, see [Scheduled deployments](../guides/scheduled-deployments.md). It is a file `deployments/<name>.md`: the YAML header holds `name`, `agent`, `schedule` and the optional `description`, `agent_version`, `environment`, `repository`, `context` and `memory_stores` (the memory stores each session attaches: `{store, access, instructions}`), and the Markdown body is the first message. `context` is a map of keys and values that each run adds to its first message as JSON; `deployments get` shows it.
+
+`schedule` is `{cron, timezone}`, or `null` for a deployment without a schedule. Only `deployments run` (or the API) starts such a deployment. The key `schedule` must be in the file: it is how `apply` knows that a file outside a `deployments` folder is a deployment.
 
 A deployment runs the agent version that `agent_version` names. Without `agent_version`, it runs the version that is current when you apply it, and each apply moves it to the latest version.
 
 | Command | Options | Does |
 |---|---|---|
 | `deployments apply <path>` | `--dry-run`, `-y, --yes` | Applies deployment files only, as `apply` does. |
-| `deployments list` | `--all` | Lists deployments with state, agent version, schedule, next run and owner. `--all` includes archived ones. |
-| `deployments get <name>` | | Shows a deployment, its next five fire times and its message. |
-| `deployments run <name>` | | Starts a session now, as the owner. Works while paused. Exit 1 when the run could not start a session. |
+| `deployments list` | `--all` | Lists deployments with state, agent version, schedule, next run and owner. The schedule of a deployment without one is `none`. `--all` includes archived ones. |
+| `deployments get <name>` | | Shows a deployment, its next five fire times and its message. The schedule of a deployment without one is `none`. |
+| `deployments run <name>` | `--input <json>`, `--input-file <path\|->`, `--idempotency-key <key>`, `--retry <duration>`, `--wait`, `--timeout <duration>` | Starts a session now, as the owner. Works while paused. Exit 1 when the run could not start a session. See [Run with input](#run-with-input) for the options. |
 | `deployments pause <name>` | | Stops the scheduled runs. Running sessions go on. |
 | `deployments unpause <name>` | | Runs on the schedule again from the next fire time. Missed runs are not made up. |
 | `deployments archive <name>` | | Stops the deployment for good. |
-| `deployments runs <name>` | `--failed`, `--limit <n>` | Lists the runs, newest first, with their sessions or errors. |
+| `deployments runs <name> [run-id]` | `--failed`, `--limit <n>` | Lists the runs, newest first, with their sessions or errors. With a run id, shows that run: its status (`starting`, `started` or `failed`), its session or error, and the name of the API key that started it. |
+
+### Run with input
+
+With any of the options below, `deployments run` uses the run call that takes input and a key (`POST /v1/deployments/<name>/runs`), always with a key. Only without all of them, it uses the old run call, as before. A server from before this call refuses these options; the error says that the server needs a newer Bob OS.
+
+| Option | Effect |
+|---|---|
+| `--input <json>` | A JSON object for this run. Bob OS adds it to the session's first message, in a block of its own that is labelled as data from outside. Text that is not a JSON object is an error (exit code 1), before any call. |
+| `--input-file <path\|->` | Reads the input from a file, or from standard input with `-`. The same rules as `--input`. Use it for text from outside, such as an issue, so that the text is never on a command line. |
+| `--idempotency-key <key>` | The same key and the same input start at most one session. A second call with the key gets the first run again. Without this option, the CLI makes a key `cli-<uuid>` and uses it for every try of this command. 1 to 255 characters of letters, digits and `._:/#@+=-`. |
+| `--retry <duration>` | When the run failed for a reason that can pass (`error.retryable` is true, for example all sandboxes are busy), sends the same call with the same key and input again: after 15 seconds, then after twice the pause, up to 5 minutes, while the next try starts within the duration. Then it exits 1 with the last run. A run that failed for another reason is not sent again. |
+| `--wait` | After the session started, waits as `sessions wait` does. A table shows the outcome as `sessions wait` does. The JSON output is one object, `{"run": <run>, "wait": <wait result>}`, and the exit code follows the outcome (see [Exit codes](#exit-codes)). When the run did not start, the output is `{"run": <run>, "wait": null}` and the exit code is 1. When the session started but the wait fails (for example, Bob OS cannot be reached), the JSON output is also `{"run": <run>, "wait": null}`, so that a script has the session id; the error goes to stderr, with its exit code. |
+| `--timeout <duration>` | With `--wait`: stop waiting after this long. Exit code 5. Needs `--wait`. |
+
+A duration is a whole number with `s`, `m` or `h`: `30s`, `15m`, `2h`.
+
+A run that reads `starting` (a key that came back while its first call still starts the session) is read again every 2 seconds until it is `started` or `failed`, for at most 3 minutes. The run call can take more than 30 seconds; the CLI waits for its answer.
+
+These calls are tried again by themselves after a lost connection or a `429`, `502`, `503` or `504`: the run call with a key, the read of one run, the wait, and `sessions result`. At most 4 more tries, after 1, 2, 4 and 8 seconds, or after the time in `Retry-After` (at most 60 seconds). A `500` is never tried again. The old run call without a key is never tried again, because a second call starts a second session. Other commands do not try again.
 
 ## Memory stores
 
@@ -139,7 +160,8 @@ A memory store keeps text files from one session to the next. For a step-by-step
 | `sessions approve <id> <approval-id>` | | Allows an action that waits for approval. |
 | `sessions deny <id> <approval-id>` | | Refuses it. |
 | `sessions events <id>` | `--after <seq>` (default 0), `-f, --follow` | Prints the event log. With `--follow` and piped output, one JSON event per line. |
-| `sessions result <id>` | `--patch` | Shows the answer, the usage, the branch and the changed files; `--patch` adds the diff. |
+| `sessions wait <id>` | `--timeout <duration>` (default: no limit) | Waits until the session's turn ends, and prints the wait result: the `outcome` (`completed`, `failed`, `limit`, `interrupted`, `restarted`, `archived`, `awaiting_approval` or `idle`), the error of a failed turn, and the session. The exit code follows the outcome (see [Exit codes](#exit-codes)). Each call to the server waits at most 30 seconds, then the CLI calls again. On a session that does not run, it answers at once. Against a server from before this command, it says which release the server has and that the command needs a newer one. |
+| `sessions result <id>` | `--patch` | Shows the answer, the usage, the branch, one `Pull request: <url>` line for each pull request that the session opened, and the changed files; `--patch` adds the diff. `--json` has the pull requests as `pull_requests`. |
 | `sessions push <id>` | | Commits pending changes and pushes the session branch through the git proxy. Needs `GIT_TOKEN` in the vault; refused for a read-only session. Only the member who started the session can. |
 | `sessions fork <id>` | `--agent-version <n\|latest>`, `--env <environment>`, `--title <title>`, `-m, --message <text>`, `--empty`, `--connect` | Starts a new session from a copy of this one: the same settings, the workspace with every change, and Bob's conversation (`--empty`: a new conversation). The new session works on its own branch, and its usage starts at zero. The session must be idle, or archived with its workspace still there. Any member can fork; the fork uses your secrets. See [Run sessions](../guides/run-sessions.md#fork-a-session). |
 | `sessions restart <id>` | `--agent-version <n\|latest>`, `-m, --message <text>`, `--connect` | Continues the session in place: interrupts a running turn, clears a run that a failed turn left in flight, and leaves the session `idle (restarted)`. `--agent-version` moves it to another agent version from the next turn; the conversation goes on. `--message` starts a turn (only the member who started the session). The starter or an admin can restart. See [Run sessions](../guides/run-sessions.md#restart-a-session). |
@@ -213,9 +235,12 @@ Lists fit the terminal width (or `COLUMNS`). A column that does not fit is hidde
 
 | Code | Meaning |
 |---|---|
-| 0 | Success. |
-| 1 | A user error or an API error, for example a validation error or `session_busy`. Also `status` or `local status` with a failed check. |
+| 0 | Success. With a wait: the outcome is `completed`. |
+| 1 | A user error or an API error, for example a validation error or `session_busy`. Also `status` or `local status` with a failed check, and a run that did not start a session. |
 | 2 | Bob OS cannot be reached (`Cannot reach Bob OS at <url> ...`), or the server answered with an internal error (HTTP 5xx). |
+| 3 | `sessions wait` and `deployments run --wait`: the turn waits for an approval (`awaiting_approval`). A person must answer it. |
+| 4 | `sessions wait` and `deployments run --wait`: the turn ended another way: `failed`, `limit`, `interrupted`, `restarted`, `archived`, `idle`, or an outcome that this CLI does not know. |
+| 5 | `sessions wait` and `deployments run --wait`: the wait timed out (`--timeout`). The turn still runs. |
 | 130 | Cancelled with Ctrl-C. |
 
 ## Environment variables

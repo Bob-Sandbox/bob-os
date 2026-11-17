@@ -1,0 +1,141 @@
+# Bob implements an issue when a person adds the label "bob" to it, and comments
+# with the pull request. Copy this file to .github/workflows/ of the issue
+# repository. examples/github-issue-bot/README.md says how to set it up.
+#
+# The issue text comes from outside: it reaches the CLI only through
+# environment variables and a file, never inside a `run:` line.
+name: Bob implements the issue
+
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  implement:
+    if: github.event.label.name == 'bob'
+    # The default Bob OS install listens on 127.0.0.1. Use a self-hosted runner in
+    # the same network (runs-on: self-hosted), or a TLS reverse proxy in front of Bob OS.
+    runs-on: ubuntu-latest
+    # The start can retry for 30 minutes, and the wait takes at most 150 minutes.
+    timeout-minutes: 200
+    permissions:
+      issues: write
+    # One job at a time for each issue. The label name keeps jobs for other labels out of the group.
+    concurrency:
+      group: bob-issue-${{ github.event.issue.number }}-${{ github.event.label.name }}
+      cancel-in-progress: false
+    env:
+      BOBOS_API_URL: ${{ vars.BOBOS_API_URL }}
+      BOBOS_API_TOKEN: ${{ secrets.BOBOS_API_TOKEN }}
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The CLI comes from a release of Bob-Sandbox/bob-os. While that repository is
+      # private, the download needs a token that can read it. BOBOS_VERSION (optional)
+      # pins the release; without it, the latest one.
+      - name: Install the bobos CLI
+        env:
+          GH_TOKEN: ${{ secrets.BOBOS_CLI_TOKEN }}
+          BOBOS_VERSION: ${{ vars.BOBOS_VERSION }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bobos-cli"
+          gh release download ${BOBOS_VERSION:+"v$BOBOS_VERSION"} --repo Bob-Sandbox/bob-os \
+            --pattern 'bobos-*.tgz' --dir "$RUNNER_TEMP/bobos-cli"
+          npm install -g "$RUNNER_TEMP"/bobos-cli/bobos-*.tgz
+          bobos --cli-version
+
+      # A re-run of this workflow keeps GITHUB_RUN_ID, so it gets the same run: no second session.
+      # The step keeps the exit code and the run in run.json for the steps below, also when it fails.
+      - name: Start the run
+        id: run
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+        run: |
+          jq -n '{issue: {number: (env.ISSUE_NUMBER | tonumber), title: env.ISSUE_TITLE, body: env.ISSUE_BODY, url: env.ISSUE_URL}}' \
+            > "$RUNNER_TEMP/issue.json"
+          code=0
+          bobos deployments run implement-issue \
+            --input-file "$RUNNER_TEMP/issue.json" \
+            --idempotency-key "gh-${GITHUB_REPOSITORY}-${GITHUB_RUN_ID}" \
+            --retry 30m --json > "$RUNNER_TEMP/run.json" || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "session=$(jq -r '.session_id // empty | select(test("^sesn_[A-Za-z0-9]+$"))' "$RUNNER_TEMP/run.json" 2>/dev/null)" >> "$GITHUB_OUTPUT"
+          exit "$code"
+
+      # Exit code 0: completed. 3: waits for an approval. 4: ended another way. 5: still runs.
+      - name: Wait for the session
+        id: wait
+        if: steps.run.outputs.session != ''
+        env:
+          SESSION: ${{ steps.run.outputs.session }}
+        run: |
+          code=0
+          bobos sessions wait "$SESSION" --timeout 150m --json > "$RUNNER_TEMP/wait.json" || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "outcome=$(jq -r '.outcome // empty | select(test("^[a-z_]+$"))' "$RUNNER_TEMP/wait.json" 2>/dev/null)" >> "$GITHUB_OUTPUT"
+          exit "$code"
+
+      # It reads the session id from run.json: the start step may have been cancelled after the run started.
+      - name: Interrupt the session
+        if: cancelled()
+        run: |
+          session=$(jq -r '.session_id // empty | select(test("^sesn_[A-Za-z0-9]+$"))' "$RUNNER_TEMP/run.json" 2>/dev/null) || session=""
+          if [ -n "$session" ]; then bobos sessions interrupt "$session"; fi
+
+      # Only a fixed text, the session id, the outcome and the URLs of pull requests in
+      # this repository. Never Bob's answer or the pull request title: the issue can steer them.
+      - name: Comment on the issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          START_CODE: ${{ steps.run.outputs.code }}
+          CODE: ${{ steps.wait.outputs.code }}
+          OUTCOME: ${{ steps.wait.outputs.outcome }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          # A failed result call must not read as "no pull request".
+          set -o pipefail
+          log="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          # The pull requests of this repository, also on GitHub Enterprise.
+          prefix="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pull/"
+          session=$(jq -r '.session_id // empty | select(test("^sesn_[A-Za-z0-9]+$"))' "$RUNNER_TEMP/run.json" 2>/dev/null) || session=""
+          case "$START_CODE" in
+            ''|*[!0-9]*) start="the start step gave no exit code" ;;
+            *) start="the start ended with exit code $START_CODE" ;;
+          esac
+          if [ -z "$session" ]; then
+            # The answer can be lost after Bob OS started the session, or the run can still read starting.
+            text="Bob OS did not confirm that Bob started ($start). Re-run this workflow: it sends the same key, so it gets the same run and never starts a second session. See the workflow log: $log"
+          elif [ "$JOB_STATUS" = "cancelled" ]; then
+            text="The workflow was cancelled, and it interrupted Bob's session $session."
+          elif [ "$CODE" = "0" ]; then
+            if urls=$(bobos sessions result "$session" --json | jq -r --arg p "$prefix" \
+              '.pull_requests // [] | .[].url | select(type == "string" and startswith($p) and (.[($p | length):] | test("^[0-9]+$")))'); then
+              if [ -n "$urls" ]; then
+                text="Bob opened a pull request for this issue:"$'\n'"$(printf '%s\n' "$urls" | sed 's/^/- /')"
+              else
+                text="Bob finished session $session, but opened no pull request."
+              fi
+            else
+              text="Bob finished session $session, but the workflow could not read its result. See the workflow log: $log"
+            fi
+          elif [ "$CODE" = "3" ]; then
+            text="Bob waits for an approval in session $session. An admin answers it in the Bob OS console. Then re-run this workflow: it waits for the same session again."
+          elif [ "$CODE" = "4" ]; then
+            text="Bob stopped before it finished (outcome: ${OUTCOME:-unknown}) in session $session."
+          elif [ "$CODE" = "5" ]; then
+            text="Bob still works on session $session after 150 minutes. Re-run this workflow to wait again."
+          else
+            text="The workflow could not follow Bob's session $session. See the workflow log: $log"
+          fi
+          printf '%s\n' "$text" > "$RUNNER_TEMP/comment.md"
+          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
