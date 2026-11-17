@@ -873,3 +873,21 @@ async def test_clear_stale_run_leaves_a_live_turn_alone(database_url):
         await client.post(f"/v1/sessions/{s['id']}/interrupt")
         assert (await wait_idle(client, s["id"]))["reason"] == "interrupted"
         assert runner.in_flight == {}
+
+
+async def test_subagent_events_are_stored_linked_redacted_and_never_the_answer(database_url):
+    async with running_app(make_settings(database_url)) as client:
+        await setup_agent(client)
+        s = (await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": "SUBAGENT"})).json()
+        s = await wait_idle(client, s["id"])
+        events = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
+        spawn = next(e for e in events if e["type"] == "agent.tool_call" and e["data"]["tool"] == "spawn_subagent")
+        linked = [e for e in events if "subagent" in e["data"]]
+        assert [e["type"] for e in linked] == ["agent.tool_call", "agent.tool_result", "agent.message", "subagent.completed"]
+        for e in linked:
+            assert e["data"]["subagent"]["call_id"] == spawn["data"]["tool_call_id"]
+            assert e["data"]["subagent"]["name"] == "helper"
+        everything = json.dumps(events) + (await client.get(f"/v1/sessions/{s['id']}/result")).text
+        assert "bob-key-123456" not in everything and "[secret:BOB_API_KEY]" in linked[1]["data"]["output"]
+        result = (await client.get(f"/v1/sessions/{s['id']}/result")).json()
+        assert result["answer"].startswith("Done with turn 1") and "The key is" not in result["answer"]

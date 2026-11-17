@@ -62,6 +62,7 @@ The runner, Bob and the commands Bob runs have the same user (uid 1000) in the s
 
 - The runner and Bob are not dumpable. Another process of the same user cannot trace them or open their `/proc` entries, such as the runner's input, where the server delivers decisions, or Bob's environment.
 - The hook bridge of bob-agent-sdk does not take decisions. A command that calls it can run the agent's own hooks, but it cannot answer a permission request or change the tool name that a request shows.
+- A command that calls the hook bridge while a subagent runs can add a tool call or a result to the log that looks like the subagent's. The log of a subagent's work is a record of what the session reported, not proof of what Bob did.
 
 These protections stop a command from approving later requests or changing Bob. They do not make an approved command safe. That command runs as Bob, with Bob's secrets and network. Only the sandbox and its network rules contain it.
 

@@ -339,7 +339,10 @@ class FakeRunner:
     BOB_API_KEY split over several chunks), PAUSE_TEXT (waits like SLOW in the middle of a
     message, after its first chunk), NUL (NUL characters in the tool call, its result and the
     answer, as a command that prints binary output), RECALL (repeats every answer of the session's
-    conversation, which a fork copies, as Bob's conversation store would hold them: not redacted).
+    conversation, which a fork copies, as Bob's conversation store would hold them: not redacted),
+    SUBAGENT (a `spawn_subagent` call whose subagent `helper` runs a command that prints
+    BOB_API_KEY, then its message and summary at the end of the turn, as the runtime's
+    `bob_subagent` events).
 
     Memory lines (with attached stores), as the runtime's fake Bob: `MEMORY-WRITE <store> <path>
     <text>` writes a memory, `MEMORY-DELETE <store> <path>` deletes one. `${NAME}` in the text is
@@ -424,6 +427,9 @@ class FakeRunner:
                 key = request.env.get("BOB_API_KEY", "")
                 for chunk in (" key=", key[:3], key[3:7], key[7:] + " end."):
                     yield RunContentEvent(content=chunk, **ids)
+            if "SUBAGENT" in text:
+                async for item in self._subagent(request, ids):
+                    yield item
             yield CustomEvent(name="bob_plan", entries=[{"content": "Make a file", "status": "in_progress"}], **ids)
             args = {"command": f"echo turn {n} > fake-{n}.txt"}
             if "NUL" in text:
@@ -448,6 +454,26 @@ class FakeRunner:
             yield self._output(request, RunStatus.completed, answer, n=n)
         finally:
             self._live.pop(request.run_id, None)
+
+    async def _subagent(self, request: TurnRequest, ids: dict) -> AsyncIterator[Any]:
+        spawn = ToolExecution(tool_call_id="spawn_" + uuid4().hex[:8], tool_name="spawn_subagent",
+                              tool_args={"name": "helper", "description": "print the key"})
+        yield ToolCallStartedEvent(tool=spawn, **ids)
+        link = {"name": "helper", "call_id": spawn.tool_call_id, "at": "2026-11-16T10:00:01Z"}
+
+        def sub(event: dict) -> CustomEvent:
+            return CustomEvent(name="bob_subagent", metadata={"name": "bob_subagent", "event": event}, **ids)
+
+        yield sub({"type": "tool_call", "tool_call_id": "sub_1", "tool": "execute_command",
+                   "input": {"command": "echo $BOB_API_KEY"}, "subagent": link})
+        yield sub({"type": "tool_result", "tool_call_id": "sub_1", "tool": "execute_command",
+                   "output": request.env.get("BOB_API_KEY", ""), "is_error": False, "subagent": link})
+        spawn.result = "<task_result>printed the key</task_result>"
+        yield ToolCallCompletedEvent(tool=spawn, content=spawn.result, **ids)
+        yield sub({"type": "message", "text": f"The key is {request.env.get('BOB_API_KEY', '')}.", "subagent": link})
+        yield sub({"type": "subagent", "subagent": {"name": "helper", "call_id": spawn.tool_call_id},
+                   "subagent_id": "sub-task", "stop_reason": "stop", "is_error": False, "duration_ms": 5,
+                   "num_turns": 1, "num_tool_calls": 1, "cost": 0.0})
 
     async def _pause(self, turn: _FakeTurn) -> bool:
         """Wait about slow_seconds; False when the turn is cancelled meanwhile."""
