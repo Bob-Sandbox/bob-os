@@ -142,7 +142,7 @@ The run gets three fields. The old fields keep their meaning.
 |---|---|
 | `timeout` | Whole seconds, 0 to 50. Default 30. With 0, the call is one read. Another value: `422 invalid_request`. |
 
-When the session is not `running`, the call answers at once. Else it holds the request until the session leaves `running`, or until `timeout` passes. It always answers `200`. A timeout is `"outcome": null`, never a `408` or a `504`. The limit of 50 seconds stays under the read timeout of 60 seconds that many proxies use. A client sets its own HTTP timeout to `timeout` plus 15 seconds.
+When the session is not `running`, the call answers at once. Else it holds the request until the session leaves `running`, or until `timeout` passes. It answers `200` for every outcome. A timeout is also a `200`, with `"outcome": null`, never a `408` or a `504`. Errors: `401 unauthorized` (the key was revoked, also during the wait), `404 not_found` (no such session in the project), `422 invalid_request` (a bad `timeout`). The limit of 50 seconds stays under the read timeout of 60 seconds that many proxies use. A client sets its own HTTP timeout to `timeout` plus 15 seconds.
 
 ```json
 {
@@ -285,7 +285,7 @@ Each statement is safe to apply again. The step loses nothing. A server of this 
 
 | Command | Change |
 |---|---|
-| `bobos deployments run <name>` | New options `--input <json>`, `--input-file <path\|->`, `--idempotency-key <key>`, `--retry <duration>`, `--wait`, `--timeout <duration>`. With any of the first four, it calls `POST .../runs`. Without them, it calls `POST .../run`, as today. `--wait` alone also calls `.../run`. |
+| `bobos deployments run <name>` | New options `--input <json>`, `--input-file <path\|->`, `--idempotency-key <key>`, `--retry <duration>`, `--wait`, `--timeout <duration>`. With any of them, it calls `POST .../runs` with a key. Without them, it calls `POST .../run`, as today. |
 | `bobos deployments runs <name> [run-id]` | With a run id: that one run. |
 | `bobos sessions wait <id> [--timeout <duration>]` | New. Calls `/wait` with `timeout=30` until `outcome` is not `null` or the time passes. Default: no time limit. Prints the wait result. |
 | `bobos sessions result <id>` | Shows one `Pull request:` line for each pull request. `--json` has the field. |
@@ -293,11 +293,13 @@ Each statement is safe to apply again. The step loses nothing. A server of this 
 
 Rules of `deployments run`:
 
-- **The key.** Without `--idempotency-key`, the CLI makes `cli-<uuid>` once, and uses it for every retry of this command.
-- **A `starting` run.** The CLI reads `GET .../runs/{run_id}` every 2 seconds until the run is `started` or `failed`, for at most 3 minutes.
+- **The key.** Without `--idempotency-key`, the CLI makes `cli-<uuid>` once, and uses it for every retry of this command. So every new option makes a retry safe. A new option needs a server with Phase 1: an older one answers `405`, and the CLI says that the server needs a newer Bob OS.
+- **A duration** is a whole number with `s`, `m` or `h`: `30s`, `15m`, `2h`.
+- **A `starting` run.** The CLI reads `GET .../runs/{run_id}` every 2 seconds until the run is `started` or `failed`, for at most 3 minutes. A run that still reads `starting` then: exit code 1, and the CLI prints the run.
 - **`--retry <duration>`.** When the run is `failed` with `error.retryable: true`, the CLI sends the same call with the same key after 15 seconds, then doubles the pause up to 5 minutes, until the duration ends. Then it exits 1 with the last run.
 - **`--input-file -`** reads standard input. Text that is not a JSON object is an error, exit code 1, before any call.
-- **`--wait`.** After the session started, the CLI waits as `sessions wait` does. The output is one JSON object, `{"run": <run>, "wait": <wait result>}`, and the exit code follows the outcome.
+- **`--wait`.** After the session started, the CLI waits as `sessions wait` does, and the exit code follows the outcome. The JSON output (with `--json`, or when stdout is not a terminal) is one object, `{"run": <run>, "wait": <wait result>}`. A terminal shows a table. When the run did not start, the JSON output is `{"run": <run>, "wait": null}`, with exit code 1.
+- **`--timeout <duration>`** needs `--wait`. When the time passes, exit code 5.
 - **Output** without `--wait`: the run, as today.
 
 Automatic retries: only the calls of these commands (the keyed `POST .../runs`, the run read, the wait and the result) are tried again by themselves, after a lost connection or a `429`, `502`, `503` or `504`. At most 4 more tries, after 1, 2, 4 and 8 seconds, or after `Retry-After` when the answer has it. A `500` is never tried again. Every other command behaves as today.
@@ -327,10 +329,12 @@ Phase 1 adds no role. A bot uses a **dedicated member key in a dedicated project
 | Step | Who | Command |
 |---|---|---|
 | 1 | An admin | `bobos projects create bots` |
-| 2 | An admin | `bobos keys create github-bot` in that project. Store the token as a CI secret. |
+| 2 | An admin | `bobos keys create github-bot --project bots`. Store the token as a CI secret. |
 | 3 | The bot key | `bobos secrets set BOB_API_KEY --mine`: its own Bob API key, with a low budget. |
-| 4 | An admin | `bobos secrets set GIT_TOKEN`: a fine-grained token for the one repository. |
-| 5 | The bot key | `bobos apply ./definitions`: the agent, the environment and the deployment. |
+| 4 | An admin | `bobos secrets set GIT_TOKEN --project bots`: a fine-grained token for the one repository. |
+| 5 | The bot key | `bobos apply ./definitions --yes`: the agent, the environment and the deployment. |
+
+"The bot key" means: the command runs with `BOBOS_API_URL` set to the server and `BOBOS_API_TOKEN` set to the bot's token. A project key always works in its own project, so it needs no `--project`.
 
 Rules for a deployment that takes untrusted input:
 
@@ -348,7 +352,7 @@ What the member key can also do, and what to do about it:
 | A leaked key can apply agents and start ad-hoc sessions in its project. | A dedicated project: the key reaches nothing else. Revoke the key at once when it leaks. |
 | A person who applies the deployment again becomes its owner. The bot then gets `403`. | Only the bot key applies the deployment, for example from a CI job. |
 | Pause does not stop the bot: an owner's run works while the deployment is paused. | To stop the bot, an admin revokes its key, or the owner archives the deployment. |
-| Approvals in the bot's sessions | Only the starter or an admin answers them. An admin answers in the console. |
+| Approvals in the bot's sessions | The agent keeps the default `approval: ask`. A session can then stop at an approval: the wait answers `awaiting_approval` (CLI exit code 3). Only the starter or an admin answers it; an admin answers in the console. `approval: auto` is not advised for untrusted input: then no person sees a command before it runs. |
 
 Phase 2 replaces this with the `runner` role (section 5.1). The bot's commands do not change.
 
