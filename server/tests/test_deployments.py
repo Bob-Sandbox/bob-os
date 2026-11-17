@@ -572,7 +572,10 @@ async def test_failures_transient_and_unfixable(database_url):
         assert run["error"]["code"] == "agent_archived"
         got = (await client.get("/v1/deployments/nightly-review")).json()
         assert got["state"] == "paused" and got["next_run_at"] is None
-        assert got["paused_reason"] == {"type": "error", "error": run["error"], "run_id": run["id"]}
+        # The pause records the run's error; `retryable` is added only when a run is read.
+        stored = {"code": run["error"]["code"], "message": run["error"]["message"]}
+        assert got["paused_reason"] == {"type": "error", "error": stored, "run_id": run["id"]}
+        assert run["error"]["retryable"] is False
         failed = (await client.get("/v1/deployments/nightly-review/runs?failed=true")).json()["runs"]
         assert [r["error"]["code"] for r in failed] == ["agent_archived", "missing_bob_api_key"]
 

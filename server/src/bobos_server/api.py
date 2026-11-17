@@ -12,7 +12,7 @@ from fastapi import APIRouter, Body, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from bobos_server import __version__, db, sessions, stack
+from bobos_server import __version__, db, deployments, sessions, stack
 from bobos_server.console import is_console_path
 from bobos_server.errors import ApiError, error_body
 from bobos_server.projects import DEFAULT, Identity, Projects, installation
@@ -573,6 +573,11 @@ async def deployment_runs(request: Request, name: str, failed: bool = False,
     return {"runs": runs}
 
 
+@router.get("/deployments/{name}/runs/{run_id}")
+async def deployment_run(request: Request, name: str, run_id: str) -> dict:
+    return await db.off_loop(_state(request).deployments.get_run, caller(request).project, name, run_id)
+
+
 @router.post("/deployments/{name}/pause")
 async def pause_deployment(request: Request, name: str) -> dict:
     who = await deployment_of(request, name, "pause it")
@@ -594,7 +599,37 @@ async def archive_deployment(request: Request, name: str) -> dict:
 @router.post("/deployments/{name}/run")
 async def run_deployment(request: Request, name: str) -> dict:
     who = await deployment_of(request, name, "run it")
-    return await _state(request).deployments.run_now(who.project, name)
+    run, _ = await _state(request).deployments.run_now(who, name)
+    return run
+
+
+# The value of an Idempotency-Key header (docs/API.md section 3.2).
+IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9._:/#@+=-]{1,255}")
+
+
+@router.post("/deployments/{name}/runs")
+async def start_deployment_run(request: Request, name: str) -> JSONResponse:
+    """A run with the caller's input (docs/API.md section 3.2). The rights come first, so that a
+    replay never answers a caller who may not run the deployment."""
+    who = await deployment_of(request, name, "run it")
+    raw = await request.body()
+    body: Any = None
+    if raw.strip():
+        try:  # parsed here, so that JSON too deep for the parser is a 422 as well
+            body = json.loads(raw)
+        except (ValueError, RecursionError):
+            raise ApiError(422, "invalid_request", "The body must be JSON, such as {\"input\": {...}}") from None
+    body = _object({} if body is None else body)
+    extra = [k for k in body if k != "input"]
+    if extra:
+        raise ApiError(422, "unknown_key", f"unknown run key: {extra[0]!r} (allowed: input)")
+    data = deployments.check_input(body.get("input"))
+    given = request.headers.getlist("idempotency-key")
+    if given and (len(given) > 1 or not IDEMPOTENCY_KEY.fullmatch(given[0])):
+        raise ApiError(422, "invalid_request", "The Idempotency-Key header must be one value of 1 to 255 characters: "
+                                               "letters, digits and . _ : / # @ + = -")
+    run, replayed = await _state(request).deployments.run_now(who, name, data, given[0] if given else None)
+    return JSONResponse(run, headers={"Idempotent-Replayed": "true"} if replayed else None)
 
 
 # -- memory stores ------------------------------------------------------------------
