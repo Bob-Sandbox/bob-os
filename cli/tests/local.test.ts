@@ -459,12 +459,12 @@ describe("bobos local down, status, path, upgrade", () => {
     const { cli, port, dir } = setup();
     expect((await cli(["local", "upgrade", "--stack", STACK])).stderr).toMatch(/no local stack/);
     await cli(["local", "up", "--stack", STACK, "--port", port, "--version", "0.2.0"]);
-    const r = await cli(["local", "upgrade", "--stack", STACK, "--version", "0.5.5", "--dry-run"]);
+    const r = await cli(["local", "upgrade", "--stack", STACK, "--version", "0.5.6", "--dry-run"]);
     expect(r.code).toBe(0);
     const plan = JSON.parse(r.stdout);
-    expect(plan.version).toBe("0.5.5");
+    expect(plan.version).toBe("0.5.6");
     expect(plan.commands.map((c: any) => c.argv.at(-1))).toEqual(["pull", "-d"]);
-    expect(parseEnv(plan.files.find((f: any) => f.path.endsWith(".env")).content)).toMatchObject({ BOBOS_VERSION: "0.5.5", BOBOS_PORT: port, BOBOS_API_TOKEN: "<kept>" });
+    expect(parseEnv(plan.files.find((f: any) => f.path.endsWith(".env")).content)).toMatchObject({ BOBOS_VERSION: "0.5.6", BOBOS_PORT: port, BOBOS_API_TOKEN: "<kept>" });
     expect(parseEnv(readFileSync(join(dir, ".env"), "utf8")).BOBOS_VERSION).toBe("0.2.0");
   });
 });
