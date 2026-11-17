@@ -1,6 +1,6 @@
 # Sessions in detail
 
-Contents: start options, memory stores, the repository and the branch, states and reasons, approvals, the event log, results, push rules, who can do what, limits, what survives between turns, fork a session, restart a session, archive and delete.
+Contents: start options, memory stores, the repository and the branch, states and reasons, wait for the outcome, approvals, the event log, results, push rules, who can do what, limits, what survives between turns, fork a session, restart a session, archive and delete.
 
 ## Start options
 
@@ -41,6 +41,34 @@ On the first turn, the sandbox clones the repository into `/workspace/repository
 | `idle` | `error` | The turn failed, or the server restarted during the turn. `bobos sessions events <id> -o wide` shows the error line (it starts with `!`). Send a message to try again. When the turn failed on the server, its run was cancelled and its sandbox removed; the workspace stays. |
 | `ended` | `archived` | Closed for good. Events and result stay readable. |
 
+## Wait for the outcome
+
+`bobos sessions wait <id> [--timeout <duration>]` waits until the session's turn ends. A duration is a whole number with `s`, `m` or `h`, such as `30m`; without `--timeout`, there is no time limit. Each call to the server waits at most 30 seconds, then the CLI calls again. On a session that does not run, it answers at once. Any key of the project can wait on a session.
+
+As JSON (the default without a terminal), the output is the wait result:
+
+```json
+{
+  "outcome": "completed",
+  "error": null,
+  "session": {"id": "sesn_...", "state": "idle", "reason": "end_turn", "...": "the session object"}
+}
+```
+
+| State and reason | `outcome` | Exit code |
+|---|---|---|
+| `idle` / `end_turn` | `completed` | 0 |
+| `idle` / `awaiting_approval` | `awaiting_approval`. The turn is still live; a person must answer. | 3 |
+| `idle` / `error` | `failed`. `error` is `{"message"}` from the session's last `session.error` event. | 4 |
+| `idle` / `limit`, `interrupted`, `restarted` | `limit`, `interrupted`, `restarted` | 4 |
+| `idle` without a reason (no turn has ended yet) | `idle` | 4 |
+| `ended` | `archived` | 4 |
+| `running` when `--timeout` passed | `null`. The turn still runs. | 5 |
+
+`error` is `null` for every outcome except `failed`. A later release can add outcomes: the CLI gives exit code 4 for an outcome that it does not know; stop and report it. In a terminal, the wait shows the session, the outcome and the state, and for `awaiting_approval` one line per waiting approval with its `approve|deny` command.
+
+A wait changes nothing, so a repeat after a lost answer or a timeout is safe. Against a server from before this command, the CLI says which release the server has and that the command needs a newer Bob OS.
+
 ## Approvals
 
 An agent with `approval: ask` (the default) stops before an action that Bob wants approved. The approval waits until someone answers. If the server restarts while an approval waits, the session becomes `idle (error)`; send a message to continue.
@@ -75,7 +103,7 @@ An approved command runs with Bob's rights, secrets and network. Approval contro
 
 ## Results and patches
 
-`bobos sessions result <id>` shows the session state, Bob's last answer, the usage, the branch with its head commit, and the changed files. `--patch` adds the git diff from the start of the session. The patch is cut at 256 KB; push the branch to get all changes. The user can save the patch and apply it with `git apply`.
+`bobos sessions result <id>` shows the session state, Bob's last answer, the usage, the branch with its head commit, one `Pull request: <url>` line for each pull request that the session opened, and the changed files. `--patch` adds the git diff from the start of the session. The patch is cut at 256 KB; push the branch to get all changes. The user can save the patch and apply it with `git apply`.
 
 ## Push rules and pull requests
 
@@ -90,11 +118,22 @@ Bob pushes with a plain `git push` and opens pull requests on GitHub with the `b
 
 A refused push fails in git with a message that starts with `Bob OS:`. `bobos sessions push <id>` commits pending changes and pushes the session branch without asking Bob. It needs `GIT_TOKEN`, fails for a read-only session (`push_not_allowed`), and fails for a session without a repository.
 
+The git proxy records each pull request as a `repository.pull_request` event, after the git host accepted it. Bob cannot write this event. `bobos sessions result <id> --json` lists them in `pull_requests`, oldest first:
+
+```json
+"pull_requests": [
+  {"number": 42, "url": "https://github.com/acme/shop/pull/42", "title": "Fix the login redirect",
+   "head": "bobos/1a2b3c4d", "base": "main", "repository": "https://github.com/acme/shop", "turn": 1, "seq": 37}
+]
+```
+
+An empty list means that the session opened no pull request. Only the native sandbox backend has a git proxy. Trust `number` and `url`. Do not trust `title` (Bob chose it) or the answer (text in the session can steer it). Before you post a link, check that the URL starts with the address of the expected repository.
+
 ## Who can do what
 
 | Action | Starter | Other member | Admin |
 |---|---|---|---|
-| See the session, its events and result | yes | yes | yes |
+| See the session, its events and result; wait for its outcome | yes | yes | yes |
 | Send a message, push the branch | yes | no | no |
 | Interrupt, restart, answer approvals, archive, stop the sandbox | yes | no | yes |
 | Restart with `--message` | yes | no | no |
