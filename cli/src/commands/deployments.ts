@@ -133,7 +133,7 @@ export function registerDeployments(program: Command): void {
         const retryMs = opts.retry !== undefined ? parseDuration(opts.retry, "--retry") : undefined;
         const timeoutMs = opts.timeout !== undefined ? parseDuration(opts.timeout, "--timeout") : undefined;
         const input = opts.input !== undefined ? parseInput(opts.input, "--input")
-          : opts.inputFile !== undefined ? parseInput(readInputFile(opts.inputFile), `The input from ${opts.inputFile === "-" ? "standard input" : opts.inputFile}`)
+          : opts.inputFile !== undefined ? parseInput(await readInputFile(opts.inputFile), `The input from ${opts.inputFile === "-" ? "standard input" : opts.inputFile}`)
           : undefined;
         const client = clientOf(cmd);
         // With any new option: the run call that takes input and a key. Without them: `.../run`, as before.

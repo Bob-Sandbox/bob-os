@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { ApiError, enc, type ApiClient } from "./api.js";
 import { sleep, type Session } from "./events.js";
+import { readStdin } from "./prompt.js";
 import { cliVersion } from "./source.js";
 
 export interface Run {
@@ -66,9 +67,9 @@ export function parseInput(text: string, source: string): Record<string, unknown
 }
 
 /** The text of `--input-file`: a file, or standard input for `-`. */
-export function readInputFile(path: string): string {
+export async function readInputFile(path: string): Promise<string> {
   try {
-    return readFileSync(path === "-" ? 0 : path, "utf8");
+    return path === "-" ? await readStdin() : readFileSync(path, "utf8");
   } catch (err) {
     throw new Error(`Cannot read --input-file ${path}: ${(err as Error).message}`);
   }
