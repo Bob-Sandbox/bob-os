@@ -1,3 +1,4 @@
+import { ScrollTable } from "../components/ScrollTable";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { ActionMenu, type MenuItem } from "../components/ActionMenu";
@@ -85,7 +86,7 @@ export function MemoryStores() {
   const filtered = !!query.trim() || status !== "active" || created !== "all";
 
   return (
-    <div className="page">
+    <div className="page page-fill">
       <PageHeader
         title="Memory stores"
         subtitle="Store and search what Bob agents remember"
@@ -102,11 +103,14 @@ export function MemoryStores() {
       <div className={`split${panel ? " split-open" : ""}`}>
         <div className="split-main">
           {stores.loading ? <Loading label="Loading memory stores" /> : rows.length ? (
-            <div className="table-wrap">
-              <table className="table table-compact memory-table">
-                <thead><tr><th>ID</th><th>Name</th><th className="num">Memories</th><th>Created</th><th aria-label="Actions" /></tr></thead>
-                <tbody>
-                  {rows.map((s) => (
+            <ScrollTable
+              label="Memory stores"
+              id="memory-stores"
+              pageKey={`${query}|${created}|${status}`}
+              items={rows}
+              className="table-compact memory-table"
+              head={<tr><th>ID</th><th>Name</th><th className="num">Memories</th><th>Created</th><th aria-label="Actions" /></tr>}
+              row={(s) => (
                     <tr key={s.name} className={`row-click${s.name === selected ? " row-editing" : ""}`} onClick={() => setSelected(s.name === selected ? undefined : s.name)}>
                       <td className="mono cell-clip" title={s.id ?? undefined}>{s.id}</td>
                       <td className="cell-clip">
@@ -117,10 +121,8 @@ export function MemoryStores() {
                       <td className="muted" title={dateTime(s.created_at)}>{ago(s.created_at)}</td>
                       <td className="num"><ActionMenu label={`Actions for ${s.name}`} items={actions.items(s, () => open(s))} /></td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+              )}
+            />
           ) : !stores.error && (
             <Empty title={filtered ? "No memory stores match the filters" : "No memory stores yet"}>
               {filtered ? "Change the search or the filters to see more." : <>Create one here, or write a <code>memory/&lt;name&gt;.yaml</code> file and run <code>bobos apply</code>.</>}
@@ -560,11 +562,13 @@ function MemoryHistory({ store, path, heads, archived, onRestored, onOpen }: {
   if (!versions.data.length) return <div className="muted">No versions.</div>;
   return (
     <div className="memory-history">
-      <div className="table-wrap">
-        <table className="table table-compact">
-          <thead><tr><th>Change</th>{!path && <th>Path</th>}<th>By</th><th>When</th><th className="num">Size</th><th aria-label="Actions" /></tr></thead>
-          <tbody>
-            {versions.data.map((v) => {
+      <ScrollTable
+        label="Versions"
+        items={versions.data}
+        className="table-compact"
+        fill={false}
+        head={<tr><th>Change</th>{!path && <th>Path</th>}<th>By</th><th>When</th><th className="num">Size</th><th aria-label="Actions" /></tr>}
+        row={(v) => {
               const head = heads?.has(v.id) ?? false;
               const restorable = !v.redacted_at && v.operation !== "delete" && !head;
               return (
@@ -579,10 +583,8 @@ function MemoryHistory({ store, path, heads, archived, onRestored, onOpen }: {
                     </>
                   } />
               );
-            })}
-          </tbody>
-        </table>
-      </div>
+        }}
+      />
       {confirm?.what === "restore" && (
         <Confirm title="Restore this version" confirmLabel="Restore" onClose={() => setConfirm(undefined)}
           onConfirm={async () => {

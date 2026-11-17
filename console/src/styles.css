@@ -220,7 +220,6 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 .chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .chip { font-size: 12px; padding: 0 7px; border-radius: 3px; background: var(--bg-code); }
 .plain-list { margin: 0; padding-left: 18px; }
-.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; }
 .table { width: 100%; border-collapse: collapse; }
 .table th { text-align: left; font-weight: 500; font-size: 12px; color: var(--text-muted); padding: 8px 12px; background: var(--bg-panel); border-bottom: 1px solid var(--border); white-space: nowrap; }
 .table td { padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -234,6 +233,28 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 .token { word-break: normal; overflow-wrap: break-word; }
 .table .num { text-align: right; white-space: nowrap; }
 .row-active { background: var(--bg-selection); }
+/* Tables (ScrollTable): a card whose body scrolls under a pinned header, with a page indicator.
+   The card is as tall as its rows. In a `page-fill` page it grows at most to the height the page
+   leaves (it shrinks from its content size, never grows), so the page does not scroll; elsewhere
+   its body is at most 70% of the window. Only then do the rows scroll under the header. */
+.page-fill { height: 100%; min-height: 0; }
+.page-fill .split, .page-fill .split-main { flex: 1 1 auto; min-height: 0; }
+.page-fill > .table-card-fill, .page-fill .split-main > .table-card-fill { flex: 0 1 auto; min-height: 0; }
+.page-fill .split { grid-template-rows: minmax(0, 1fr); }
+.page-fill .split-main { align-self: stretch; }
+.page-fill .side-panel { max-height: 100%; }
+.table-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-page); overflow: hidden; }
+.table-scroll { flex: 1 1 auto; min-height: 0; max-height: 70vh; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; -ms-overflow-style: none; }
+.page-fill .table-card-fill .table-scroll { max-height: none; }
+.table-scroll::-webkit-scrollbar { display: none; }
+.table-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.table-scroll .table thead th { position: sticky; top: 0; z-index: 2; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--border); }
+.pager { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 7px 12px; border-top: 1px solid var(--border); background: var(--bg-panel); }
+.pager-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 1px solid var(--border-strong); border-radius: 4px; background: transparent; color: var(--text-strong); font: inherit; font-size: 16px; line-height: 1; cursor: pointer; }
+.pager-btn:hover:not(:disabled) { background: var(--bg-hover); }
+.pager-btn:disabled { color: var(--text-muted); opacity: 0.45; cursor: default; }
+.pager-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.pager-box { min-width: 44px; padding: 3px 8px; border: 1px solid var(--border-strong); border-radius: 4px; font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; color: var(--text-strong); }
 .row-title { color: var(--text-strong); font-weight: 500; }
 .row-sub { font-size: 12px; color: var(--text-muted); }
 /* Forks nested under their parent session (Sessions page). */

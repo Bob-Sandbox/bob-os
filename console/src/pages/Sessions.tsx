@@ -9,7 +9,9 @@ import { ago, money, sessionStatus, shortId } from "../lib/format";
 import { DEFAULT_PUSH, hasGitToken, newSessionBody, PUSH_RULES, type PushRule } from "../lib/git";
 import { useAction, useApi, useAsync } from "../lib/hooks";
 import { loadExpanded, saveExpanded, toggled } from "../lib/expanded";
-import { sessionTree, visibleRows, type SessionRow } from "../lib/sessionTree";
+import { readKept, writeKept } from "../lib/kept";
+import { sessionTree, visibleRows, type SessionNode, type SessionRow } from "../lib/sessionTree";
+import { ScrollTable } from "../components/ScrollTable";
 
 const STATES = [
   { id: "", label: "All states" },
@@ -20,86 +22,116 @@ const STATES = [
 ];
 
 /**
- * The sessions as a table. With `expanded` and `onToggle`, forks nest under their parent session
- * (sessionTree): a parent row has a chevron that shows or hides its forks.
+ * The sessions as a table (ScrollTable). With `expanded` and `onToggle`, forks nest under their
+ * parent session (sessionTree): a parent row has a chevron that shows or hides its forks, and a
+ * parent with its forks is one row for paging, so a group never splits across pages.
  */
-export function SessionTable({ sessions, showAgent = true, expanded, onToggle }: {
+export function SessionTable({ sessions, showAgent = true, expanded, onToggle, pageKey, fill = true, tableId }: {
   sessions: Session[]; showAgent?: boolean; expanded?: ReadonlySet<string>; onToggle?: (id: string) => void;
+  pageKey?: unknown; fill?: boolean; tableId?: string;
 }) {
   const showStarter = hasMembers(useCaller());
   const tree = expanded !== undefined && onToggle !== undefined;
-  const rows: SessionRow[] = tree
-    ? visibleRows(sessionTree(sessions), expanded)
-    : sessions.map((s) => ({ node: { session: s, children: [], latest: s.updated_at }, depth: 0 }));
+  const groups: SessionNode[] = tree
+    ? sessionTree(sessions)
+    : sessions.map((s) => ({ session: s, children: [], latest: s.updated_at }));
+  const line = ({ node, depth }: SessionRow) => {
+    const s = node.session;
+    const forks = node.children.length;
+    const open = !!expanded?.has(s.id);
+    return (
+      <tr key={s.id} className={depth ? "row-fork" : undefined}>
+        <td className="cell-text">
+          <div className={tree ? "tree-cell" : undefined} style={depth ? { paddingLeft: `${(depth - 1) * 20 + 4}px` } : undefined}>
+            {depth > 0 && <span className="tree-marker" aria-hidden>└</span>}
+            {tree && (forks > 0 ? (
+              <button type="button" className={`tree-toggle${open ? " open" : ""}`} aria-expanded={open}
+                aria-label={`${open ? "Hide" : "Show"} the forks of ${s.title || s.id}`} onClick={() => onToggle!(s.id)}>
+                <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d="M9 6l6 6-6 6" /></svg>
+              </button>
+            ) : <span className="tree-toggle-space" aria-hidden />)}
+            <div className="tree-body">
+              <Link to={`/sessions/${encodeURIComponent(s.id)}`} className="row-title">{s.title || "Untitled session"}</Link>
+              <div className="row-sub mono">
+                {shortId(s.id)}
+                {forks > 0 && <span className="tree-count"> · {forks} {forks === 1 ? "fork" : "forks"}</span>}
+              </div>
+            </div>
+          </div>
+        </td>
+        <td className="nowrap"><StatePill session={s} /></td>
+        {showAgent && (
+          <td className="nowrap">
+            <Link to={`/agents/${encodeURIComponent(s.agent)}`}>{s.agent}</Link>
+            <span className="muted"> v{s.agent_version}</span>
+          </td>
+        )}
+        {showStarter && <td className="nowrap">{s.created_by?.name}</td>}
+        <td className="num">{s.turns}</td>
+        <td className="num mono">{money(s.usage?.total_cost)}</td>
+        <td className="nowrap" title={s.updated_at}>{ago(s.updated_at)}</td>
+      </tr>
+    );
+  };
   return (
-    <div className="table-wrap">
-      <table className="table">
-        <thead>
-          <tr>
-            <th>Session</th>
-            <th>State</th>
-            {showAgent && <th>Agent</th>}
-            {showStarter && <th>Started by</th>}
-            <th className="num">Turns</th>
-            <th className="num">Cost</th>
-            <th>Updated</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(({ node, depth }) => {
-            const s = node.session;
-            const forks = node.children.length;
-            const open = !!expanded?.has(s.id);
-            return (
-            <tr key={s.id} className={depth ? "row-fork" : undefined}>
-              <td className="cell-text">
-                <div className={tree ? "tree-cell" : undefined} style={depth ? { paddingLeft: `${(depth - 1) * 20 + 4}px` } : undefined}>
-                  {depth > 0 && <span className="tree-marker" aria-hidden>└</span>}
-                  {tree && (forks > 0 ? (
-                    <button type="button" className={`tree-toggle${open ? " open" : ""}`} aria-expanded={open}
-                      aria-label={`${open ? "Hide" : "Show"} the forks of ${s.title || s.id}`} onClick={() => onToggle!(s.id)}>
-                      <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d="M9 6l6 6-6 6" /></svg>
-                    </button>
-                  ) : <span className="tree-toggle-space" aria-hidden />)}
-                  <div className="tree-body">
-                    <Link to={`/sessions/${encodeURIComponent(s.id)}`} className="row-title">{s.title || "Untitled session"}</Link>
-                    <div className="row-sub mono">
-                      {shortId(s.id)}
-                      {forks > 0 && <span className="tree-count"> · {forks} {forks === 1 ? "fork" : "forks"}</span>}
-                    </div>
-                  </div>
-                </div>
-              </td>
-              <td className="nowrap"><StatePill session={s} /></td>
-              {showAgent && (
-                <td className="nowrap">
-                  <Link to={`/agents/${encodeURIComponent(s.agent)}`}>{s.agent}</Link>
-                  <span className="muted"> v{s.agent_version}</span>
-                </td>
-              )}
-              {showStarter && <td className="nowrap">{s.created_by?.name}</td>}
-              <td className="num">{s.turns}</td>
-              <td className="num mono">{money(s.usage?.total_cost)}</td>
-              <td className="nowrap" title={s.updated_at}>{ago(s.updated_at)}</td>
-            </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <ScrollTable
+      label="Sessions"
+      id={tableId}
+      items={groups}
+      pageKey={pageKey}
+      fill={fill}
+      head={
+        <tr>
+          <th>Session</th>
+          <th>State</th>
+          {showAgent && <th>Agent</th>}
+          {showStarter && <th>Started by</th>}
+          <th className="num">Turns</th>
+          <th className="num">Cost</th>
+          <th>Updated</th>
+        </tr>
+      }
+      row={(group) => visibleRows([group], expanded ?? new Set()).map(line)}
+    />
   );
 }
 
+/** The filters of the Sessions page, in its URL and kept for the project in sessionStorage. */
+const FILTERS = ["agent", "state", "limit", "mine"] as const;
+const filtersKey = (project: string) => `bobos.console.sessions.filters.${project}`;
+
 export function Sessions() {
   const api = useApi();
-  const [params, setParams] = useSearchParams();
+  const [urlParams, setParams] = useSearchParams();
+  const caller = useCaller();
+  // A plain /sessions (the menu link) gets the filters this tab had, so the kept page of the
+  // table is a page of the same list. Only when the page opens: clearing the filters later stays clear.
+  const opening = useRef(true);
+  const [kept] = useState(() => {
+    if (FILTERS.some((k) => urlParams.has(k))) return undefined;
+    const v = readKept(filtersKey(caller.project));
+    if (!v || typeof v !== "object") return undefined;
+    const next = new URLSearchParams(urlParams);
+    for (const k of FILTERS) {
+      const x = (v as Record<string, unknown>)[k];
+      if (typeof x === "string" && x) next.set(k, x);
+    }
+    return FILTERS.some((k) => next.has(k)) ? next : undefined;
+  });
+  const params = opening.current && kept ? kept : urlParams;
+  useEffect(() => {
+    if (opening.current && kept) setParams(kept, { replace: true });
+    opening.current = false;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const agent = params.get("agent") ?? "";
   const rawState = params.get("state") ?? "";
   const state = STATES.some((s) => s.id === rawState) ? rawState : ""; // an unknown state in the URL is ignored
   const limit = Number(params.get("limit") ?? 100) || 100;
-  const caller = useCaller();
   const members = hasMembers(caller);
   const mine = members && params.get("mine") === "1";
+  useEffect(() => {
+    writeKept(filtersKey(caller.project), Object.fromEntries(FILTERS.map((k) => [k, params.get(k) ?? ""])));
+  }, [caller.project, params]);
   const [creating, setCreating] = useState(params.get("new") === "1");
   // The sessions whose forks are shown: kept for the project in sessionStorage, so the choice
   // outlives the 3-second refresh, opening a session and coming back, and a reload of the tab.
@@ -132,7 +164,7 @@ export function Sessions() {
   const rows = (sessions.data ?? []).filter((s) => !awaiting || sessionStatus(s).tone === "waiting").slice(0, limit);
 
   return (
-    <div className="page">
+    <div className="page page-fill">
       <PageHeader
         title="Sessions"
         subtitle="Trace and debug Bob agents"
@@ -149,15 +181,17 @@ export function Sessions() {
         <Select value={state} onChange={(v) => set("state", v)} aria-label="State"
           options={STATES.map((s) => ({ value: s.id, label: s.label }))} />
         <Select value={String(limit)} onChange={(v) => set("limit", v === "100" ? "" : v)} aria-label="Limit"
-          options={[20, 50, 100, 200, 500].map((n) => ({ value: String(n), label: `At most ${n}` }))} />
+          options={[20, 50, 100, 200, 500].map((n) => ({ value: String(n), label: `Load at most ${n}` }))} />
         {members && <label className="check"><input type="checkbox" checked={mine} onChange={(e) => set("mine", e.target.checked ? "1" : "")} /><span>Mine</span></label>}
-        <span className="toolbar-note muted">Refreshes every 3 seconds</span>
+        <span className="toolbar-note muted">
+          {rows.length >= limit ? `The newest ${limit} sessions; load more to see older ones. ` : ""}Refreshes every 3 seconds
+        </span>
       </div>
       <ErrorBox error={sessions.error} title="Cannot load the sessions" onRetry={sessions.reload} />
       {sessions.loading ? (
         <Loading label="Loading sessions" />
       ) : rows.length ? (
-        <SessionTable sessions={rows} expanded={expanded} onToggle={toggle} />
+        <SessionTable sessions={rows} expanded={expanded} onToggle={toggle} pageKey={`${agent}|${state}|${limit}|${mine}`} tableId="sessions" />
       ) : (
         !sessions.error && (
           <Empty title={agent || state || mine ? "No sessions match the filters" : "No sessions yet"}>

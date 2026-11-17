@@ -1,3 +1,4 @@
+import { ScrollTable } from "../components/ScrollTable";
 import { Link } from "react-router";
 import { useCaller } from "../components/Layout";
 import { Empty, ErrorBox, Loading, PageHeader } from "../components/ui";
@@ -53,11 +54,12 @@ export function Usage() {
               <BarList bars={byMember.map((m) => ({ label: m.member, value: m.cost }))} format={money} />
             </div>
           )}
-          <div className="table-wrap">
-            <table className="table">
-              <thead><tr><th>Agent</th><th className="num">Sessions</th><th className="num">Turns</th><th className="num">Cost</th><th className="num">Per session</th></tr></thead>
-              <tbody>
-                {u.byAgent.map((a) => (
+          <ScrollTable
+            label="Cost per agent"
+            items={u.byAgent}
+            fill={false}
+            head={<tr><th>Agent</th><th className="num">Sessions</th><th className="num">Turns</th><th className="num">Cost</th><th className="num">Per session</th></tr>}
+            row={(a) => (
                   <tr key={a.key}>
                     <td><Link className="mono" to={`/agents/${encodeURIComponent(a.key)}`}>{a.key}</Link></td>
                     <td className="num">{a.sessions}</td>
@@ -65,10 +67,8 @@ export function Usage() {
                     <td className="num mono">{money(a.cost)}</td>
                     <td className="num mono">{money(a.cost / a.sessions)}</td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+            )}
+          />
         </>
       )}
     </div>

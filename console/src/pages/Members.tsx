@@ -1,3 +1,4 @@
+import { ScrollTable } from "../components/ScrollTable";
 import { useState } from "react";
 import { useCaller } from "../components/Layout";
 import { Badge, Button, Confirm, Empty, ErrorBox, Field, Loading, Modal, Notice, PageHeader } from "../components/ui";
@@ -17,7 +18,7 @@ export function Members() {
   const [revoking, setRevoking] = useState<ApiKey>();
   const list = keys.data ?? [];
   return (
-    <div className="page">
+    <div className="page page-fill">
       <PageHeader
         title="Members"
         subtitle={<>Manage the API keys of <span className="mono">{caller.project}</span></>}
@@ -25,11 +26,12 @@ export function Members() {
       />
       <ErrorBox error={keys.error} title="Cannot load the keys" onRetry={keys.reload} />
       {keys.loading ? <Loading /> : list.length ? (
-        <div className="table-wrap">
-          <table className="table">
-            <thead><tr><th>Name</th><th>Role</th><th>Prefix</th><th>Created</th><th>Last used</th><th>Status</th><th /></tr></thead>
-            <tbody>
-              {list.map((k) => (
+        <ScrollTable
+          label="Keys"
+          id="members"
+          items={list}
+          head={<tr><th>Name</th><th>Role</th><th>Prefix</th><th>Created</th><th>Last used</th><th>Status</th><th /></tr>}
+          row={(k) => (
                 <tr key={k.id}>
                   <td><span className="row-title">{k.name}</span><div className="row-sub mono">{k.id}</div></td>
                   <td>{k.role}</td>
@@ -39,10 +41,8 @@ export function Members() {
                   <td>{k.revoked_at ? <Badge title={dateTime(k.revoked_at)}>revoked</Badge> : <Badge tone="success">active</Badge>}</td>
                   <td className="num">{!k.revoked_at && <Button small variant="danger" onClick={() => setRevoking(k)}>Revoke</Button>}</td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+          )}
+        />
       ) : !keys.error && <Empty title="No keys yet" />}
       {creating && <NewKeyDialog onClose={() => { setCreating(false); keys.reload(); }} />}
       {revoking && (

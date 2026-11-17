@@ -1,3 +1,4 @@
+import { ScrollTable } from "../components/ScrollTable";
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Badge, Button, Chips, Confirm, Empty, ErrorBox, Facts, Json, Loading, Notice, PageHeader, RawJson, Tabs } from "../components/ui";
@@ -141,11 +142,12 @@ export function AgentDetail() {
       {tab === "versions" && (
         versions.error ? <ErrorBox error={versions.error} /> : !versions.data ? <Loading /> : (
           <>
-          <div className="table-wrap">
-            <table className="table">
-              <thead><tr><th>Version</th><th>Created</th><th /></tr></thead>
-              <tbody>
-                {[...versions.data].reverse().map((v) => (
+          <ScrollTable
+            label="Versions"
+            items={[...versions.data].reverse()}
+            fill={false}
+            head={<tr><th>Version</th><th>Created</th><th /></tr>}
+            row={(v) => (
                   <tr key={v.version} className={v.version === a.version ? "row-active" : ""}>
                     <td className="mono">v{v.version}{v.version === latest.data?.version && <Badge tone="accent">current</Badge>}</td>
                     <td>{dateTime(v.created_at)}</td>
@@ -155,17 +157,15 @@ export function AgentDetail() {
                       )}
                     </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+            )}
+          />
           <RawJson value={{ versions: versions.data }} label={`bobos agents versions ${a.id}`} />
           </>
         )
       )}
       {tab === "sessions" && (
         sessions.error ? <ErrorBox error={sessions.error} /> : !sessions.data ? <Loading /> :
-          sessions.data.length ? <SessionTable sessions={sessions.data} showAgent={false} /> : <Empty title="No sessions">This agent has not run yet.</Empty>
+          sessions.data.length ? <SessionTable sessions={sessions.data} showAgent={false} fill={false} /> : <Empty title="No sessions">This agent has not run yet.</Empty>
       )}
       {archiving && (
         <Confirm title={`Archive ${a.id}`} confirmLabel="Archive" danger onClose={() => setArchiving(false)} onConfirm={async () => {

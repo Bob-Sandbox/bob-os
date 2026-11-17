@@ -116,8 +116,8 @@ describe("the deployments table", () => {
     expect(row.textContent).toContain("nightly");
     expect(row.textContent).toContain("0 9 * * 1-5");
     expect(row.textContent).toContain("v2");
-    expect($(".table-wrap").textContent).not.toContain("Secret plan");
-    expect($(".table-wrap").textContent).not.toContain("About nightly");
+    expect($(".table-card").textContent).not.toContain("Secret plan");
+    expect($(".table-card").textContent).not.toContain("About nightly");
     expect(row.querySelector("[title='Time zone: America/Chicago']")).not.toBeNull();
   });
 
