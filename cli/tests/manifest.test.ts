@@ -241,6 +241,20 @@ describe("loadDefinitions", () => {
     expect(lastEnv).toBeLessThan(firstAgent);
   });
 
+  it("leaves examples/github-issue-bot out of examples/, and loads it from its own folder", () => {
+    const all = loadDefinitions(EXAMPLES).map((x) => x.name);
+    expect(all).not.toContain("issue-implementer");
+    expect(all).not.toContain("implement-issue");
+    const bot = loadDefinitions(join(EXAMPLES, "github-issue-bot"));
+    expect(bot.map((x) => `${x.kind}:${x.name}`)).toEqual(["agent:issue-implementer", "deployment:implement-issue"]);
+    // The rules of docs/API.md section 4 for a deployment that takes input from outside.
+    const agent = bot[0].kind === "agent" ? bot[0].payload : undefined;
+    expect(agent?.manifest).toMatchObject({ approval: "ask", limits: { max_turns: expect.any(Number), max_cost: expect.any(Number) } });
+    expect(JSON.stringify(agent)).not.toContain("GIT_TOKEN");
+    expect(bot[1].payload).toMatchObject({ schedule: null, repository: { push: "session" } });
+    expect(bot[1].payload).not.toHaveProperty("memory_stores");
+  });
+
   it("loads deployments last, from deployments/*.md and from a single file", () => {
     const d = tmp();
     write(d, "agents/a/agent.md", "---\nname: a\n---\nA");

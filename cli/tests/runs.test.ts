@@ -383,6 +383,18 @@ describe("commands", () => {
     expect(json(r.stdout).pull_requests).toEqual([expect.objectContaining({ url: expect.stringMatching(/\/pull\/\d+$/), seq: expect.any(Number) })]);
   });
 
+  it("applies the GitHub issue bot example and runs it as its workflow does", async () => {
+    let r = await cli(["apply", join(EXAMPLES, "github-issue-bot"), "--yes"]);
+    expect(r.code).toBe(0);
+    expect(json(r.stdout).applied.map((a: any) => `${a.kind}:${a.name}:${a.action}`)).toEqual(["agent:issue-implementer:create", "deployment:implement-issue:create"]);
+    r = await cli(["deployments", "run", "implement-issue", "--input-file", "-", "--idempotency-key", "gh-acme/shop-123", "--retry", "30m", "--json"],
+      { input: '{"issue": {"number": 7, "title": "Fix it", "body": "Please."}}' });
+    expect(r.code).toBe(0);
+    const id = json(r.stdout).session_id;
+    r = await cli(["sessions", "wait", id, "--timeout", "150m", "--json"]);
+    expect([r.code, json(r.stdout).outcome]).toEqual([0, "completed"]);
+  });
+
   it("shows none for a deployment without a schedule, and one run by its id", async () => {
     let r = await cli(["deployments", "list", "-o", "table"]);
     expect(r.stdout).toMatch(/on-demand\s+active\s+hello v1\s+none/);

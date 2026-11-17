@@ -1,0 +1,124 @@
+# Bob implements an issue when a person adds the label "bob" to it, and comments
+# with the pull request. Copy this file to .github/workflows/ of the issue
+# repository. examples/github-issue-bot/README.md says how to set it up.
+#
+# The issue text comes from outside: it reaches the CLI only through
+# environment variables and a file, never inside a `run:` line.
+name: Bob implements the issue
+
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  implement:
+    if: github.event.label.name == 'bob'
+    # The default Bob OS install listens on 127.0.0.1. Use a self-hosted runner in
+    # the same network (runs-on: self-hosted), or a TLS reverse proxy in front of Bob OS.
+    runs-on: ubuntu-latest
+    # The start can retry for 30 minutes, and the wait takes at most 150 minutes.
+    timeout-minutes: 200
+    permissions:
+      issues: write
+    # One job at a time for each issue. The label name keeps jobs for other labels out of the group.
+    concurrency:
+      group: bob-issue-${{ github.event.issue.number }}-${{ github.event.label.name }}
+      cancel-in-progress: false
+    env:
+      BOBOS_API_URL: ${{ vars.BOBOS_API_URL }}
+      BOBOS_API_TOKEN: ${{ secrets.BOBOS_API_TOKEN }}
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The CLI comes from a release of Bob-Sandbox/bob-os. While that repository is
+      # private, the download needs a token that can read it. BOBOS_VERSION (optional)
+      # pins the release; without it, the latest one.
+      - name: Install the bobos CLI
+        env:
+          GH_TOKEN: ${{ secrets.BOBOS_CLI_TOKEN }}
+          BOBOS_VERSION: ${{ vars.BOBOS_VERSION }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bobos-cli"
+          gh release download ${BOBOS_VERSION:+"v$BOBOS_VERSION"} --repo Bob-Sandbox/bob-os \
+            --pattern 'bobos-*.tgz' --dir "$RUNNER_TEMP/bobos-cli"
+          npm install -g "$RUNNER_TEMP"/bobos-cli/bobos-*.tgz
+          bobos --cli-version
+
+      # A re-run of this workflow keeps GITHUB_RUN_ID, so it gets the same run: no second session.
+      - name: Start the run
+        id: run
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+        run: |
+          jq -n '{issue: {number: (env.ISSUE_NUMBER | tonumber), title: env.ISSUE_TITLE, body: env.ISSUE_BODY, url: env.ISSUE_URL}}' \
+            > "$RUNNER_TEMP/issue.json"
+          bobos deployments run implement-issue \
+            --input-file "$RUNNER_TEMP/issue.json" \
+            --idempotency-key "gh-${GITHUB_REPOSITORY}-${GITHUB_RUN_ID}" \
+            --retry 30m --json > "$RUNNER_TEMP/run.json"
+          echo "session=$(jq -r '.session_id // empty | select(test("^sesn_[A-Za-z0-9]+$"))' "$RUNNER_TEMP/run.json")" >> "$GITHUB_OUTPUT"
+
+      # Exit code 0: completed. 3: waits for an approval. 4: ended another way. 5: still runs.
+      - name: Wait for the session
+        id: wait
+        if: steps.run.outputs.session != ''
+        env:
+          SESSION: ${{ steps.run.outputs.session }}
+        run: |
+          code=0
+          bobos sessions wait "$SESSION" --timeout 150m --json > "$RUNNER_TEMP/wait.json" || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "outcome=$(jq -r '.outcome // empty | select(test("^[a-z_]+$"))' "$RUNNER_TEMP/wait.json" 2>/dev/null)" >> "$GITHUB_OUTPUT"
+          exit "$code"
+
+      - name: Interrupt the session
+        if: cancelled() && steps.run.outputs.session != ''
+        env:
+          SESSION: ${{ steps.run.outputs.session }}
+        run: bobos sessions interrupt "$SESSION"
+
+      # Only a fixed text, the session id, the outcome and the URLs of pull requests in
+      # this repository. Never Bob's answer or the pull request title: the issue can steer them.
+      - name: Comment on the issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          SESSION: ${{ steps.run.outputs.session }}
+          CODE: ${{ steps.wait.outputs.code }}
+          OUTCOME: ${{ steps.wait.outputs.outcome }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          log="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          prefix="https://github.com/${GITHUB_REPOSITORY}/pull/"
+          if [ -z "$SESSION" ]; then
+            text="Bob did not start: the run started no session. See the workflow log: $log"
+          elif [ "$JOB_STATUS" = "cancelled" ]; then
+            text="The workflow was cancelled, and it interrupted Bob's session $SESSION."
+          elif [ "$CODE" = "0" ]; then
+            urls=$(bobos sessions result "$SESSION" --json | jq -r --arg p "$prefix" \
+              '.pull_requests // [] | .[].url | select(type == "string" and startswith($p) and (.[($p | length):] | test("^[0-9]+$")))') || urls=""
+            if [ -n "$urls" ]; then
+              text="Bob opened a pull request for this issue:"$'\n'"$(printf '%s\n' "$urls" | sed 's/^/- /')"
+            else
+              text="Bob finished session $SESSION, but opened no pull request."
+            fi
+          elif [ "$CODE" = "3" ]; then
+            text="Bob waits for an approval in session $SESSION. An admin answers it in the Bob OS console. Then re-run this workflow: it waits for the same session again."
+          elif [ "$CODE" = "4" ]; then
+            text="Bob stopped before it finished (outcome: ${OUTCOME:-unknown}) in session $SESSION."
+          elif [ "$CODE" = "5" ]; then
+            text="Bob still works on session $SESSION after 150 minutes. Re-run this workflow to wait again."
+          else
+            text="The workflow could not follow Bob's session $SESSION. See the workflow log: $log"
+          fi
+          printf '%s\n' "$text" > "$RUNNER_TEMP/comment.md"
+          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
