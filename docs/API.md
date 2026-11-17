@@ -298,11 +298,11 @@ Rules of `deployments run`:
 - **A `starting` run.** The CLI reads `GET .../runs/{run_id}` every 2 seconds until the run is `started` or `failed`, for at most 3 minutes. A run that still reads `starting` then: exit code 1, and the CLI prints the run.
 - **`--retry <duration>`.** When the run is `failed` with `error.retryable: true`, the CLI sends the same call with the same key after 15 seconds, then doubles the pause up to 5 minutes, until the duration ends. Then it exits 1 with the last run.
 - **`--input-file -`** reads standard input. Text that is not a JSON object is an error, exit code 1, before any call.
-- **`--wait`.** After the session started, the CLI waits as `sessions wait` does, and the exit code follows the outcome. The JSON output (with `--json`, or when stdout is not a terminal) is one object, `{"run": <run>, "wait": <wait result>}`. A terminal shows a table. When the run did not start, the JSON output is `{"run": <run>, "wait": null}`, with exit code 1.
+- **`--wait`.** After the session started, the CLI waits as `sessions wait` does, and the exit code follows the outcome. The JSON output (with `--json`, or when stdout is not a terminal) is one object, `{"run": <run>, "wait": <wait result>}`. A terminal shows a table. When the run did not start, the JSON output is `{"run": <run>, "wait": null}`, with exit code 1. When the run started but the wait failed (for example, Bob OS could not be reached), the JSON output is also `{"run": <run>, "wait": null}`, so the caller still has the session id. The error goes to stderr, and the exit code is the error's.
 - **`--timeout <duration>`** needs `--wait`. When the time passes, exit code 5.
 - **Output** without `--wait`: the run, as today.
 
-Automatic retries: only the calls of these commands (the keyed `POST .../runs`, the run read, the wait and the result) are tried again by themselves, after a lost connection or a `429`, `502`, `503` or `504`. At most 4 more tries, after 1, 2, 4 and 8 seconds, or after `Retry-After` when the answer has it. A `500` is never tried again. Every other command behaves as today.
+Automatic retries: only the calls of these commands (the keyed `POST .../runs`, the run read, the wait and the result) are tried again by themselves, after a lost connection or a `429`, `502`, `503` or `504`. At most 4 more tries, after 1, 2, 4 and 8 seconds, or after `Retry-After` (at most 60 seconds) when the answer has it. A `500` is never tried again. A key that breaks the format of section 3.2 is refused with exit code 1, before any call. Every other command behaves as today.
 
 Exit codes. The codes 0, 1, 2 and 130 keep their meaning.
 
@@ -320,7 +320,7 @@ Against an older server, `sessions wait` gets `404`. The CLI then reads `GET /v1
 
 ### 3.12 Console
 
-The console reads and writes a deployment without a schedule: it shows "No schedule" in the list and the detail, and its form can save an empty cron as `schedule: null`. Nothing else changes in the console in Phase 1.
+The console reads and writes a deployment without a schedule: it shows "No schedule" in the list and the detail, and its form saves an empty cron as `schedule: null`, or as `{"cron": null, "timezone"}` when the time zone is not UTC, so that an edit keeps the time zone. Nothing else changes in the console in Phase 1.
 
 ## 4. Credentials for machines in Phase 1
 

@@ -107,7 +107,7 @@ bobos deployments run implement-issue --input-file issue.json \
 | `--wait` | After the session started, waits until its turn ends, as `bobos sessions wait` does. |
 | `--timeout <duration>` | With `--wait`: stop waiting after this long. |
 
-A duration is a whole number with `s`, `m` or `h`: `30s`, `15m`, `2h`. A server from before run input refuses these options; the error says that the server needs a newer Bob OS. Without a terminal, the output is the run as JSON. With `--wait`, it is `{"run": <run>, "wait": <wait result>}`, or `{"run": <run>, "wait": null}` when the run did not start.
+A duration is a whole number with `s`, `m` or `h`: `30s`, `15m`, `2h`. A server from before run input refuses these options; the error says that the server needs a newer Bob OS. Without a terminal, the output is the run as JSON. With `--wait`, it is `{"run": <run>, "wait": <wait result>}`, or `{"run": <run>, "wait": null}` when the run did not start or the wait failed (the run still names the session).
 
 | Exit code | Meaning |
 |---|---|

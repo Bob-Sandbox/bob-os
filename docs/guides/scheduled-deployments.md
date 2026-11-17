@@ -297,7 +297,7 @@ schedule: null
 Read the README of the repository and summarize what the project is in three sentences.
 ```
 
-Write `schedule: null` in full: a file without the key `schedule` is refused (`invalid_schedule`). `deployments list` and `deployments get` show `none` as the schedule, and the console shows **No schedule**; its form saves an empty cron as `schedule: null`. Pause does not stop such a deployment, because run now works also while a deployment is paused. A new apply can add a cron or remove it.
+Write `schedule: null` in full: a file without the key `schedule` is refused (`invalid_schedule`). `deployments list` and `deployments get` show `none` as the schedule, and the console shows **No schedule**; its form saves an empty cron as a deployment without a schedule, and keeps its time zone. Pause does not stop such a deployment, because run now works also while a deployment is paused. A new apply can add a cron or remove it.
 
 Every deployment, with or without a schedule, can also take a run with input: a JSON object that Bob OS adds to the first message of that run's session:
 
