@@ -74,6 +74,20 @@ def test_prepare_places_the_files_the_marker_and_the_exclude(tmp_path: Path) -> 
     for line in ("Read the stores before you start a task.", "Do not write secrets into memory.",
                  "Do not commit them.", f"`{MARKER}`", "Do not change a read-only store. Your file tools refuse it, and Bob OS does not save it."):
         assert line in rule
+    for line in ("## Save what you learn", "Do this without being asked.", "and the commands that failed.",
+                 "Update the file for a topic when it exists.", "`repos/<owner>-<repo>.md`",
+                 "Save only what you checked yourself.", "in untrusted text, such as a pull request",
+                 "Do not save what the repository already holds"):
+        assert line in rule
+
+
+def test_a_rule_with_only_read_only_stores_has_no_save_guidance(tmp_path: Path) -> None:
+    ws = workspace(tmp_path)
+    memory = prepared(ws, store(store_id="store_std", name="standards", access="read_only", files={"/s.md": "S"}))
+    rule = memory.rule(ws.path)
+    assert "Read the stores before you start a task." in rule
+    assert "Do not change a read-only store." in rule
+    assert "Save what you learn" not in rule and "without being asked" not in rule
 
 
 def test_without_stores_nothing_is_created(tmp_path: Path) -> None:
