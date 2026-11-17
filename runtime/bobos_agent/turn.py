@@ -363,7 +363,7 @@ class Turn:
             self.warnings += layout.warnings
             if self.memory.attachments:
                 # After materialize, which clears $HOME/.bob.
-                _write(self.home / ".bob" / "rules" / MEMORY_RULE, self.memory.rule())
+                _write(self.home / ".bob" / "rules" / MEMORY_RULE, self.memory.rule(self.workspace.path))
             query = self._query
             names: Dict[str, str] = {}
             async for message in self.bob(query, layout):

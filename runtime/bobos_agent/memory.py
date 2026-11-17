@@ -7,7 +7,7 @@ the session branch, the commit, the patch or `changed_files`.
     memory = Memory(attachments)       # [{"store_id", "name", "access", "description",
                                        #   "instructions", "files": {path: content}}]
     memory.prepare(workspace)          # turn start, after Workspace.prepare
-    write the rule memory.rule()       # to $HOME/.bob/rules/bobos-memory.md, after materialize
+    write the rule memory.rule(path)   # to $HOME/.bob/rules/bobos-memory.md, after materialize
     ...                                # Bob runs
     memory.report(workspace.path)      # turn end: {"changes", "conflicts", "refused", "skipped"}
 
@@ -466,15 +466,18 @@ class Memory:
         _write_marker(folder, store)
         return store
 
-    def rule(self) -> str:
-        """Bob's rule for this turn's stores (`$HOME/.bob/rules/bobos-memory.md`)."""
+    def rule(self, workspace_path: Any) -> str:
+        """Bob's rule for this turn's stores (`$HOME/.bob/rules/bobos-memory.md`). The folders are
+        absolute (`workspace_path` + `Store.folder`): Bob's file tools refuse relative paths."""
+        root = str(workspace_path).rstrip("/")
         rows = "\n".join(
-            f"| {s.name} | `{s.folder}` | {'read and write' if s.access == 'read_write' else 'read only'} |"
+            f"| {s.name} | `{root}/{s.folder}` | {'read and write' if s.access == 'read_write' else 'read only'} |"
             for s in self.stores)
         parts = [
             "# Memory stores\n\n"
             "Bob OS gives this session memory stores: folders of text files that are kept from one session to "
-            "the next. The folders are in the workspace. Use your file tools to read and write them. Bob OS saves "
+            "the next. The folders are in the workspace. Use your file tools to read and write them, with the "
+            "absolute paths in the table: the file tools do not accept relative paths. Bob OS saves "
             "the changes to a read-write store when the turn ends. Each file is UTF-8 text of at most 100 KB.\n\n"
             "| Store | Folder | Access |\n|---|---|---|\n" + rows + "\n"
         ]

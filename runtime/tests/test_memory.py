@@ -66,9 +66,10 @@ def test_prepare_places_the_files_the_marker_and_the_exclude(tmp_path: Path) -> 
     assert json.loads((folder(ws, "standards") / MARKER).read_text())["access"] == "read_only"
     assert ".bobos/memory/" in (ws.path / ".git/info/exclude").read_text().splitlines()
     assert git(ws, "status", "--porcelain") == ""
-    rule = memory.rule()
-    assert "| notes | `.bobos/memory/notes/` | read and write |" in rule
-    assert "| standards | `.bobos/memory/standards/` | read only |" in rule
+    rule = memory.rule(ws.path)
+    assert f"| notes | `{ws.path}/.bobos/memory/notes/` | read and write |" in rule
+    assert f"| standards | `{ws.path}/.bobos/memory/standards/` | read only |" in rule
+    assert "the file tools do not accept relative paths" in rule
     assert "Team notes." in rule and "Write lessons to /lessons/." in rule
     for line in ("Read the stores before you start a task.", "Do not write secrets into memory.",
                  "Do not commit them.", f"`{MARKER}`", "Do not change a read-only store. Your file tools refuse it, and Bob OS does not save it."):
@@ -345,7 +346,7 @@ async def test_a_turn_with_fake_bob_reports_memory_and_keeps_it_out_of_the_work(
     assert output["workspace"]["changed_files"] == [{"path": "fake-1.txt", "status": "A"}]
     assert ".bobos" not in output["workspace"]["patch"]
     rule = (home / ".bob/rules/bobos-memory.md").read_text()
-    assert "`.bobos/memory/notes/`" in rule
+    assert f"`{tmp_path / 'ws'}/.bobos/memory/notes/`" in rule
     workspace_rule = home / ".bob/rules/bobos-workspace.md"
     assert ".bobos/memory" not in (workspace_rule.read_text() if workspace_rule.exists() else "")
 
