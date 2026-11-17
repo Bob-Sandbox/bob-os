@@ -348,6 +348,59 @@ async def test_impossible_and_overlong_schedules_are_refused(database_url):
         assert (await client.get("/v1/deployments")).json()["deployments"] == []
 
 
+async def test_a_deployment_without_a_schedule(database_url):
+    async with running_app(settings(database_url)) as client:
+        await setup_agent(client)
+        # A file that forgot its schedule is still an error, and so is a schedule without a cron key.
+        missing = {k: v for k, v in DEPLOYMENT.items() if k != "schedule"}
+        for body in (missing, {**DEPLOYMENT, "schedule": {"timezone": "UTC"}}, {**DEPLOYMENT, "schedule": "daily"},
+                     {**DEPLOYMENT, "schedule": {"cron": None, "timezone": "Mars/Olympus"}}):
+            error(await client.post("/v1/deployments/apply", json=body), 422, "invalid_schedule")
+        error(await client.post("/v1/deployments/apply", json={**DEPLOYMENT, "schedule": {"cron": None, "tz": "UTC"}}),
+              422, "unknown_key")
+        unscheduled = {**DEPLOYMENT, "schedule": None}
+        r = (await client.post("/v1/deployments/apply?dry_run=true", json=unscheduled)).json()
+        assert r["action"] == "create" and r["upcoming_runs_at"] == []
+        assert (await client.post("/v1/deployments/apply", json=unscheduled)).json()["action"] == "create"
+        got = (await client.get("/v1/deployments/nightly-review")).json()
+        assert got["schedule"] == {"cron": None, "timezone": "UTC"} and got["state"] == "active"
+        assert got["next_run_at"] is None and got["upcoming_runs_at"] == []
+        listed = (await client.get("/v1/deployments")).json()["deployments"]
+        assert listed[0]["schedule"] == {"cron": None, "timezone": "UTC"} and listed[0]["next_run_at"] is None
+        # What get shows applies unchanged; a time zone alone is a change.
+        r = (await client.post("/v1/deployments/apply", json={**DEPLOYMENT, "schedule": got["schedule"]})).json()
+        assert r["action"] == "unchanged"
+        r = (await client.post("/v1/deployments/apply", json={
+            **DEPLOYMENT, "schedule": {"cron": None, "timezone": "America/Chicago"}})).json()
+        assert r["changes"] == ["schedule"]
+        # The scheduler never fires it, even with a due time in the row.
+        due(client)
+        assert await fire(client) == []
+        # Pause, unpause, run and archive work; unpause keeps next_run_at null.
+        assert (await client.post("/v1/deployments/nightly-review/pause")).json()["state"] == "paused"
+        active = (await client.post("/v1/deployments/nightly-review/unpause")).json()
+        assert active["state"] == "active" and active["next_run_at"] is None
+        run = (await client.post("/v1/deployments/nightly-review/run")).json()
+        assert run["session_id"] and run["error"] is None
+        await wait_idle(client, run["session_id"])
+        # From null to a cron, and back.
+        r = (await client.post("/v1/deployments/apply", json=DEPLOYMENT)).json()
+        assert r["changes"] == ["schedule"]
+        got = (await client.get("/v1/deployments/nightly-review")).json()
+        assert got["next_run_at"] is not None and len(got["upcoming_runs_at"]) == 5
+        r = (await client.post("/v1/deployments/apply?dry_run=true", json=unscheduled)).json()
+        assert r["changes"] == ["schedule"] and r["upcoming_runs_at"] == []
+        assert (await client.post("/v1/deployments/apply", json=unscheduled)).json()["changes"] == ["schedule"]
+        got = (await client.get("/v1/deployments/nightly-review")).json()
+        assert got["next_run_at"] is None and got["upcoming_runs_at"] == []
+        # Paused, it changes to a cron: unpause then sets the next time.
+        await client.post("/v1/deployments/nightly-review/pause")
+        await client.post("/v1/deployments/apply", json=DEPLOYMENT)
+        assert (await client.post("/v1/deployments/nightly-review/unpause")).json()["next_run_at"] is not None
+        assert (await client.post("/v1/deployments/apply", json=unscheduled)).json()["changes"] == ["schedule"]
+        assert (await client.post("/v1/deployments/nightly-review/archive")).json()["state"] == "archived"
+
+
 def test_daylight_saving_time():
     from datetime import datetime
 
@@ -735,9 +788,53 @@ def test_migration_6_turns_json_null_into_sql_null(database_url, monkeypatch):
     monkeypatch.undo()
     assert migrations.migrate(engine) == ["6: SQL NULL for empty JSON values", "7: context of a deployment",
                                        "8: memory stores", "9: source of a forked session",
-                                       "10: admin keys of the installation"]
+                                       "10: admin keys of the installation",
+                                       "11: deployments without a schedule, and run keys"]
     with engine.connect() as conn:
         for table, column in migrations.NULLABLE_JSON:
             assert conn.execute(text(f"SELECT count(*) FROM bobos.{table} WHERE jsonb_typeof({column}) = 'null'")).scalar() == 0
         assert conn.execute(text("SELECT id FROM bobos.deployment_runs WHERE error IS NOT NULL")).scalars().all() == ["drun_bad"]
+    engine.dispose()
+
+
+def test_migration_11_keeps_runs_and_applies_again(database_url, monkeypatch):
+    import pytest
+    from sqlalchemy import create_engine
+    from sqlalchemy.exc import IntegrityError
+
+    from bobos_server import migrations
+
+    engine = create_engine(database_url)
+    monkeypatch.setattr(migrations, "STEPS", migrations.STEPS[:10])
+    monkeypatch.setattr(migrations, "LATEST", 10)
+    migrations.migrate(engine)
+    with engine.begin() as conn:  # rows as a 0.5.6 server wrote them
+        conn.execute(text("INSERT INTO bobos.deployments VALUES ('default', 'd', '', 'a', 1, 'default', NULL,"
+                          " 'm', '* * * * *', 'UTC', 'active', NULL, 'installation', 'installation', now(), now(), now(),"
+                          " NULL, NULL)"))
+        conn.execute(text("INSERT INTO bobos.deployment_runs VALUES ('drun_old', 'default', 'd', 'manual', NULL, 1,"
+                          " 'sesn_x', NULL, now())"))
+    monkeypatch.undo()
+    step = ["11: deployments without a schedule, and run keys"]
+    assert migrations.migrate(engine) == step
+    migrations.require_latest(engine)
+    # Applied again to a database that has it: nothing lost, nothing broken.
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM bobos.schema_version WHERE version = 11"))
+    assert migrations.migrate(engine) == step
+    assert migrations.migrate(engine) == []
+    with engine.begin() as conn:
+        old = conn.execute(text("SELECT session_id, triggered_by, triggered_by_name, idempotency_key,"
+                                " idempotency_fingerprint FROM bobos.deployment_runs")).one()
+        assert old == ("sesn_x", None, None, None, None)
+        conn.execute(text("UPDATE bobos.deployments SET cron = NULL"))
+        run = ("INSERT INTO bobos.deployment_runs (id, project, deployment, trigger, agent_version, created_at,"
+               " triggered_by, idempotency_key) VALUES (:id, 'default', 'd', 'manual', 1, now(), :by, :key)")
+        conn.execute(text(run), {"id": "drun_a", "by": "key_a", "key": "k1"})
+        conn.execute(text(run), {"id": "drun_b", "by": "key_b", "key": "k1"})  # another caller
+        conn.execute(text(run), {"id": "drun_c", "by": "key_a", "key": None})  # released keys repeat
+        conn.execute(text(run), {"id": "drun_d", "by": "key_a", "key": None})
+    with pytest.raises(IntegrityError):
+        with engine.begin() as conn:
+            conn.execute(text(run), {"id": "drun_e", "by": "key_a", "key": "k1"})
     engine.dispose()

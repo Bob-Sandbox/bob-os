@@ -1,4 +1,5 @@
 """Scheduled deployments: a saved session start plus a cron schedule (SPEC.md, "Deployments").
+A deployment without a schedule (`cron` NULL) never fires by itself: only a run call starts it.
 
 A deployment names an agent (pinned to the version it names, or to the version that was
 current when it was applied when it names none), an
@@ -110,7 +111,14 @@ def next_after(cron: str, tz: str, after: datetime) -> datetime:
     return datetime.fromtimestamp(compute_next_run(cron, tz, int(after.timestamp())), timezone.utc)
 
 
-def upcoming(cron: str, tz: str, after: datetime, count: int = UPCOMING) -> list[datetime]:
+def next_run(cron: str | None, tz: str, after: datetime) -> datetime | None:
+    """The next fire time of a schedule; None without a cron."""
+    return next_after(cron, tz, after) if cron is not None else None
+
+
+def upcoming(cron: str | None, tz: str, after: datetime, count: int = UPCOMING) -> list[datetime]:
+    if cron is None:
+        return []
     times, moment = [], after
     for _ in range(count):
         moment = next_after(cron, tz, moment)
@@ -202,13 +210,20 @@ def _check(body: dict[str, Any]) -> dict[str, Any]:
     message = body.get("message")
     if not isinstance(message, str) or not message.strip():
         raise ApiError(422, "invalid_request", "message is required: the Markdown body of the deployment file")
-    schedule = body.get("schedule")
+    # A file that forgot its schedule is an error; null (or a null cron) is a deployment without one.
+    schedule = body["schedule"] if "schedule" in body else ...
+    if schedule is None:
+        schedule = {"cron": None}
     if not isinstance(schedule, dict):
-        raise ApiError(422, "invalid_schedule", "schedule is required: {cron, timezone}")
+        raise ApiError(422, "invalid_schedule", "schedule is required: {cron, timezone}, or null for a deployment "
+                                                "that only a run call starts")
     extra = [k for k in schedule if k not in ("cron", "timezone")]
     if extra:
         raise ApiError(422, "unknown_key", f"unknown schedule key: {extra[0]!r} (allowed: cron, timezone)")
-    cron, tz = check_schedule(schedule.get("cron"), schedule.get("timezone") or "UTC")
+    if "cron" in schedule and schedule["cron"] is None:
+        cron, tz = None, check_timezone(schedule.get("timezone") or "UTC")
+    else:
+        cron, tz = check_schedule(schedule.get("cron"), schedule.get("timezone") or "UTC")
     return {"name": name, "description": description, "agent": agent, "agent_version": agent_version,
             "environment": environment,
             "repository": check_repository(body.get("repository")), "message": message.strip(),
@@ -334,12 +349,12 @@ class Deployments:
             if current is None:
                 conn.execute(db.deployments.insert().values(
                     project=project, **values, state="active", paused_reason=None,
-                    next_run_at=next_after(values["cron"], values["timezone"], stamp),
+                    next_run_at=next_run(values["cron"], values["timezone"], stamp),
                     created_at=stamp, updated_at=stamp))
             else:
                 updates = {**values, "updated_at": stamp}
                 if current["state"] == "active" and "schedule" in changes:
-                    updates["next_run_at"] = next_after(values["cron"], values["timezone"], stamp)
+                    updates["next_run_at"] = next_run(values["cron"], values["timezone"], stamp)
                 d = db.deployments
                 conn.execute(update(d).where(d.c.project == project, d.c.name == fields["name"]).values(**updates))
         return result
@@ -397,7 +412,7 @@ class Deployments:
                 values: dict[str, Any] = {"state": state, "updated_at": stamp, "next_run_at": None,
                                           "paused_reason": {"type": "manual"} if state == "paused" else None}
                 if state == "active":
-                    values["next_run_at"] = next_after(row["cron"], row["timezone"], stamp)
+                    values["next_run_at"] = next_run(row["cron"], row["timezone"], stamp)
                 conn.execute(update(d).where(d.c.project == project, d.c.name == name).values(**values))
                 row.update(values)
         return self._public(row)
@@ -421,7 +436,8 @@ class Deployments:
         with self.engine.begin() as conn:
             rows = conn.execute(
                 select(d).join(p, p.c.name == d.c.project)
-                .where(d.c.state == "active", d.c.next_run_at <= now, p.c.archived.is_(False))
+                .where(d.c.state == "active", d.c.cron.isnot(None), d.c.next_run_at <= now,
+                       p.c.archived.is_(False))
                 .order_by(d.c.next_run_at).limit(limit + 100)
                 .with_for_update(skip_locked=True, of=d)
             ).mappings().all()
