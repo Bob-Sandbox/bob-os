@@ -285,6 +285,16 @@ class SessionStore:
                                 .order_by(e.c.seq.desc()).limit(1)).scalar()
         return (data or {}).get("message")
 
+    def pull_requests(self, session_id: str) -> list[dict[str, Any]]:
+        """The session's pull requests, oldest first: the data of each `repository.pull_request`
+        event, with the event's seq."""
+        e = db.events
+        with self.engine.connect() as conn:
+            rows = conn.execute(select(e.c.seq, e.c.data).where(e.c.session_id == session_id,
+                                                                e.c.type == "repository.pull_request")
+                                .order_by(e.c.seq))
+            return [{**row.data, "seq": row.seq} for row in rows]
+
     def delete(self, session_id: str) -> None:
         """Remove the session's events and the session, in one transaction. Their usage (the
         session, its turns and their cost) goes to `deleted_usage` first, without any content."""
@@ -1014,7 +1024,8 @@ class SessionManager:
             workspace.pop("patch", None)
             workspace.pop("patch_base64", None)
         return {"session": public(row), "answer": row["answer"], "usage": row["usage"] or {},
-                "workspace": workspace}
+                "workspace": workspace,
+                "pull_requests": await db.off_loop(self.store.pull_requests, session_id)}
 
     async def wait(self, project: str, session_id: str, timeout: float, allowed: Any) -> dict[str, Any]:
         """The session's outcome (docs/API.md section 3.4): at once when it is not running, else when

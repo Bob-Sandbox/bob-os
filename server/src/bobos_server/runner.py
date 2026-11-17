@@ -339,7 +339,8 @@ class FakeRunner:
     BOB_API_KEY split over several chunks), PAUSE_TEXT (waits like SLOW in the middle of a
     message, after its first chunk), NUL (NUL characters in the tool call, its result and the
     answer, as a command that prints binary output), RECALL (repeats every answer of the session's
-    conversation, which a fork copies, as Bob's conversation store would hold them: not redacted).
+    conversation, which a fork copies, as Bob's conversation store would hold them: not redacted),
+    PULL_REQUEST (the git proxy reports a pull request, as after `bobos-pr create`).
 
     Memory lines (with attached stores), as the runtime's fake Bob: `MEMORY-WRITE <store> <path>
     <text>` writes a memory, `MEMORY-DELETE <store> <path>` deletes one. `${NAME}` in the text is
@@ -437,6 +438,12 @@ class FakeRunner:
                 output = "a\x00b"
             call.result = output
             yield ToolCallCompletedEvent(tool=call, content=output, **ids)
+            if "PULL_REQUEST" in text:  # the shape of the native agent's GitEvent
+                data = {"number": n, "url": f"https://github.com/acme/shop/pull/{n}", "title": f"Fake pull request {n}",
+                        "head": f"bobos/{request.session_id[5:13]}", "base": "main",
+                        "repository": "https://github.com/acme/shop", "turn": n}
+                yield CustomEvent(name="bobos_git", metadata={"name": "bobos_git", "type": "repository.pull_request",
+                                                              "data": data}, **ids)
             if "SLOW" in text and not await self._pause(turn):
                 yield self._output(request, RunStatus.cancelled, "Run cancelled", n=n)
                 return

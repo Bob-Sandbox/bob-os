@@ -1,6 +1,6 @@
 """The integration API (docs/API.md section 3): POST /v1/deployments/{name}/runs with input and an
-idempotency key, the run read, the new run fields, and the wait for a session's outcome. Postgres
-and the fake runner."""
+idempotency key, the run read, the new run fields, the wait for a session's outcome, and the pull
+requests in a session's result. Postgres and the fake runner."""
 
 from __future__ import annotations
 
@@ -419,3 +419,35 @@ async def test_wait_errors_and_a_revoked_key(database_url, monkeypatch):
         assert not waiting.done()
         await ada.post(f"/v1/sessions/{slow['id']}/interrupt")
         assert (await asyncio.wait_for(waiting, 3))["outcome"] == "interrupted"
+
+
+# -- pull requests in the result (docs/API.md section 3.6) ----------------------------------------
+
+
+async def test_pull_requests_in_the_result(database_url):
+    async with running_app(settings(database_url)) as client:
+        await setup_agent(client)
+        s = await start(client, "Open a PULL_REQUEST")
+        assert (await waited(client, s["id"]))["outcome"] == "completed"
+        events = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
+        [event] = [e for e in events if e["type"] == "repository.pull_request"]
+        first = {"number": 1, "url": "https://github.com/acme/shop/pull/1", "title": "Fake pull request 1",
+                 "head": f"bobos/{s['id'][5:13]}", "base": "main", "repository": "https://github.com/acme/shop",
+                 "turn": 1, "seq": event["seq"]}
+        assert {**event["data"], "seq": event["seq"]} == first
+        # The other fields stay; ?patch=false still leaves out the patch.
+        result = (await client.get(f"/v1/sessions/{s['id']}/result")).json()
+        assert set(result) == {"session", "answer", "usage", "workspace", "pull_requests"}
+        assert result["pull_requests"] == [first] and "patch" in result["workspace"]
+        result = (await client.get(f"/v1/sessions/{s['id']}/result?patch=false")).json()
+        assert result["pull_requests"] == [first] and "patch" not in result["workspace"]
+        assert result["answer"] == "Done with turn 1."
+        # Each turn's pull request, oldest first.
+        await client.post(f"/v1/sessions/{s['id']}/messages", json={"message": "PULL_REQUEST again"})
+        await waited(client, s["id"])
+        found = (await client.get(f"/v1/sessions/{s['id']}/result")).json()["pull_requests"]
+        assert [(p["number"], p["turn"]) for p in found] == [(1, 1), (2, 2)] and found[0]["seq"] < found[1]["seq"]
+        # A session without a pull request: an empty list.
+        plain = await start(client, "hello")
+        await waited(client, plain["id"])
+        assert (await client.get(f"/v1/sessions/{plain['id']}/result")).json()["pull_requests"] == []
