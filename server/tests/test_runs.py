@@ -1,14 +1,16 @@
-"""The run call of the integration API (docs/API.md section 3): POST /v1/deployments/{name}/runs
-with input and an idempotency key, the run read, and the new run fields. Postgres and the fake
-runner."""
+"""The integration API (docs/API.md section 3): POST /v1/deployments/{name}/runs with input and an
+idempotency key, the run read, the new run fields, and the wait for a session's outcome. Postgres
+and the fake runner."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 from sqlalchemy import text
 
+from bobos_server import sessions
 from bobos_server.deployments import first_message
 from bobos_server.runner import FakeRunner
 from conftest import make_settings, running_app
@@ -316,3 +318,104 @@ async def test_the_old_run_call_does_not_change(database_url):
         [scheduled] = await client.app.state.bobos.deployments.fire_due()
         assert scheduled["trigger"] == "schedule" and scheduled["triggered_by"] is None
         await wait_idle(client, scheduled["session_id"])
+
+
+# -- the wait (docs/API.md section 3.4) ------------------------------------------------------
+
+
+async def start(client, message: str) -> dict:
+    r = await client.post("/v1/sessions", json={"agent": "pr-reviewer", "message": message})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def waited(client, session_id: str, timeout: int = 10) -> dict:
+    r = await client.get(f"/v1/sessions/{session_id}/wait", params={"timeout": timeout})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_the_outcome_of_each_state():
+    for state, reason, expected in (
+            ("running", None, None), ("idle", "awaiting_approval", "awaiting_approval"),
+            ("idle", "end_turn", "completed"), ("idle", "error", "failed"), ("idle", "limit", "limit"),
+            ("idle", "interrupted", "interrupted"), ("idle", "restarted", "restarted"), ("idle", None, "idle"),
+            ("ended", "archived", "archived"), ("idle", "a_later_reason", "a_later_reason")):
+        assert sessions.outcome({"state": state, "reason": reason}) == expected, (state, reason)
+
+
+async def test_the_wait_answers_with_the_outcome(database_url):
+    async with running_app(settings(database_url), runner=FakeRunner(slow_seconds=20)) as client:
+        await setup_agent(client)
+        # The wait holds while the turn runs, and answers with the session as it is then.
+        s = await start(client, "hello")
+        answer = await waited(client, s["id"])
+        assert answer["outcome"] == "completed" and answer["error"] is None
+        assert answer["session"] == (await client.get(f"/v1/sessions/{s['id']}")).json()
+        assert (answer["session"]["state"], answer["session"]["reason"]) == ("idle", "end_turn")
+        # A session that does not run: the same answer at once, also with timeout 0.
+        assert await waited(client, s["id"], 0) == answer
+        # A failed turn: the message of its last session.error event.
+        failed = await waited(client, (await start(client, "FAIL now"))["id"])
+        assert failed["outcome"] == "failed" and failed["error"] == {"message": "Fake Bob failed as asked"}
+        # An approval: the turn is still live, and a person must answer.
+        s = await start(client, "APPROVAL")
+        asked = await waited(client, s["id"])
+        assert asked["outcome"] == "awaiting_approval" and asked["error"] is None
+        approval = asked["session"]["pending_approvals"][0]["id"]
+        await client.post(f"/v1/sessions/{s['id']}/approvals/{approval}", json={"decision": "deny"})
+        assert (await waited(client, s["id"]))["outcome"] == "completed"
+        # A timeout is a 200 with outcome null.
+        slow = await start(client, "SLOW")
+        began = time.monotonic()
+        held = await waited(client, slow["id"], 1)
+        assert held["outcome"] is None and held["error"] is None and held["session"]["state"] == "running"
+        assert time.monotonic() - began >= 0.9
+        assert (await waited(client, slow["id"], 0))["outcome"] is None
+        # An interrupt during the wait ends it at once.
+        waiting = asyncio.ensure_future(waited(client, slow["id"], 30))
+        await asyncio.sleep(0.3)
+        assert not waiting.done()
+        await client.post(f"/v1/sessions/{slow['id']}/interrupt")
+        assert (await asyncio.wait_for(waiting, 5))["outcome"] == "interrupted"
+        # Restarted, archived, and a new fork without a message.
+        await client.post(f"/v1/sessions/{slow['id']}/restart")
+        assert (await waited(client, slow["id"]))["outcome"] == "restarted"
+        fork = (await client.post(f"/v1/sessions/{s['id']}/fork", json={})).json()
+        assert (await waited(client, fork["id"]))["outcome"] == "idle"
+        await client.post(f"/v1/sessions/{slow['id']}/archive")
+        archived = await waited(client, slow["id"])
+        assert archived["outcome"] == "archived" and archived["session"]["state"] == "ended"
+
+
+async def test_wait_errors_and_a_revoked_key(database_url, monkeypatch):
+    monkeypatch.setattr(sessions, "WAIT_CHECK_SECONDS", 0.3)
+    async with running_app(settings(database_url), runner=FakeRunner(slow_seconds=20)) as client:
+        await setup_agent(client)
+        s = await start(client, "hello")
+        for timeout in ("51", "-1", "abc", "1.5", ""):
+            error(await client.get(f"/v1/sessions/{s['id']}/wait", params={"timeout": timeout}), 422, "invalid_request")
+        error(await client.get("/v1/sessions/sesn_nope/wait"), 404, "not_found")
+        # A session of another project is not found.
+        inst, ada, dana, _, dana_key = await make_project(client)
+        for who in (inst, ada, dana):
+            error(await who.get(f"/v1/sessions/{s['id']}/wait"), 404, "not_found")
+        # Any key of the project waits; a key revoked during the wait gets a 401.
+        await setup_agent(inst)
+        slow = await start(dana, "SLOW")
+        assert (await waited(ada, slow["id"], 0))["outcome"] is None
+        waiting = asyncio.ensure_future(dana.get(f"/v1/sessions/{slow['id']}/wait", params={"timeout": 30}))
+        await asyncio.sleep(0.5)
+        assert not waiting.done()
+        await ada.delete(f"/v1/keys/{dana_key['id']}")
+        error(await asyncio.wait_for(waiting, 3), 401, "unauthorized")
+        # A state change that the bus misses is read at the next check.
+        manager = client.app.state.bobos.sessions
+        publish = manager.bus.publish
+        monkeypatch.setattr(manager.bus, "publish",
+                            lambda sid, item: None if item.get("type") == "session.state" else publish(sid, item))
+        waiting = asyncio.ensure_future(waited(ada, slow["id"], 30))
+        await asyncio.sleep(0.5)
+        assert not waiting.done()
+        await ada.post(f"/v1/sessions/{slow['id']}/interrupt")
+        assert (await asyncio.wait_for(waiting, 3))["outcome"] == "interrupted"

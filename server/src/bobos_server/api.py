@@ -497,6 +497,16 @@ async def result(request: Request, session_id: str, patch: bool = True) -> dict:
     return await _state(request).sessions.result(caller(request).project, session_id, patch)
 
 
+@router.get("/sessions/{session_id}/wait")
+async def wait(request: Request, session_id: str, timeout: int = Query(30, ge=0, le=50)) -> dict:
+    """The outcome of the session's turn, when it leaves `running` or `timeout` seconds pass
+    (docs/API.md section 3.4). Any key of the project; a revoked key ends the wait with a 401."""
+    who = caller(request)
+    keys = _state(request).projects
+    return await _state(request).sessions.wait(who.project, session_id, timeout,
+                                               lambda: db.off_loop(keys.allowed, who))
+
+
 @router.get("/sessions/{session_id}/events")
 async def events(request: Request, session_id: str, after: int = Query(0, ge=0),
                  limit: int = Query(100, ge=1, le=1000)) -> dict:

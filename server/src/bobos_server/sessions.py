@@ -62,6 +62,11 @@ PUSH_RULES = ("branches", "session", "all", "off")
 ARCHIVE_WAIT_SECONDS = 60.0
 # A quiet event stream sends a keepalive this often.
 KEEPALIVE_SECONDS = 15.0
+# A wait reads the session again and checks the caller's key at least this often.
+WAIT_CHECK_SECONDS = 15.0
+# The outcome of each reason of an idle session (docs/API.md section 3.4).
+OUTCOMES = {"awaiting_approval": "awaiting_approval", "end_turn": "completed", "error": "failed",
+            "limit": "limit", "interrupted": "interrupted", "restarted": "restarted"}
 # At most this many warnings about events of one turn that could not be stored.
 MAX_LEFT_OUT = 20
 # How long a turn that failed on the server waits for its cancelled run to end before it closes it.
@@ -142,6 +147,18 @@ def public(row: dict[str, Any]) -> dict[str, Any]:
         "created_at": db.iso(row["created_at"]), "updated_at": db.iso(row["updated_at"]),
         "last_seq": row["last_seq"],
     }
+
+
+def outcome(row: dict[str, Any]) -> str | None:
+    """How the session's turn went, in one word (docs/API.md section 3.4): None while it runs. A
+    reason that this table does not know is its own outcome."""
+    if row["state"] == "running":
+        return None
+    if row["state"] == "ended":
+        return "archived"
+    if row["reason"] is None:
+        return "idle"  # no turn has ended
+    return OUTCOMES.get(row["reason"], row["reason"])
 
 
 # The usage of one session, by day, added to `deleted_usage`: the same counts as stack._usage_rows.
@@ -259,6 +276,14 @@ class SessionStore:
                 .order_by(db.events.c.seq).limit(limit)
             ).mappings()
             return [_event(r) for r in rows]
+
+    def last_error(self, session_id: str) -> str | None:
+        """The message of the session's last `session.error` event."""
+        e = db.events
+        with self.engine.connect() as conn:
+            data = conn.execute(select(e.c.data).where(e.c.session_id == session_id, e.c.type == "session.error")
+                                .order_by(e.c.seq.desc()).limit(1)).scalar()
+        return (data or {}).get("message")
 
     def delete(self, session_id: str) -> None:
         """Remove the session's events and the session, in one transaction. Their usage (the
@@ -990,6 +1015,39 @@ class SessionManager:
             workspace.pop("patch_base64", None)
         return {"session": public(row), "answer": row["answer"], "usage": row["usage"] or {},
                 "workspace": workspace}
+
+    async def wait(self, project: str, session_id: str, timeout: float, allowed: Any) -> dict[str, Any]:
+        """The session's outcome (docs/API.md section 3.4): at once when it is not running, else when
+        it leaves `running` or `timeout` seconds pass (outcome None). `allowed()` says whether the
+        caller's key still works; it is checked every WAIT_CHECK_SECONDS, as for the event stream."""
+        queue = self.bus.subscribe(session_id)  # before the read, so no state change falls between
+        try:
+            row = await self._row(session_id, project)
+            now = time.monotonic()
+            deadline, check = now + timeout, now + WAIT_CHECK_SECONDS
+            while row["state"] == "running" and time.monotonic() < deadline:
+                # The deadlines are kept here: deltas can keep the queue busy for the whole wait.
+                try:
+                    item = await asyncio.wait_for(queue.get(), max(0.0, min(deadline, check) - time.monotonic()))
+                    fresh = item.get("type") in ("session.state", "_resync")
+                except asyncio.TimeoutError:
+                    fresh = False
+                now = time.monotonic()
+                if now >= check:
+                    if not await allowed():
+                        raise ApiError(401, "unauthorized", "The key no longer works: it was revoked, "
+                                                            "or its project was archived")
+                    check = now + WAIT_CHECK_SECONDS
+                    fresh = True  # the backstop read
+                if fresh or now >= deadline:  # at the deadline: one last read, so the answer is current
+                    row = await self._row(session_id, project)
+        finally:
+            self.bus.unsubscribe(session_id, queue)
+        result = outcome(row)
+        error = None
+        if result == "failed":
+            error = {"message": await db.off_loop(self.store.last_error, session_id) or "The turn failed"}
+        return {"outcome": result, "error": error, "session": public(row)}
 
     async def follow(self, session_id: str, after: int) -> AsyncIterator[dict[str, Any]]:
         """Stored events after `after`, then live ones (with deltas) in the order they happened,
