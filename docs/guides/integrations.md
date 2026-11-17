@@ -219,7 +219,7 @@ Choose a key that stays the same for the retries of one event and changes for ea
 
 `--retry 30m` handles errors that can pass, such as `too_many_sandboxes` (`error.retryable: true`). The CLI sends the same call with the same key after 15 seconds, then doubles the pause up to 5 minutes, for 30 minutes in total. Then it exits with code 1 and prints the last run. An error with `retryable: false`, such as a missing `BOB_API_KEY`, needs a fix first. After the fix, the same key works again.
 
-**Give every bot command an `--idempotency-key`.** Without it, each command makes its own key, so a command that runs again, for example in a CI re-run, starts a second run. `--wait` alone, without input or a key, uses the older run call, which has no replay.
+**Give every bot command an `--idempotency-key`.** Without it, each command makes its own key, so a command that runs again, for example in a CI re-run, starts a second run.
 
 ## Step 5: Wait for the end
 
@@ -229,7 +229,7 @@ Wait for the outcome of the session:
 bobos sessions wait sesn_1a2b3c4d5e6f7a8b9c0d1e2f --timeout 2h
 ```
 
-Without `--timeout`, the command waits with no time limit. To start and wait in one command, add `--wait --timeout 2h` to `deployments run`: its output is then one JSON object, `{"run": ..., "wait": ...}`. In a script, the output of `sessions wait` is the wait result as JSON:
+Without `--timeout`, the command waits with no time limit. To start and wait in one command, add `--wait --timeout 2h` to `deployments run`. Its JSON output (with `--json`, or in a script) is then one object, `{"run": ..., "wait": ...}`; a terminal shows a table. In a script, the output of `sessions wait` is the wait result as JSON:
 
 ```json
 {
