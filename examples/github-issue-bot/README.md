@@ -81,11 +81,12 @@ Add the label `bob` to an issue. The workflow:
 
 Expected result: a comment "Bob opened a pull request for this issue", with the URL. The pull request says `Fixes #<number>`.
 
-The comment is a fixed text with the session id, the outcome, and only URLs that start with `https://github.com/<your repository>/pull/`. It never holds Bob's answer or the pull request title: the issue text can steer them.
+The comment is a fixed text with the session id, the outcome, and only URLs that start with `<server>/<your repository>/pull/`, where the server is `https://github.com` or the address of your GitHub Enterprise. It never holds Bob's answer or the pull request title: the issue text can steer them.
 
 | Comment | What to do |
 |---|---|
-| Bob did not start | Read the workflow log. A run that did not start cost nothing. |
+| Bob OS did not confirm that Bob started | The comment gives the exit code of the start. A session can run all the same: the answer can be lost after Bob OS started it. Read the workflow log, then re-run the workflow. It sends the same key, so it gets the same run, and never a second session. |
+| Bob finished, but the workflow could not read its result | Re-run the workflow: it gets the same session, and reads the result again. |
 | Bob waits for an approval | An admin answers it in the Bob OS console. Then re-run the workflow. |
 | Bob stopped before it finished | Read the session in the console. The outcome is `failed`, `limit`, `interrupted`, `restarted`, `archived` or `idle`. |
 | Bob still works after 150 minutes | Re-run the workflow to wait again. |

@@ -50,6 +50,7 @@ jobs:
           bobos --cli-version
 
       # A re-run of this workflow keeps GITHUB_RUN_ID, so it gets the same run: no second session.
+      # The step keeps the exit code and the run in run.json for the steps below, also when it fails.
       - name: Start the run
         id: run
         env:
@@ -60,11 +61,14 @@ jobs:
         run: |
           jq -n '{issue: {number: (env.ISSUE_NUMBER | tonumber), title: env.ISSUE_TITLE, body: env.ISSUE_BODY, url: env.ISSUE_URL}}' \
             > "$RUNNER_TEMP/issue.json"
+          code=0
           bobos deployments run implement-issue \
             --input-file "$RUNNER_TEMP/issue.json" \
             --idempotency-key "gh-${GITHUB_REPOSITORY}-${GITHUB_RUN_ID}" \
-            --retry 30m --json > "$RUNNER_TEMP/run.json"
-          echo "session=$(jq -r '.session_id // empty | select(test("^sesn_[A-Za-z0-9]+$"))' "$RUNNER_TEMP/run.json")" >> "$GITHUB_OUTPUT"
+            --retry 30m --json > "$RUNNER_TEMP/run.json" || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "session=$(jq -r '.session_id // empty | select(test("^sesn_[A-Za-z0-9]+$"))' "$RUNNER_TEMP/run.json" 2>/dev/null)" >> "$GITHUB_OUTPUT"
+          exit "$code"
 
       # Exit code 0: completed. 3: waits for an approval. 4: ended another way. 5: still runs.
       - name: Wait for the session
@@ -79,11 +83,12 @@ jobs:
           echo "outcome=$(jq -r '.outcome // empty | select(test("^[a-z_]+$"))' "$RUNNER_TEMP/wait.json" 2>/dev/null)" >> "$GITHUB_OUTPUT"
           exit "$code"
 
+      # It reads the session id from run.json: the start step may have been cancelled after the run started.
       - name: Interrupt the session
-        if: cancelled() && steps.run.outputs.session != ''
-        env:
-          SESSION: ${{ steps.run.outputs.session }}
-        run: bobos sessions interrupt "$SESSION"
+        if: cancelled()
+        run: |
+          session=$(jq -r '.session_id // empty | select(test("^sesn_[A-Za-z0-9]+$"))' "$RUNNER_TEMP/run.json" 2>/dev/null) || session=""
+          if [ -n "$session" ]; then bobos sessions interrupt "$session"; fi
 
       # Only a fixed text, the session id, the outcome and the URLs of pull requests in
       # this repository. Never Bob's answer or the pull request title: the issue can steer them.
@@ -92,33 +97,45 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
-          SESSION: ${{ steps.run.outputs.session }}
+          START_CODE: ${{ steps.run.outputs.code }}
           CODE: ${{ steps.wait.outputs.code }}
           OUTCOME: ${{ steps.wait.outputs.outcome }}
           JOB_STATUS: ${{ job.status }}
         run: |
+          # A failed result call must not read as "no pull request".
+          set -o pipefail
           log="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          prefix="https://github.com/${GITHUB_REPOSITORY}/pull/"
-          if [ -z "$SESSION" ]; then
-            text="Bob did not start: the run started no session. See the workflow log: $log"
+          # The pull requests of this repository, also on GitHub Enterprise.
+          prefix="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pull/"
+          session=$(jq -r '.session_id // empty | select(test("^sesn_[A-Za-z0-9]+$"))' "$RUNNER_TEMP/run.json" 2>/dev/null) || session=""
+          case "$START_CODE" in
+            ''|*[!0-9]*) start="the start step gave no exit code" ;;
+            *) start="the start ended with exit code $START_CODE" ;;
+          esac
+          if [ -z "$session" ]; then
+            # The answer can be lost after Bob OS started the session, or the run can still read starting.
+            text="Bob OS did not confirm that Bob started ($start). Re-run this workflow: it sends the same key, so it gets the same run and never starts a second session. See the workflow log: $log"
           elif [ "$JOB_STATUS" = "cancelled" ]; then
-            text="The workflow was cancelled, and it interrupted Bob's session $SESSION."
+            text="The workflow was cancelled, and it interrupted Bob's session $session."
           elif [ "$CODE" = "0" ]; then
-            urls=$(bobos sessions result "$SESSION" --json | jq -r --arg p "$prefix" \
-              '.pull_requests // [] | .[].url | select(type == "string" and startswith($p) and (.[($p | length):] | test("^[0-9]+$")))') || urls=""
-            if [ -n "$urls" ]; then
-              text="Bob opened a pull request for this issue:"$'\n'"$(printf '%s\n' "$urls" | sed 's/^/- /')"
+            if urls=$(bobos sessions result "$session" --json | jq -r --arg p "$prefix" \
+              '.pull_requests // [] | .[].url | select(type == "string" and startswith($p) and (.[($p | length):] | test("^[0-9]+$")))'); then
+              if [ -n "$urls" ]; then
+                text="Bob opened a pull request for this issue:"$'\n'"$(printf '%s\n' "$urls" | sed 's/^/- /')"
+              else
+                text="Bob finished session $session, but opened no pull request."
+              fi
             else
-              text="Bob finished session $SESSION, but opened no pull request."
+              text="Bob finished session $session, but the workflow could not read its result. See the workflow log: $log"
             fi
           elif [ "$CODE" = "3" ]; then
-            text="Bob waits for an approval in session $SESSION. An admin answers it in the Bob OS console. Then re-run this workflow: it waits for the same session again."
+            text="Bob waits for an approval in session $session. An admin answers it in the Bob OS console. Then re-run this workflow: it waits for the same session again."
           elif [ "$CODE" = "4" ]; then
-            text="Bob stopped before it finished (outcome: ${OUTCOME:-unknown}) in session $SESSION."
+            text="Bob stopped before it finished (outcome: ${OUTCOME:-unknown}) in session $session."
           elif [ "$CODE" = "5" ]; then
-            text="Bob still works on session $SESSION after 150 minutes. Re-run this workflow to wait again."
+            text="Bob still works on session $session after 150 minutes. Re-run this workflow to wait again."
           else
-            text="The workflow could not follow Bob's session $SESSION. See the workflow log: $log"
+            text="The workflow could not follow Bob's session $session. See the workflow log: $log"
           fi
           printf '%s\n' "$text" > "$RUNNER_TEMP/comment.md"
           gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
