@@ -171,10 +171,8 @@ def _utf8(text: str) -> bytes:
 
 
 def check_input(value: Any) -> dict[str, Any] | None:
-    """The optional input of a run call: a JSON object of at most INPUT_MAX bytes as compact JSON
-    and at most INPUT_DEPTH levels. An empty one (or null) is none. It is never cut."""
-    if value is None:
-        return None
+    """The input of a run call: a JSON object of at most INPUT_MAX bytes as compact JSON and at
+    most INPUT_DEPTH levels. An empty one is none. It is never cut."""
     if not isinstance(value, dict):
         raise ApiError(422, "invalid_request", "input must be a JSON object, such as {\"issue\": {\"number\": 1}}")
     if _depth(value) > INPUT_DEPTH:

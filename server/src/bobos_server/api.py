@@ -623,7 +623,7 @@ async def start_deployment_run(request: Request, name: str) -> JSONResponse:
     extra = [k for k in body if k != "input"]
     if extra:
         raise ApiError(422, "unknown_key", f"unknown run key: {extra[0]!r} (allowed: input)")
-    data = deployments.check_input(body.get("input"))
+    data = deployments.check_input(body["input"]) if "input" in body else None
     given = request.headers.getlist("idempotency-key")
     if given and (len(given) > 1 or not IDEMPOTENCY_KEY.fullmatch(given[0])):
         raise ApiError(422, "invalid_request", "The Idempotency-Key header must be one value of 1 to 255 characters: "

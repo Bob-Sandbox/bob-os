@@ -509,7 +509,11 @@ class SessionManager:
         if run_id is not None:
             def link(conn: Any) -> None:
                 r = db.deployment_runs
-                conn.execute(update(r).where(r.c.id == run_id, r.c.session_id.is_(None)).values(session_id=row["id"]))
+                linked = conn.execute(update(r).where(r.c.id == run_id, r.c.session_id.is_(None), r.c.error.is_(None))
+                                      .values(session_id=row["id"])).rowcount
+                if linked != 1:  # the run was completed as failed meanwhile (a cancelled firing): no turn starts
+                    raise ApiError(409, "run_interrupted", "The run was completed before its session started. "
+                                                           "No session started.")
         try:
             # The stores are checked again, locked, in the transaction that inserts the session.
             attach = (lambda conn: self.memory.attach(conn, who.project, row["id"], memory_stores)) if memory_stores else None

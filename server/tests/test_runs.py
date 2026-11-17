@@ -86,7 +86,7 @@ async def test_a_run_with_input(database_url):
             rows = [dict(r) for r in conn.execute(text("SELECT * FROM bobos.deployment_runs")).mappings()]
         assert "login redirect" not in json.dumps(rows, default=str)
         # No body, an empty body and an empty input: a run without input.
-        for body in (None, {}, {"input": {}}, {"input": None}):
+        for body in (None, {}, {"input": {}}):
             run = (await client.post(RUNS, json=body)).json()
             assert run["status"] == "started", body
             assert "Input for this run" not in await first_text(client, run["session_id"])
@@ -112,7 +112,7 @@ async def test_bad_bodies_and_keys(database_url):
                 value = {"a": value}
             return value
 
-        for body in ([1], {"input": [1]}, {"input": "x"}, {"input": 3}, {"input": deep(17)}):
+        for body in ([1], {"input": [1]}, {"input": "x"}, {"input": 3}, {"input": None}, {"input": deep(17)}):
             error(await client.post(RUNS, json=body), 422, "invalid_request")
         error(await client.post(RUNS, json={"input": {}, "ref": "main"}), 422, "unknown_key")
         error(await client.post(RUNS, json={"external_ref": "x"}), 422, "unknown_key")

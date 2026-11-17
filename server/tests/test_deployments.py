@@ -299,6 +299,51 @@ async def test_a_run_with_a_session_never_gets_an_error(database_url):
         await wait_idle(client, run["session_id"])
 
 
+async def test_a_run_completed_as_failed_starts_no_turn(database_url):
+    # The firing is cancelled while the write that starts the turn still runs in its thread: the
+    # run is completed as failed first, so that write must not link the run and start the turn.
+    import threading
+
+    async with running_app(settings(database_url)) as client:
+        deps = client.app.state.bobos.deployments
+        manager = deps.sessions
+        await setup_agent(client)
+        await client.post("/v1/deployments/apply", json=DEPLOYMENT)
+        append = manager.store.append
+        entered, go, finished = threading.Event(), threading.Event(), threading.Event()
+
+        def held(session_id, items, updates, expect_run, fn, open_project, then):
+            if then is None:
+                return append(session_id, items, updates, expect_run, fn, open_project, then)
+            link = then
+
+            def then(conn):  # inside the transaction, before the link
+                entered.set()
+                go.wait(10)
+                link(conn)
+
+            try:
+                return append(session_id, items, updates, expect_run, fn, open_project, then)
+            finally:
+                finished.set()
+
+        manager.store.append = held
+        due(client)
+        [task] = await deps.poll()
+        assert await asyncio.to_thread(entered.wait, 5)
+        await deps.stop()
+        assert task.cancelled()
+        go.set()
+        assert await asyncio.to_thread(finished.wait, 5)
+        manager.store.append = append
+        [run] = (await client.get("/v1/deployments/nightly-review/runs")).json()["runs"]
+        assert run["session_id"] is None and run["error"]["code"] == "run_interrupted"
+        with client.app.state.bobos.engine.connect() as conn:
+            session = conn.execute(text("SELECT state, run_id, last_seq FROM bobos.sessions")).one()
+        assert session == ("idle", None, 0)  # written, but no turn started
+        assert manager._requests == {}
+
+
 async def test_the_stale_run_sweep_completes_only_runs_without_a_session(database_url):
     async with running_app(settings(database_url)) as client:
         deps = client.app.state.bobos.deployments
