@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { useCaller } from "../components/Layout";
 import { Button, Empty, ErrorBox, Field, Loading, Modal, Notice, PageHeader, RawJson, Select, StatePill } from "../components/ui";
@@ -8,6 +8,8 @@ import type { ForkSession, MemoryAttachment, Session } from "../lib/api";
 import { ago, money, sessionStatus, shortId } from "../lib/format";
 import { DEFAULT_PUSH, hasGitToken, newSessionBody, PUSH_RULES, type PushRule } from "../lib/git";
 import { useAction, useApi, useAsync } from "../lib/hooks";
+import { loadExpanded, saveExpanded, toggled } from "../lib/expanded";
+import { sessionTree, visibleRows, type SessionRow } from "../lib/sessionTree";
 
 const STATES = [
   { id: "", label: "All states" },
@@ -17,8 +19,18 @@ const STATES = [
   { id: "ended", label: "Ended" },
 ];
 
-export function SessionTable({ sessions, showAgent = true }: { sessions: Session[]; showAgent?: boolean }) {
+/**
+ * The sessions as a table. With `expanded` and `onToggle`, forks nest under their parent session
+ * (sessionTree): a parent row has a chevron that shows or hides its forks.
+ */
+export function SessionTable({ sessions, showAgent = true, expanded, onToggle }: {
+  sessions: Session[]; showAgent?: boolean; expanded?: ReadonlySet<string>; onToggle?: (id: string) => void;
+}) {
   const showStarter = hasMembers(useCaller());
+  const tree = expanded !== undefined && onToggle !== undefined;
+  const rows: SessionRow[] = tree
+    ? visibleRows(sessionTree(sessions), expanded)
+    : sessions.map((s) => ({ node: { session: s, children: [], latest: s.updated_at }, depth: 0 }));
   return (
     <div className="table-wrap">
       <table className="table">
@@ -34,11 +46,29 @@ export function SessionTable({ sessions, showAgent = true }: { sessions: Session
           </tr>
         </thead>
         <tbody>
-          {sessions.map((s) => (
-            <tr key={s.id}>
+          {rows.map(({ node, depth }) => {
+            const s = node.session;
+            const forks = node.children.length;
+            const open = !!expanded?.has(s.id);
+            return (
+            <tr key={s.id} className={depth ? "row-fork" : undefined}>
               <td className="cell-text">
-                <Link to={`/sessions/${encodeURIComponent(s.id)}`} className="row-title">{s.title || "Untitled session"}</Link>
-                <div className="row-sub mono">{shortId(s.id)}</div>
+                <div className={tree ? "tree-cell" : undefined} style={depth ? { paddingLeft: `${(depth - 1) * 20 + 4}px` } : undefined}>
+                  {depth > 0 && <span className="tree-marker" aria-hidden>└</span>}
+                  {tree && (forks > 0 ? (
+                    <button type="button" className={`tree-toggle${open ? " open" : ""}`} aria-expanded={open}
+                      aria-label={`${open ? "Hide" : "Show"} the forks of ${s.title || s.id}`} onClick={() => onToggle!(s.id)}>
+                      <svg viewBox="0 0 24 24" className="nav-icon" aria-hidden><path d="M9 6l6 6-6 6" /></svg>
+                    </button>
+                  ) : <span className="tree-toggle-space" aria-hidden />)}
+                  <div className="tree-body">
+                    <Link to={`/sessions/${encodeURIComponent(s.id)}`} className="row-title">{s.title || "Untitled session"}</Link>
+                    <div className="row-sub mono">
+                      {shortId(s.id)}
+                      {forks > 0 && <span className="tree-count"> · {forks} {forks === 1 ? "fork" : "forks"}</span>}
+                    </div>
+                  </div>
+                </div>
               </td>
               <td className="nowrap"><StatePill session={s} /></td>
               {showAgent && (
@@ -52,7 +82,8 @@ export function SessionTable({ sessions, showAgent = true }: { sessions: Session
               <td className="num mono">{money(s.usage?.total_cost)}</td>
               <td className="nowrap" title={s.updated_at}>{ago(s.updated_at)}</td>
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
     </div>
@@ -66,9 +97,20 @@ export function Sessions() {
   const rawState = params.get("state") ?? "";
   const state = STATES.some((s) => s.id === rawState) ? rawState : ""; // an unknown state in the URL is ignored
   const limit = Number(params.get("limit") ?? 100) || 100;
-  const members = hasMembers(useCaller());
+  const caller = useCaller();
+  const members = hasMembers(caller);
   const mine = members && params.get("mine") === "1";
   const [creating, setCreating] = useState(params.get("new") === "1");
+  // The sessions whose forks are shown: kept for the project in sessionStorage, so the choice
+  // outlives the 3-second refresh, opening a session and coming back, and a reload of the tab.
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => loadExpanded(caller.project));
+  const toggle = (id: string) => setExpanded((old) => {
+    const next = toggled(old, id);
+    saveExpanded(caller.project, next);
+    return next;
+  });
+  // Another project of the same tab has its own choice.
+  useEffect(() => setExpanded(loadExpanded(caller.project)), [caller.project]);
   // The server has no filter for "awaiting approval": ask for the most idle sessions it gives
   // (500) and apply the limit after the filter, so older waiting sessions are not cut off.
   const awaiting = state === "awaiting";
@@ -115,7 +157,7 @@ export function Sessions() {
       {sessions.loading ? (
         <Loading label="Loading sessions" />
       ) : rows.length ? (
-        <SessionTable sessions={rows} />
+        <SessionTable sessions={rows} expanded={expanded} onToggle={toggle} />
       ) : (
         !sessions.error && (
           <Empty title={agent || state || mine ? "No sessions match the filters" : "No sessions yet"}>
