@@ -17,15 +17,20 @@ function registerProjectsGroup(program: Command): void {
 
   projects
     .command("list")
-    .description("List the projects")
+    .description("List the projects; * marks the one this server works in (`projects use`)")
     .action(
       act(async (_opts, cmd: Command) => {
+        const pinned = targetOf(cmd).project;
         const res = await clientOf(cmd).get<{ projects: any[] }>("/v1/projects");
+        // The JSON output stays the raw /v1/projects; only the table gets the marker.
+        const rows = res.projects ?? [];
         await outputList(cmd, res, {
-          rows: res.projects ?? [],
-          columns: ["NAME", "MEMBERS", "DESCRIPTION", "CREATED", "ARCHIVED"],
-          keys: ["name", "members", "description", "created_at", "archived"],
+          rows,
+          display: rows.map((p) => ({ current: pinned !== undefined && p.name === pinned, ...p })),
+          columns: ["", "NAME", "MEMBERS", "DESCRIPTION", "CREATED", "ARCHIVED"],
+          keys: ["current", "name", "members", "description", "created_at", "archived"],
           hints: {
+            current: { format: (v) => (v ? "*" : "") },
             name: { protected: true },
             description: { priority: 1 },
             created_at: { format: fmt.relativeTime },

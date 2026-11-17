@@ -166,7 +166,7 @@ The read-only AgentOS routes (`/agents`, `/components`, `/config`, `/info`) show
 | Command | Does |
 |---|---|
 | `bobos whoami` | The server, the project, the role and the member name. |
-| `bobos projects list`, `create <name> [--description <text>]`, `archive <name>` | Manage projects (admin). |
+| `bobos projects list`, `create <name> [--description <text>]`, `archive <name>` | Manage projects (admin). In `list`, `*` marks the project the server works in (`projects use`). |
 | `bobos projects use <name>` | Stores the project on the current server entry (admin). With a project key it says that the key belongs to one project. |
 | `bobos keys list`, `create <name>`, `revoke <id>` | Manage the member keys of the project (admin). `create` prints the token once, and the `bobos login` command for the new member. |
 | `bobos admins list`, `create <name>`, `revoke <id>` | Manage the admin keys (admin). `create` prints the token once, and the `bobos login` command for the new admin. |

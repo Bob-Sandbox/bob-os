@@ -197,6 +197,14 @@ describe("login and whoami", () => {
     expect(ot.code).toBe(0);
     expect(ot.stdout).toMatch(/Project: *\n/);
   });
+
+  it("status names the pinned project also when the server cannot say it", async () => {
+    // A server older than 0.2 has no /v1/me; the project stored by `projects use` still shows.
+    const o = setup({ url: older.url, token: older.token, project: "pinned" });
+    const t = await o.cli(["status", "-o", "table"]);
+    expect(t.code).toBe(0);
+    expect(t.stdout).toMatch(/Project: +pinned/);
+  });
 });
 
 describe("projects", () => {
@@ -218,6 +226,16 @@ describe("projects", () => {
     const lt = await cli(["projects", "list", "-o", "table"]);
     expect(lt.stdout).toMatch(/NAME +MEMBERS +DESCRIPTION +CREATED +ARCHIVED/);
     expect(lt.stdout).toMatch(/proj-a +0 +Team A/);
+    expect(lt.stdout).not.toMatch(/^ *\*/m);
+    // After `projects use`, * marks the pinned project, as `servers list` marks the current server.
+    expect((await cli(["projects", "use", "proj-a"])).code).toBe(0);
+    const pt = await cli(["projects", "list", "-o", "table"]);
+    expect(pt.stdout).toMatch(/^ *\* +proj-a +0 +Team A/m);
+    expect(pt.stdout).toMatch(/^ +default /m);
+    expect(pt.stdout.match(/\*/g)).toHaveLength(1);
+    // The JSON stays the raw /v1/projects.
+    expect(JSON.parse((await cli(["projects", "list"])).stdout).projects.every((p: any) => !("current" in p))).toBe(true);
+    expect((await cli(["projects", "use", "default"])).code).toBe(0);
 
     const no = await cli(["projects", "archive", "proj-a"]);
     expect(no.code).toBe(1);

@@ -18,14 +18,15 @@ async function status(cmd: Command) {
     old = true;
   }
   const sessions = s.sessions ?? {};
-  // The JSON output stays the raw /v1/status; the table also names the project, from /v1/me.
+  // The JSON output stays the raw /v1/status; the table also names the project: the pinned one
+  // (`projects use`, --project, BOBOS_PROJECT_NAME), else the project of the key, from /v1/me.
   const me = old || getOutputFormat(cmd) !== "table" ? undefined : await getMe(client);
   outputDetail(cmd, s, {
     labels: ["Server", "Project", "Version", "Sandbox image", "Backend", "Stack", "Engine", "Database", "Sessions", "Sandboxes"],
     keys: ["server", "project", "version", "sandbox_image", "sandbox_backend", "stack", "engine", "database", "sessions", "sandboxes"],
     display: {
       server: `${target.name} · ${target.url}`,
-      project: me?.project ?? "",
+      project: target.project ?? me?.project ?? "",
       version: s.version,
       sandbox_image: s.sandbox_image,
       sandbox_backend: s.sandbox_backend,

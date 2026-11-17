@@ -12,7 +12,7 @@ import { registerSessions } from "./commands/sessions.js";
 import { registerSkills } from "./commands/skills.js";
 import { migrateOldConfig } from "./lib/config.js";
 import { targetOf } from "./lib/context.js";
-import { contextLine, disableColor, getOutputFormat, info } from "./lib/output.js";
+import { disableColor, getOutputFormat, info, targetLine } from "./lib/output.js";
 import { cliVersion } from "./lib/source.js";
 
 /** Commands that print a list table, with the context line under it. */
@@ -47,12 +47,11 @@ export function createProgram(): Command {
       info(`Note: moved the old config of stack "${m.stack}" to the server "${m.server}"; the old file is kept as ${m.backup}.`);
     }
     // As Ixora: one dim stderr line under a list table, for a person at a terminal, naming the
-    // server: `<server name> · <url>`. Written on exit, so it comes after the table.
+    // server, the pinned project if any, and the URL: `<server name> · <project> · <url>`. Written on exit, so it comes after the table.
     if (!process.stderr.isTTY || !LISTS.has(actionCmd.name()) || getOutputFormat(actionCmd) !== "table") return;
     let line: string;
     try {
-      const t = targetOf(actionCmd);
-      line = contextLine([t.name, t.url]);
+      line = targetLine(targetOf(actionCmd));
     } catch {
       return;
     }
