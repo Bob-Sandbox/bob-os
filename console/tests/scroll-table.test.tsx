@@ -79,8 +79,12 @@ describe("the scroll table", () => {
     await rerender(numbers(range(31)));
     expect(box()).toBe("2/2");
     await rerender(numbers(range(20)));
-    expect(box()).toBe("1/1");
-    expect(prev().disabled && next().disabled).toBe(true);
+    // One page: no page indicator at all.
+    expect(host.querySelector(".pager")).toBeNull();
+    await rerender(numbers(range(25)));
+    expect(host.querySelector(".pager")).toBeNull();
+    await rerender(numbers(range(26)));
+    expect(box()).toBe("2/2"); // the page it was on, now there again
   });
 
   it("goes back to the first page when the key changes", async () => {
@@ -101,6 +105,7 @@ describe("the scroll table", () => {
     );
     expect(host.querySelector(".table-bar")!.textContent).toBe("Create");
     expect(host.textContent).toContain("Nothing yet");
+    expect(host.querySelector(".pager")).toBeNull();
     expect(host.querySelector("table")).toBeNull();
     await rerender(
       <ScrollTable label="Things" items={[] as number[]} head={<tr><th>N</th></tr>} row={(n) => <tr key={n}><td>{n}</td></tr>}

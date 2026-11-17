@@ -234,13 +234,15 @@ input[type="checkbox"] { accent-color: var(--btn-primary); }
 .table .num { text-align: right; white-space: nowrap; }
 .row-active { background: var(--bg-selection); }
 /* Tables (ScrollTable): a card whose body scrolls under a pinned header, with a page indicator.
-   In a `page-fill` page the card fills the height the page leaves, and the page does not scroll. */
+   The card is as tall as its rows. In a `page-fill` page it grows at most to the height the page
+   leaves (it shrinks from its content size, never grows), so the page does not scroll; elsewhere
+   its body is at most 70% of the window. Only then do the rows scroll under the header. */
 .page-fill { height: 100%; min-height: 0; }
-.page-fill > .table-card-fill, .page-fill .split, .page-fill .split-main, .page-fill .split-main > .table-card-fill { flex: 1 1 auto; min-height: 0; }
+.page-fill .split, .page-fill .split-main { flex: 1 1 auto; min-height: 0; }
+.page-fill > .table-card-fill, .page-fill .split-main > .table-card-fill { flex: 0 1 auto; min-height: 0; }
 .page-fill .split { grid-template-rows: minmax(0, 1fr); }
 .page-fill .split-main { align-self: stretch; }
 .page-fill .side-panel { max-height: 100%; }
-.page-fill .table-card-fill { min-height: 220px; }
 .table-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-page); overflow: hidden; }
 .table-scroll { flex: 1 1 auto; min-height: 0; max-height: 70vh; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; -ms-overflow-style: none; }
 .page-fill .table-card-fill .table-scroll { max-height: none; }

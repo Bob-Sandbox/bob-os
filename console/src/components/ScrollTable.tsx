@@ -2,11 +2,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { PAGE_SIZE, pageOf } from "../lib/paging";
 
 /**
- * Every table of the console: a card whose body scrolls under a pinned header row, with no
- * visible scroll bar, and a page indicator at the bottom ("‹ 1/2 ›").
+ * Every table of the console: a card as tall as its rows, whose body scrolls under a pinned
+ * header row (no visible scroll bar) once the rows do not fit, and a page indicator at the bottom
+ * ("‹ 1/2 ›") when there is more than one page.
  *
- * - In a page with the class `page-fill`, the card fills the height that the page leaves, so
- *   the page itself does not scroll. Elsewhere the scroll area is at most 70% of the viewport.
+ * - In a page with the class `page-fill`, the card grows at most to the height that the page
+ *   leaves, so the page itself does not scroll. Elsewhere the scroll area is at most 70% of the
+ *   viewport.
  * - `items` are paged on the client, `pageSize` at a time. One item is one unit of paging, and
  *   `row` may render several `<tr>` for it (a session with its forks), which then stay together.
  * - `pageKey`: when it changes (for example a filter), the table goes back to the first page.
@@ -62,7 +64,7 @@ export function ScrollTable<T>({
           </table>
         </div>
       )}
-      <Pager page={page} pages={pages} onPage={go} label={label} />
+      {pages > 1 && <Pager page={page} pages={pages} onPage={go} label={label} />}
     </div>
   );
 }
