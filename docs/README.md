@@ -12,6 +12,7 @@
 - [Run sessions](guides/run-sessions.md): start, follow, approve, get the result, push the branch.
 - [Memory stores](guides/memory.md): let an agent keep what it learns from one session to the next.
 - [Scheduled deployments](guides/scheduled-deployments.md): run an agent on a schedule, test it, watch its runs, pause it.
+- [Start work from another system](guides/integrations.md): start a deployment from a CI job, a bot or a script, with input, safe retries, a wait for the outcome and the pull request.
 - [Secrets](guides/secrets.md): the vault, project and member secrets, `BOB_API_KEY`, `GIT_TOKEN` and redaction.
 - [Projects and members](guides/projects-and-members.md): a project for each team, a key for each member, and who can do what.
 - [The console](guides/console.md): the web UI, page by page.
@@ -36,4 +37,6 @@
 
 - [SPEC.md](../SPEC.md): what Bob OS is meant to be, the guiding document.
 - [CONTRACTS.md](CONTRACTS.md): the contracts between the parts: topology, compiled agent definition, HTTP API.
+- [API.md](API.md): the integration API standard: how CI jobs, bots and scripts start and follow work. Phase 1 is built; the later phases are a proposal.
+- [SDK-PYTHON.md](SDK-PYTHON.md): the planned Python client for the HTTP API. Not built yet.
 - [DISTRIBUTION.md](DISTRIBUTION.md): how Bob OS is packaged, deployed and operated.
