@@ -1,6 +1,6 @@
 # Bob OS: the Python client (design)
 
-> Status: design, not built. It is planned for the pull request after Phase 1 of `docs/API.md`, and it needs the Phase 1 server. Not agreed with Adam (`docs/API.md`, section 9, question 7). Owner: the orchestrator.
+> Status: design, not built. It is planned for the pull request after Phase 1 of `docs/API.md`, and it needs a server of release 0.5.7 or later. Not agreed with Adam (`docs/API.md`, section 9, question 7). Owner: the orchestrator.
 >
 > This document designs `bobos-client`, a Python client for the Bob OS `/v1` HTTP API, for bots, CI steps and scripts. It is not `bob-agent-sdk`, which wraps Bob Shell inside the sandbox. Every call and rule here is from `docs/API.md` and `docs/CONTRACTS.md`. Where this document and `docs/API.md` differ, `docs/API.md` is right.
 
@@ -27,7 +27,7 @@ run = bob.deployments.run("implement-issue", input={"issue": {"number": 123}},
 done = bob.sessions.wait(run.session_id, timeout=2 * 3600)
 ```
 
-"Server" is the oldest release that has the call; `0.6.0` stands for the release with Phase 1. "Retried" says whether the client sends the call again by itself (section 5).
+"Server" is the oldest release that has the call. Phase 1 of `docs/API.md` shipped in 0.5.7. "Retried" says whether the client sends the call again by itself (section 5).
 
 | Method | HTTP call | Server | Returns | Retried |
 |---|---|---|---|---|
@@ -36,14 +36,14 @@ done = bob.sessions.wait(run.session_id, timeout=2 * 3600)
 | `sessions.create(agent, message, *, agent_version, environment, repository, title, memory_stores)` | `POST /v1/sessions` | 0.5.6 | `Session` | only a failed connect |
 | `sessions.get(id)` | `GET /v1/sessions/{id}` | 0.5.6 | `Session` | yes |
 | `sessions.send(id, message)` | `POST .../messages` | 0.5.6 | `Session` | only a failed connect |
-| `sessions.wait(id, *, timeout=3600)` | `GET .../wait` | 0.6.0 | `WaitResult` | yes |
-| `sessions.result(id, *, patch=False)` | `GET .../result` | 0.5.6; `pull_requests` from 0.6.0 | `Result` | yes |
+| `sessions.wait(id, *, timeout=3600)` | `GET .../wait` | 0.5.7 | `WaitResult` | yes |
+| `sessions.result(id, *, patch=False)` | `GET .../result` | 0.5.6; `pull_requests` from 0.5.7 | `Result` | yes |
 | `sessions.events(id, *, after=0)` | `GET .../events`, page after page | 0.5.6 | an iterator of `Event` | yes |
 | `sessions.interrupt(id)` | `POST .../interrupt` | 0.5.6 | `Session` | yes |
 | `sessions.archive(id)` | `POST .../archive` | 0.5.6 | `Session` | yes |
-| `deployments.create_run(name, *, input=None, idempotency_key=None)` | `POST .../runs` | 0.6.0 | `Run`, also a failed one | yes, always with a key |
-| `deployments.get_run(name, run_id)` | `GET .../runs/{run_id}` | 0.6.0 | `Run` | yes |
-| `deployments.run(name, *, input=None, idempotency_key=None, retry_for=0)` | `create_run`, then `get_run` | 0.6.0 | a started `Run`, else `RunFailedError` | yes (section 5.3) |
+| `deployments.create_run(name, *, input=None, idempotency_key=None)` | `POST .../runs` | 0.5.7 | `Run`, also a failed one | yes, always with a key |
+| `deployments.get_run(name, run_id)` | `GET .../runs/{run_id}` | 0.5.7 | `Run` | yes |
+| `deployments.run(name, *, input=None, idempotency_key=None, retry_for=0)` | `create_run`, then `get_run` | 0.5.7 | a started `Run`, else `RunFailedError` | yes (section 5.3) |
 | `request(method, path, *, json, params, headers)` | any `/v1` call | any | `dict` or `None` | only `GET` |
 
 `deployments.run_now()` (`POST .../run`) is not wrapped: it cannot take input or a key. `request("POST", ...)` reaches it.
@@ -76,7 +76,7 @@ Each model is a frozen pydantic model with `extra="allow"`. A field that a newer
 | `Me` | `project`, `role`, `member: {id, name}`, `installation`, `scope` | |
 | `Session` | `id`, `project`, `created_by`, `title`, `agent`, `agent_version`, `environment`, `repository`, `state`, `reason`, `pending_approvals`, `turns`, `usage`, `last_seq`, `created_at`, `updated_at` | |
 | `Event` | `seq: int \| None`, `session_id`, `type`, `created_at`, `data: dict` | |
-| `Result` | `session`, `answer`, `usage`, `workspace`, `pull_requests: list[PullRequest] \| None` | `None` means that the server is older than 0.6.0. A server with `POST .../runs` always sends the list. |
+| `Result` | `session`, `answer`, `usage`, `workspace`, `pull_requests: list[PullRequest] \| None` | `None` means that the server is older than 0.5.7. A server with `POST .../runs` always sends the list. |
 | `PullRequest` | `number`, `url`, `title`, `head`, `base`, `repository`, `turn`, `seq` | Trust `number` and `url`, not `title` (`docs/API.md`, section 3.6). |
 | `Run` | `id`, `deployment`, `trigger`, `scheduled_at`, `agent_version`, `session_id`, `error: RunError \| None`, `created_at`, `status`, `triggered_by`; `replayed: bool`, set by the client | `replayed` is `True` when the answer had `Idempotent-Replayed: true`. |
 | `RunError` | `code`, `message`, `retryable` | |
@@ -182,13 +182,13 @@ The API has one version, the path prefix `/v1`. `GET /v1/health` returns the ser
 
 | Case | What the client does |
 |---|---|
-| `404` or `405`, and the server is older than the call needs | `ServerTooOldError`, for example "sessions.wait needs Bob OS 0.6.0 or later; the server is 0.5.6". The original error is the cause. |
+| `404` or `405`, and the server is older than the call needs | `ServerTooOldError`, for example "sessions.wait needs Bob OS 0.5.7 or later; the server is 0.5.6". The original error is the cause. |
 | `404` or `405`, and the server is new enough | The original error, for example `NotFoundError` for a missing session. |
 | `405` on `POST .../runs` | Always `ServerTooOldError`: before Phase 1, only `GET` is routed on that path. |
 | The version is `0.0.0` or cannot be read | The original error. |
 | The server is newer than the client | Works. New fields stay in `model_extra`; new values are plain strings. |
 
-A pre-release such as `0.6.0-rc.1` counts as `0.6.0`.
+A pre-release such as `0.5.7-rc.1` counts as `0.5.7`.
 
 ## 8. The GitHub issue bot
 

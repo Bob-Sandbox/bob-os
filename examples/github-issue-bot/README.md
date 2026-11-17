@@ -59,7 +59,7 @@ Copy `workflow.yml` to `.github/workflows/bob.yml` of the issue repository. Then
 | `BOBOS_API_URL` | Variable | The address of Bob OS, for example `https://bobos.example.com`. |
 | `BOBOS_API_TOKEN` | Secret | The token of the key `github-bot`. |
 | `BOBOS_CLI_TOKEN` | Secret | A GitHub token that can read the contents of the private repository `Bob-Sandbox/bob-os`. The workflow downloads the CLI package from its releases. It is not the `GIT_TOKEN`. |
-| `BOBOS_VERSION` | Variable, optional | The release of the CLI, the same as the server's, for example `0.6.0`. Default: the latest release. |
+| `BOBOS_VERSION` | Variable, optional | The release of the CLI, the same as the server's, for example `0.5.7`. Default: the latest release. |
 
 Create the label `bob` in the issue repository, if it is not there. The runner needs `gh` and `jq`; GitHub's hosted runners have both. The workflow installs Node.js 22 itself.
 
