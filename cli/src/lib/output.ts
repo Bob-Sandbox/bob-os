@@ -486,6 +486,11 @@ export function contextLine(parts: (string | undefined)[]): string {
   return chalk.dim(parts.filter(Boolean).join(" · "));
 }
 
+/** The context line for a server and project: `<server> · <project> · <url>`, the project only when one is pinned. */
+export function targetLine(t: { name: string; url: string; project?: string }): string {
+  return contextLine([t.name, t.project, t.url]);
+}
+
 // -- bobos cell formatters --------------------------------------------------------
 
 /** Session state, coloured: running cyan, idle green, awaiting approval yellow, ended dim, error red. */

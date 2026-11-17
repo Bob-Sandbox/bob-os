@@ -9,6 +9,7 @@ import type { Command } from "commander";
 import {
   calculateColWidths,
   contextLine,
+  targetLine,
   envStatusText,
   fmt,
   getJsonFields,
@@ -116,6 +117,12 @@ describe("cell formatters", () => {
     chalk.level = 0;
     expect(sessionStateText("running")).toBe("running");
     expect(contextLine(["bobos", "http://127.0.0.1:7700"])).toBe("bobos · http://127.0.0.1:7700");
+  });
+
+  it("names the pinned project in the context line under a list, between the server and the URL", () => {
+    chalk.level = 0;
+    expect(targetLine({ name: "aws", url: "https://bobos.example.com" })).toBe("aws · https://bobos.example.com");
+    expect(targetLine({ name: "aws", url: "https://bobos.example.com", project: "bots" })).toBe("aws · bots · https://bobos.example.com");
   });
 
   it("formats times as Ixora does", () => {
