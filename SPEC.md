@@ -405,7 +405,7 @@ First draft, not yet agreed. The plan, with its decisions, is in `research/memor
 
 A session starts with no knowledge of earlier sessions. **Memory stores** let an agent keep what it learns: the conventions of a repository, the preferences of a team, and mistakes not to make again. Bob OS follows the memory stores of Claude Managed Agents.
 
-A memory store is a collection of text files in a project. A user attaches stores when a session starts. Bob OS puts each store into the sandbox as a folder, and Bob reads and writes it with its usual file tools. A rule tells Bob where each store is and what it is for. When a turn ends, Bob OS saves Bob's changes to the store. The next session that attaches the store sees them.
+A memory store is a collection of text files in a project. A user attaches stores when a session starts. Bob OS puts each store into the sandbox as a folder, and Bob reads and writes it with its usual file tools. A rule tells Bob where each store is and what it is for. When a store is read-write, the rule also tells Bob to save, without being asked, what a later session would want to know. When a turn ends, Bob OS saves Bob's changes to the store. The next session that attaches the store sees them.
 
 ### What a user can do
 

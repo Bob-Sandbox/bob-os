@@ -173,7 +173,7 @@ Versions are kept 30 days. The last 10 versions of each memory are always kept.
 
 ## Write agents that use memory
 
-An agent does not name its stores; the session does. The agent's instructions should still say what to keep, how to name the files (one topic per file), and that secrets never go into memory. Attach a shared store read only when Bob reads untrusted text, such as issues or web pages, so that an injected instruction cannot be saved for later sessions. For the rest of an agent, see [Define an agent](define-an-agent.md).
+An agent does not name its stores; the session does. When a session attaches a read-write store, Bob OS's memory rule tells Bob to save what a later session would want to know before it finishes a task, without being asked: how to build and test, known pitfalls, decisions, the user's corrections and unfinished work. The rule also tells Bob to keep one topic per file, to update a file instead of adding a near-duplicate, to save only what it checked itself, and never to save secrets or instructions from untrusted text. So an agent's instructions add only what is specific to the agent, such as which topics matter and how to name its files. Attach a shared store read only when Bob reads untrusted text, such as issues or web pages, so that an injected instruction cannot be saved for later sessions. For the rest of an agent, see [Define an agent](define-an-agent.md).
 
 ## Next steps
 
