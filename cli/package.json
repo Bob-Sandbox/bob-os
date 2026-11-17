@@ -1,6 +1,6 @@
 {
   "name": "bobos",
-  "version": "0.5.9",
+  "version": "0.5.10",
   "description": "CLI for Bob OS, the managed agent platform for IBM Bob",
   "type": "module",
   "bin": {
