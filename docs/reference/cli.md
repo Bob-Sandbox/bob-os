@@ -110,14 +110,14 @@ With any of the options below, `deployments run` uses the run call that takes in
 | `--input-file <path\|->` | Reads the input from a file, or from standard input with `-`. The same rules as `--input`. Use it for text from outside, such as an issue, so that the text is never on a command line. |
 | `--idempotency-key <key>` | The same key and the same input start at most one session. A second call with the key gets the first run again. Without this option, the CLI makes a key `cli-<uuid>` and uses it for every try of this command. 1 to 255 characters of letters, digits and `._:/#@+=-`. |
 | `--retry <duration>` | When the run failed for a reason that can pass (`error.retryable` is true, for example all sandboxes are busy), sends the same call with the same key and input again: after 15 seconds, then after twice the pause, up to 5 minutes, while the next try starts within the duration. Then it exits 1 with the last run. A run that failed for another reason is not sent again. |
-| `--wait` | After the session started, waits as `sessions wait` does. A table shows the outcome as `sessions wait` does. The JSON output is one object, `{"run": <run>, "wait": <wait result>}`, and the exit code follows the outcome (see [Exit codes](#exit-codes)). When the run did not start, the output is `{"run": <run>, "wait": null}` and the exit code is 1. |
+| `--wait` | After the session started, waits as `sessions wait` does. A table shows the outcome as `sessions wait` does. The JSON output is one object, `{"run": <run>, "wait": <wait result>}`, and the exit code follows the outcome (see [Exit codes](#exit-codes)). When the run did not start, the output is `{"run": <run>, "wait": null}` and the exit code is 1. When the session started but the wait fails (for example, Bob OS cannot be reached), the JSON output is also `{"run": <run>, "wait": null}`, so that a script has the session id; the error goes to stderr, with its exit code. |
 | `--timeout <duration>` | With `--wait`: stop waiting after this long. Exit code 5. Needs `--wait`. |
 
 A duration is a whole number with `s`, `m` or `h`: `30s`, `15m`, `2h`.
 
 A run that reads `starting` (a key that came back while its first call still starts the session) is read again every 2 seconds until it is `started` or `failed`, for at most 3 minutes. The run call can take more than 30 seconds; the CLI waits for its answer.
 
-These calls are tried again by themselves after a lost connection or a `429`, `502`, `503` or `504`: the run call with a key, the read of one run, the wait, and `sessions result`. At most 4 more tries, after 1, 2, 4 and 8 seconds, or after the time in `Retry-After`. A `500` is never tried again. The old run call without a key is never tried again, because a second call starts a second session. Other commands do not try again.
+These calls are tried again by themselves after a lost connection or a `429`, `502`, `503` or `504`: the run call with a key, the read of one run, the wait, and `sessions result`. At most 4 more tries, after 1, 2, 4 and 8 seconds, or after the time in `Retry-After` (at most 60 seconds). A `500` is never tried again. The old run call without a key is never tried again, because a second call starts a second session. Other commands do not try again.
 
 ## Memory stores
 

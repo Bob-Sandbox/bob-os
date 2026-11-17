@@ -30,7 +30,7 @@ export interface RequestOptions {
   headers?: Record<string, string>;
   /**
    * Try the call again after a lost connection or a 429, 502, 503 or 504: at most 4 more times,
-   * after 1, 2, 4 and 8 seconds, or after `Retry-After`. Never after a 500. Only for a call that
+   * after 1, 2, 4 and 8 seconds, or after `Retry-After` (at most 60 seconds). Never after a 500. Only for a call that
    * is safe to repeat (docs/API.md section 3.7).
    */
   retry?: boolean;
@@ -40,13 +40,15 @@ export interface RequestOptions {
 
 const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000];
 const RETRY_STATUS = new Set([429, 502, 503, 504]);
+/** The longest pause that a `Retry-After` header gets. */
+const RETRY_AFTER_MAX_MS = 60_000;
 
-/** The pause that a `Retry-After` header asks for, in milliseconds: seconds or an HTTP date. */
+/** The pause that a `Retry-After` header asks for, in milliseconds (seconds or an HTTP date), at most 60 seconds. */
 function retryAfterMs(value: string | null): number | undefined {
   if (!value) return undefined;
-  if (/^\s*\d+\s*$/.test(value)) return Number(value) * 1000;
+  if (/^\s*\d+\s*$/.test(value)) return Math.min(Number(value) * 1000, RETRY_AFTER_MAX_MS);
   const t = Date.parse(value);
-  return Number.isNaN(t) ? undefined : Math.max(0, t - Date.now());
+  return Number.isNaN(t) ? undefined : Math.min(Math.max(0, t - Date.now()), RETRY_AFTER_MAX_MS);
 }
 
 export class ApiClient {

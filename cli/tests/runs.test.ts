@@ -70,6 +70,19 @@ describe("automatic retries", () => {
     expect(delays).toEqual([1000, 3000]);
   });
 
+  it("waits at most 60 seconds, whatever Retry-After asks", async () => {
+    const { c, delays } = client(mock);
+    const run = await keyed(c, "k-cap");
+    const inAnHour = new Date(Date.now() + 3_600_000).toUTCString();
+    mock.faults.push(
+      { method: "GET", path: /\/runs\/drun_/, status: 503, retryAfter: "3600" },
+      { method: "GET", path: /\/runs\/drun_/, status: 429, retryAfter: inAnHour },
+    );
+    const read = await c.request<Run>("GET", `/v1/deployments/auto/runs/${run.id}`, { retry: true });
+    expect(read.id).toBe(run.id);
+    expect(delays).toEqual([60_000, 60_000]);
+  });
+
   it("stops after 4 more tries", async () => {
     const { c, delays } = client(mock);
     for (let i = 0; i < 5; i++) mock.faults.push({ method: "GET", path: /\/runs\/drun_/, status: 502 });
@@ -268,6 +281,23 @@ describe("commands", () => {
     expect(mock.requests.length).toBe(before);
   });
 
+  it("refuses a bad idempotency key before any call, not as a lost connection", async () => {
+    const before = mock.requests.length;
+    for (const bad of ["ключ", "has space", "k".repeat(256), ""]) {
+      const r = await cli(["deployments", "run", "on-demand", "--idempotency-key", bad]);
+      expect(r.code, bad).toBe(1);
+      expect(r.stderr).toMatch(/Invalid --idempotency-key: use 1 to 255 characters of A-Z, a-z, 0-9 and \. _ : \/ # @ \+ = -/);
+      expect(r.stderr).not.toMatch(/Cannot reach/);
+    }
+    expect(mock.requests.length).toBe(before);
+    // At the limits: accepted.
+    for (const good of ["k".repeat(255), "A-z.0_9:/#@+="]) {
+      const r = await cli(["deployments", "run", "on-demand", "--idempotency-key", good]);
+      expect(r.code, good).toBe(0);
+      expect(last("POST", /\/runs$/).headers["idempotency-key"]).toBe(good);
+    }
+  });
+
   it("exits 1 with the run when it did not start; with --wait the run and wait null", async () => {
     mock.runErrors.push({ code: "missing_bob_api_key", message: "No BOB_API_KEY." });
     let r = await cli(["deployments", "run", "on-demand", "--input", "{}", "--retry", "10m"]);
@@ -311,6 +341,26 @@ describe("commands", () => {
     expect(r.code).toBe(0);
     expect(r.stderr).toMatch(/Started session \S+\. Waiting for its turn to end\./);
     expect(r.stdout).toMatch(/Outcome:\s+completed/);
+  });
+
+  it("--wait still prints the run when the wait fails after the start, with the error's exit code", async () => {
+    // A 401 is not tried again: exit code 1. A 500 is not tried again either: exit code 2.
+    for (const [status, code] of [[401, 1], [500, 2]]) {
+      mock.faults.push({ method: "GET", path: /\/wait$/, status });
+      const r = await cli(["deployments", "run", "on-demand", "--input", '{"n": 1}', "--wait"]);
+      expect(r.code, String(status)).toBe(code);
+      const out = json(r.stdout);
+      expect(out).toEqual({ run: expect.objectContaining({ status: "started", session_id: expect.stringMatching(/^sesn_/) }), wait: null });
+      expect(r.stderr).toMatch(new RegExp(`Scripted ${status}\\.`));
+      // The session runs, and the id in the output finds it.
+      expect((await cli(["sessions", "get", out.run.session_id])).code).toBe(0);
+    }
+    // A table shows the session id on stderr, and no JSON.
+    mock.faults.push({ method: "GET", path: /\/wait$/, status: 401 });
+    const r = await cli(["deployments", "run", "on-demand", "--wait", "-o", "table"]);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toMatch(/Started session sesn_\S+\. Waiting for its turn to end\.[\s\S]*Scripted 401\./);
   });
 
   it("sessions wait: exit 0 completed, 3 awaiting approval, 4 another end, 5 timed out", async () => {

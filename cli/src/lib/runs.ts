@@ -52,6 +52,19 @@ export function parseDuration(text: string, flag: string): number {
   return Number(m[1]) * UNITS[m[2]];
 }
 
+/** The rule of an `Idempotency-Key` (docs/API.md section 3.2). */
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:/#@+=-]{1,255}$/;
+
+/**
+ * A key that breaks the rule is an error before any call. Else `fetch` refuses some keys (such as
+ * non-ASCII ones) before it sends anything, and that error would read as a lost connection.
+ */
+export function checkIdempotencyKey(key: string): void {
+  if (!IDEMPOTENCY_KEY.test(key)) {
+    throw new Error("Invalid --idempotency-key: use 1 to 255 characters of A-Z, a-z, 0-9 and . _ : / # @ + = -");
+  }
+}
+
 /** The input of a run: a JSON object. Anything else is an error before any call. */
 export function parseInput(text: string, source: string): Record<string, unknown> {
   let value: unknown;

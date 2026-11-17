@@ -4,7 +4,7 @@ import type { Command } from "commander";
 import { enc } from "../lib/api.js";
 import { act, clientOf, Exit } from "../lib/context.js";
 import { fmt, getOutputFormat, info, outputDetail, outputList, print, printJson, reportMutation, writeError, writeSuccess } from "../lib/output.js";
-import { parseDuration, parseInput, readInputFile, runStatus, startRun, waitExitCode, waitForOutcome, type Run } from "../lib/runs.js";
+import { checkIdempotencyKey, parseDuration, parseInput, readInputFile, runStatus, startRun, waitExitCode, waitForOutcome, type Run } from "../lib/runs.js";
 import { apply } from "./apply.js";
 import { showWait } from "./sessions.js";
 
@@ -130,6 +130,7 @@ export function registerDeployments(program: Command): void {
       act(async (name: string, opts, cmd: Command) => {
         if (opts.input !== undefined && opts.inputFile !== undefined) throw new Error("Use --input or --input-file, not both.");
         if (opts.timeout !== undefined && !opts.wait) throw new Error("--timeout needs --wait.");
+        if (opts.idempotencyKey !== undefined) checkIdempotencyKey(opts.idempotencyKey);
         const retryMs = opts.retry !== undefined ? parseDuration(opts.retry, "--retry") : undefined;
         const timeoutMs = opts.timeout !== undefined ? parseDuration(opts.timeout, "--timeout") : undefined;
         const input = opts.input !== undefined ? parseInput(opts.input, "--input")
@@ -158,7 +159,15 @@ export function registerDeployments(program: Command): void {
           return;
         }
         if (!json) info(chalk.dim(`Started session ${run.session_id}. Waiting for its turn to end.`));
-        const { result, timedOut } = await waitForOutcome(client, run.session_id, { timeoutMs });
+        let waited: Awaited<ReturnType<typeof waitForOutcome>>;
+        try {
+          waited = await waitForOutcome(client, run.session_id, { timeoutMs });
+        } catch (err) {
+          // The session runs: a script still needs its id, to interrupt it or to wait again.
+          if (json) printJson({ run, wait: null });
+          throw err;
+        }
+        const { result, timedOut } = waited;
         if (json) printJson({ run, wait: result });
         else showWait(cmd, result, timedOut);
         const code = waitExitCode(result, timedOut);
