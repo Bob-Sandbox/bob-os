@@ -13,7 +13,7 @@ from sqlalchemy import text
 from bobos_server import sessions
 from bobos_server.deployments import first_message
 from bobos_server.runner import FakeRunner
-from conftest import make_settings, running_app
+from conftest import TOKEN, make_settings, running_app
 from test_api import AGENT, setup_agent, wait_idle
 from test_projects import as_key, error, make_project
 
@@ -451,3 +451,56 @@ async def test_pull_requests_in_the_result(database_url):
         plain = await start(client, "hello")
         await waited(client, plain["id"])
         assert (await client.get(f"/v1/sessions/{plain['id']}/result")).json()["pull_requests"] == []
+
+
+# -- the bot flow with a member key (docs/API.md section 4) -----------------------------------------
+
+
+async def test_the_bot_flow_with_a_member_key(database_url):
+    """Phase 1's credential path, end to end: a member key in its own project owns the deployment,
+    runs it with its own Bob API key, waits for the outcome and reads the pull request."""
+    async with running_app(settings(database_url)) as client:
+        # The installation key makes the project and the bot's key. The project has no BOB_API_KEY.
+        assert (await client.post("/v1/projects", json={"name": "bots"})).status_code == 200
+        inst = as_key(client, TOKEN, "bots")
+        made = (await inst.post("/v1/keys", json={"name": "github-bot", "role": "member"})).json()
+        me = {"id": made["id"], "name": "github-bot"}
+        bot = as_key(client, made["token"])
+        # The bot key sets its own Bob API key (--mine), and applies the agent and the deployment.
+        assert (await bot.put("/v1/me/secrets/BOB_API_KEY", json={"value": "bot-bob-key-123456"})).status_code == 200
+        assert (await bot.get("/v1/secrets")).json() == {"secrets": []}
+        assert (await bot.post("/v1/agents/apply", json=AGENT)).status_code == 200
+        assert (await bot.post("/v1/deployments/apply", json=DEPLOYMENT)).status_code == 200
+        assert (await bot.get("/v1/deployments/implement-issue")).json()["owner"] == me
+        # The run, with input and a key: started by the bot, as the bot.
+        issue = {"issue": {"number": 7, "title": "Open a PULL_REQUEST for the login redirect"}}
+        r = await bot.post(RUNS, json={"input": issue}, headers=keyed("gh-acme/shop-1234"))
+        run = r.json()
+        assert r.status_code == 200 and "idempotent-replayed" not in r.headers
+        assert run["status"] == "started" and run["triggered_by"] == me
+        session_id = run["session_id"]
+        assert (await bot.get(f"/v1/sessions/{session_id}")).json()["created_by"] == me
+        # The wait, as the CLI does it: again while the outcome is null.
+        for _ in range(5):
+            answer = await waited(bot, session_id, 30)
+            if answer["outcome"] is not None:
+                break
+        assert answer["outcome"] == "completed" and answer["session"]["created_by"] == me
+        result = (await bot.get(f"/v1/sessions/{session_id}/result?patch=false")).json()
+        [pull_request] = result["pull_requests"]
+        assert pull_request["url"] == "https://github.com/acme/shop/pull/1"
+        # A retry with the same key and input replays the run: no second session.
+        again = await bot.post(RUNS, json={"input": issue}, headers=keyed("gh-acme/shop-1234"))
+        assert again.status_code == 200 and again.headers["idempotent-replayed"] == "true"
+        assert again.json()["id"] == run["id"] and again.json()["session_id"] == session_id
+        assert count(client, "sessions") == 1
+        # Another member of the project may not run the bot's deployment.
+        eve = as_key(client, (await inst.post("/v1/keys", json={"name": "eve", "role": "member"})).json()["token"])
+        error(await eve.post(RUNS, json={"input": issue}, headers=keyed("eve-1")), 403, "forbidden")
+        # A member who applies the deployment again becomes its owner: then the bot gets 403, also
+        # for the replay of its own key.
+        applied = (await eve.post("/v1/deployments/apply", json=DEPLOYMENT)).json()
+        assert applied["action"] == "update" and applied["changes"] == ["owner"]
+        error(await bot.post(RUNS, json={"input": issue}, headers=keyed("gh-acme/shop-1234")), 403, "forbidden")
+        error(await bot.post(RUNS, json={"input": issue}, headers=keyed("gh-acme/shop-1235")), 403, "forbidden")
+        assert count(client, "sessions") == 1
