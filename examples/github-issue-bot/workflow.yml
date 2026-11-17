@@ -70,6 +70,25 @@ jobs:
           echo "session=$(jq -r '.session_id // empty | select(test("^sesn_[A-Za-z0-9]+$"))' "$RUNNER_TEMP/run.json" 2>/dev/null)" >> "$GITHUB_OUTPUT"
           exit "$code"
 
+      # A comment with a link to the session in the Bob OS console, so that people can follow Bob
+      # live. `?project=` makes the console open the session's project. A failure here does not
+      # stop the job: the wait and the final comment still run.
+      - name: Comment that Bob is working
+        id: started
+        if: steps.run.outputs.session != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          SESSION: ${{ steps.run.outputs.session }}
+        run: |
+          project=$(bobos sessions get "$SESSION" --json | jq -r '.project // empty | select(test("^[a-z0-9]+(-[a-z0-9]+)*$"))') || project=""
+          url="${BOBOS_API_URL%/}/console/sessions/${SESSION}${project:+?project=$project}"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          printf 'Bob is working on this issue in session [`%s`](%s). Follow it live in the Bob OS console. Another comment follows when Bob finishes.\n' \
+            "$SESSION" "$url" > "$RUNNER_TEMP/started.md"
+          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/started.md"
+
       # Exit code 0: completed. 3: waits for an approval. 4: ended another way. 5: still runs.
       - name: Wait for the session
         id: wait
@@ -101,6 +120,7 @@ jobs:
           CODE: ${{ steps.wait.outputs.code }}
           OUTCOME: ${{ steps.wait.outputs.outcome }}
           JOB_STATUS: ${{ job.status }}
+          SESSION_URL: ${{ steps.started.outputs.url }}
         run: |
           # A failed result call must not read as "no pull request".
           set -o pipefail
@@ -108,34 +128,44 @@ jobs:
           # The pull requests of this repository, also on GitHub Enterprise.
           prefix="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pull/"
           session=$(jq -r '.session_id // empty | select(test("^sesn_[A-Za-z0-9]+$"))' "$RUNNER_TEMP/run.json" 2>/dev/null) || session=""
+          # The session as a link to the console, when the started comment made one for it.
+          ref="$session"
+          case "$SESSION_URL" in
+            "${BOBOS_API_URL%/}/console/sessions/$session"|"${BOBOS_API_URL%/}/console/sessions/$session?project="*)
+              [ -n "$session" ] && ref="[\`$session\`]($SESSION_URL)" ;;
+          esac
+          error=$(jq -r '.error.code // empty | select(test("^[a-z_]+$"))' "$RUNNER_TEMP/run.json" 2>/dev/null) || error=""
           case "$START_CODE" in
             ''|*[!0-9]*) start="the start step gave no exit code" ;;
             *) start="the start ended with exit code $START_CODE" ;;
           esac
-          if [ -z "$session" ]; then
+          if [ -z "$session" ] && [ -n "$error" ]; then
+            # Bob OS answered with a failed run: no session started.
+            text="Bob could not start: Bob OS answered \`$error\`. Fix the cause, then re-run this workflow. See the workflow log: $log"
+          elif [ -z "$session" ]; then
             # The answer can be lost after Bob OS started the session, or the run can still read starting.
             text="Bob OS did not confirm that Bob started ($start). Re-run this workflow: it sends the same key, so it gets the same run and never starts a second session. See the workflow log: $log"
           elif [ "$JOB_STATUS" = "cancelled" ]; then
-            text="The workflow was cancelled, and it interrupted Bob's session $session."
+            text="The workflow was cancelled, and it interrupted Bob's session $ref."
           elif [ "$CODE" = "0" ]; then
             if urls=$(bobos sessions result "$session" --json | jq -r --arg p "$prefix" \
               '.pull_requests // [] | .[].url | select(type == "string" and startswith($p) and (.[($p | length):] | test("^[0-9]+$")))'); then
               if [ -n "$urls" ]; then
-                text="Bob opened a pull request for this issue:"$'\n'"$(printf '%s\n' "$urls" | sed 's/^/- /')"
+                text="Bob opened a pull request for this issue in session $ref:"$'\n'"$(printf '%s\n' "$urls" | sed 's/^/- /')"
               else
-                text="Bob finished session $session, but opened no pull request."
+                text="Bob finished session $ref, but opened no pull request."
               fi
             else
-              text="Bob finished session $session, but the workflow could not read its result. See the workflow log: $log"
+              text="Bob finished session $ref, but the workflow could not read its result. See the workflow log: $log"
             fi
           elif [ "$CODE" = "3" ]; then
-            text="Bob waits for an approval in session $session. An admin answers it in the Bob OS console. Then re-run this workflow: it waits for the same session again."
+            text="Bob waits for an approval in session $ref. An admin answers it in the Bob OS console. Then re-run this workflow: it waits for the same session again."
           elif [ "$CODE" = "4" ]; then
-            text="Bob stopped before it finished (outcome: ${OUTCOME:-unknown}) in session $session."
+            text="Bob stopped before it finished (outcome: ${OUTCOME:-unknown}) in session $ref."
           elif [ "$CODE" = "5" ]; then
-            text="Bob still works on session $session after 150 minutes. Re-run this workflow to wait again."
+            text="Bob still works on session $ref after 150 minutes. Re-run this workflow to wait again."
           else
-            text="The workflow could not follow Bob's session $session. See the workflow log: $log"
+            text="The workflow could not follow Bob's session $ref. See the workflow log: $log"
           fi
           printf '%s\n' "$text" > "$RUNNER_TEMP/comment.md"
           gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
