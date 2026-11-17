@@ -109,7 +109,7 @@ The contract is the structure, not the sentence:
 - The block starts with a line that begins with `Input for this run (from <role> <name>)`. `<role> <name>` is the caller: `member github-bot`, `admin ada`, or `admin installation`. The rest of the line can change in a later release.
 - Then one fenced code block of type `json`: the input, as `json.dumps(input, indent=2, ensure_ascii=False)`. A newline inside a string stays `\n`, so text in the input cannot start a line of its own.
 - The fence is longer than any run of backticks in the JSON, as for the context today.
-- The characters U+2028, U+2029, U+202A to U+202E, U+2066 to U+2069 and U+FEFF are written as `\uXXXX` escapes. They can make text look different from what it is. A lone UTF-16 surrogate becomes U+FFFD.
+- The characters U+0085, U+2028, U+2029, U+202A to U+202E, U+2066 to U+2069 and U+FEFF are written as `\uXXXX` escapes. They can make text look different from what it is. A lone UTF-16 surrogate becomes U+FFFD.
 - The session's redactor hides the values of the owner's secrets in the first message before Bob or the event log sees it, as for every message.
 
 The run row does not store the input. The session holds it: in its first `user.message` event, and in Bob's conversation. `DELETE /v1/sessions/{id}` removes them on the native backend. A fork keeps its own copy.
