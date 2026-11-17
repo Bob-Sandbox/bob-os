@@ -1,6 +1,6 @@
 # Bob OS: the integration API (contract)
 
-> Status: Phase 1 is built in the pull request that adds this file, and waits for Adam's review. Phases 2 and 3 are a proposal, not agreed. Owner: the orchestrator. Implementers do not change this file. If a part cannot be built as written, they tell the orchestrator.
+> Status: Phase 1 is built and shipped in release 0.5.7. Phases 2 and 3 are a proposal, not agreed. Owner: the orchestrator. Implementers do not change this file. If a part cannot be built as written, they tell the orchestrator.
 >
 > This document is the standard for how other systems (CI jobs, bots, issue trackers, alert tools, schedulers) start and follow work in Bob OS. It adds to `docs/CONTRACTS.md` (section 3, the HTTP API) and to `docs/PROJECTS.md`. Where they differ, this document is right. It does not change `docs/PROJECTS.md`: Phase 1 adds no role.
 
