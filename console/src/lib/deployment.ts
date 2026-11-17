@@ -111,7 +111,7 @@ export function formatContext(text: string): string {
 export function formOf(d: Deployment): DeploymentForm {
   const push = PUSH_RULES.find((r) => r.id === d.repository?.push)?.id ?? DEFAULT_PUSH;
   return {
-    name: d.name, cron: d.schedule.cron, agent: d.agent, environment: d.environment, message: d.message,
+    name: d.name, cron: d.schedule.cron ?? "", agent: d.agent, environment: d.environment, message: d.message,
     description: d.description, timezone: d.schedule.timezone, agentVersion: String(d.agent_version),
     repo: d.repository?.url ?? "", ref: d.repository?.ref ?? "", push,
     context: d.context ? JSON.stringify(d.context, null, 2) : "",
@@ -119,11 +119,14 @@ export function formOf(d: Deployment): DeploymentForm {
   };
 }
 
-/** The body of `POST /v1/deployments/apply`. Empty optional fields, and a context that is not valid, are left out. */
+/**
+ * The body of `POST /v1/deployments/apply`. Empty optional fields, and a context that is not
+ * valid, are left out. An empty cron is `schedule: null`: a deployment without a schedule.
+ */
 export function deploymentBody(f: DeploymentForm): NewDeployment {
   const body: NewDeployment = {
     name: f.name.trim(), agent: f.agent, message: f.message.trim(),
-    schedule: { cron: f.cron.trim(), timezone: f.timezone },
+    schedule: f.cron.trim() ? { cron: f.cron.trim(), timezone: f.timezone } : null,
   };
   if (f.description.trim()) body.description = f.description.trim();
   if (f.environment && f.environment !== "default") body.environment = f.environment;

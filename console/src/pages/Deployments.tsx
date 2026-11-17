@@ -23,9 +23,9 @@ export function DeploymentState({ d }: { d: Pick<Deployment, "state" | "paused_r
   );
 }
 
-const schedule = (d: Deployment) => (
-  <span className="mono">{d.schedule.cron} <span className="muted">({d.schedule.timezone})</span></span>
-);
+const schedule = (d: Deployment) => (d.schedule.cron
+  ? <span className="mono">{d.schedule.cron} <span className="muted">({d.schedule.timezone})</span></span>
+  : <span className="muted">No schedule</span>);
 
 /** Why the caller cannot edit the deployment, or undefined when they can. */
 export function editBlock(c: Caller, d: Deployment): string | undefined {
@@ -128,9 +128,11 @@ export function Deployments() {
                     <tr key={d.name} className={d.name === panel?.edit ? "row-editing" : d.name === fresh ? "row-fresh" : undefined}>
                       <td><EnabledSwitch d={d} block={deploymentBlock(caller, d)} busy={toggling.has(d.name)} onToggle={() => flip(d)} /></td>
                       <td className="cell-clip"><Link className="row-title mono" to={`/deployments/${encodeURIComponent(d.name)}`} title={d.name}>{d.name}</Link></td>
-                      <td title={`Time zone: ${d.schedule.timezone}`}>
-                        <span className="mono">{d.schedule.cron}</span> <span className="muted small">{d.schedule.timezone === "UTC" ? "UTC" : utcOffset(d.schedule.timezone)}</span>
-                      </td>
+                      {d.schedule.cron ? (
+                        <td title={`Time zone: ${d.schedule.timezone}`}>
+                          <span className="mono">{d.schedule.cron}</span> <span className="muted small">{d.schedule.timezone === "UTC" ? "UTC" : utcOffset(d.schedule.timezone)}</span>
+                        </td>
+                      ) : <td className="muted">No schedule</td>}
                       <td><Link className="mono" to={`/agents/${encodeURIComponent(d.agent)}`}>{d.agent}</Link> <span className="muted">v{d.agent_version}</span></td>
                       <td className="cell-clip" title={d.next_run_at ? dateTime(d.next_run_at) : undefined}>{d.next_run_at ? shortDateTime(d.next_run_at) : <span className="muted">–</span>}</td>
                       <td className="muted" title={dateTime(d.updated_at)}>{ago(d.updated_at)}</td>
@@ -224,7 +226,7 @@ export function DeploymentDetail() {
               <div className="card-title">Schedule</div>
               <Facts rows={[
                 ["Cron", schedule(d)],
-                ["Next runs", d.upcoming_runs_at?.length ? <div>{d.upcoming_runs_at.map((t) => <div key={t} className="nowrap">{dateTime(t)}</div>)}</div> : <span className="muted">none while {d.state}</span>],
+                ["Next runs", d.upcoming_runs_at?.length ? <div>{d.upcoming_runs_at.map((t) => <div key={t} className="nowrap">{dateTime(t)}</div>)}</div> : <span className="muted">{d.schedule.cron ? `none while ${d.state}` : "none"}</span>],
               ]} />
             </div>
             <div className="card">

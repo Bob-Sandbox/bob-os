@@ -42,7 +42,7 @@ function fakeApi(rows: Deployment[], dryRun: (body: NewDeployment) => Deployment
         if (r instanceof Error) throw r;
         return r;
       }
-      const next = dep(body.name, { message: body.message, context: body.context ?? null, schedule: { cron: body.schedule.cron, timezone: body.schedule.timezone ?? "UTC" }, agent_version: body.agent_version ?? 2 });
+      const next = dep(body.name, { message: body.message, context: body.context ?? null, schedule: { cron: body.schedule?.cron ?? null, timezone: body.schedule?.timezone ?? "UTC" }, agent_version: body.agent_version ?? 2 });
       const i = list.findIndex((d) => d.name === body.name);
       if (i >= 0) list[i] = next;
       else list.push(next);
@@ -119,6 +119,21 @@ describe("the deployments table", () => {
     expect($(".table-card").textContent).not.toContain("Secret plan");
     expect($(".table-card").textContent).not.toContain("About nightly");
     expect(row.querySelector("[title='Time zone: America/Chicago']")).not.toBeNull();
+  });
+
+  it("shows No schedule for a deployment without one, in the list and on its page", async () => {
+    const api = fakeApi([dep("on-demand", { schedule: { cron: null, timezone: "UTC" }, next_run_at: null })]);
+    await render(api);
+    const row = host.querySelector("tbody tr")!;
+    expect(row.textContent).toContain("No schedule");
+    expect(row.querySelector("[title^='Time zone']")).toBeNull();
+    act(() => root?.unmount());
+    host.remove();
+    await render(api, ADMIN, "/deployments/on-demand");
+    await until(() => text().includes("Next runs"));
+    const card = [...host.querySelectorAll(".card")].find((c) => c.textContent?.startsWith("Schedule"))!;
+    expect(card.textContent).toContain("No schedule");
+    expect(card.textContent).not.toContain("none while");
   });
 
   it("pauses and unpauses with the Enabled switch", async () => {
@@ -250,6 +265,25 @@ describe("the new-deployment panel", () => {
     expect(api.applyDeployment.mock.calls.at(-1)![0]).toMatchObject({ context: { team: "web", n: 1 } });
   });
 
+  it("creates a deployment without a schedule from an empty cron", async () => {
+    const api = await open(fakeApi([]));
+    await type($<HTMLInputElement>("input[placeholder='Enter deployment name']"), "on-demand");
+    await type($<HTMLTextAreaElement>("textarea[placeholder^='What should Bob do']"), "Say hello.");
+    expect(text()).toContain("No schedule");
+    await until(() => api.applyDeployment.mock.calls.length > 0);
+    const [preview, dry] = api.applyDeployment.mock.calls.at(-1)!;
+    expect([preview.schedule, dry]).toEqual([null, true]);
+    expect(text()).not.toContain("Next runs");
+    expect(button("Create").disabled).toBe(false);
+    await click(button("Create"));
+    await until(() => !host.querySelector(".side-panel"));
+    const [body, saved] = api.applyDeployment.mock.calls.at(-1)!;
+    expect(saved).toBe(false);
+    expect(body).toMatchObject({ name: "on-demand", message: "Say hello.", schedule: null });
+    await until(() => host.querySelector(".row-fresh"));
+    expect($(".row-fresh").textContent).toContain("No schedule");
+  });
+
   it("asks before it discards edits", async () => {
     await open();
     await type(cron(), "0 * * * *");
@@ -297,6 +331,25 @@ describe("editing a deployment", () => {
     expect(dry).toBe(false);
     expect(body).toMatchObject({ name: "nightly", agent_version: 1, message: "A new plan.", schedule: { cron: "0 9 * * 1-5", timezone: "America/Chicago" } });
     await until(() => api.deployments.mock.calls.length > loads);
+  });
+
+  it("edits a deployment without a schedule, and clears the cron of one with a schedule", async () => {
+    const api = fakeApi([dep("on-demand", { schedule: { cron: null, timezone: "UTC" } }), dep("nightly")], (b) => created({ name: b.name, action: "update", changes: ["message"] }));
+    await edit(api, "on-demand");
+    expect($<HTMLInputElement>("input[placeholder^='e.g., 0 * * * *']").value).toBe("");
+    await type(message(), "A new plan.");
+    await until(() => text().includes("Save changes: message."));
+    await click(button("Save"));
+    await until(() => !host.querySelector(".side-panel"));
+    expect(api.applyDeployment.mock.calls.at(-1)![0]).toMatchObject({ name: "on-demand", message: "A new plan.", schedule: null });
+    await click($("[aria-label='Edit nightly']"));
+    await until(() => host.querySelector(".side-panel"));
+    await type($<HTMLInputElement>("input[placeholder^='e.g., 0 * * * *']"), "");
+    await until(() => text().includes("No schedule"));
+    expect(button("Save").disabled).toBe(false);
+    await click(button("Save"));
+    await until(() => !host.querySelector(".side-panel"));
+    expect(api.applyDeployment.mock.calls.at(-1)![0]).toMatchObject({ name: "nightly", schedule: null });
   });
 
   it("prefills the context, and the deployment's page shows it", async () => {

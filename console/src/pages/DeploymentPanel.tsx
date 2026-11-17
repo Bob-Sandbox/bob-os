@@ -49,7 +49,7 @@ export function DeploymentPanel({ editing, onClose, onSaved }: { editing?: Deplo
   // The preview: a dry run of the form. A late answer to an older form is dropped.
   const [preview, setPreview] = useState<Preview>();
   const seq = useRef(0);
-  const previewKey = form.cron.trim() && chosen ? JSON.stringify(previewBody(form)) : "";
+  const previewKey = chosen ? JSON.stringify(previewBody(form)) : "";
   useEffect(() => {
     const id = ++seq.current;
     setPreview(undefined);
@@ -83,7 +83,7 @@ export function DeploymentPanel({ editing, onClose, onSaved }: { editing?: Deplo
 
   const badName = nameError(f.name.trim());
   const badContext = contextError(f.context);
-  const canCreate = !action.busy && !!f.name.trim() && !badName && !!f.cron.trim() && !!chosen && !!f.message.trim() && !badContext && (!editing || dirty);
+  const canCreate = !action.busy && !!f.name.trim() && !badName && !!chosen && !!f.message.trim() && !badContext && (!editing || dirty);
   const creating = useRef(false);
   const create = async () => {
     if (creating.current || !canCreate) return;
@@ -142,7 +142,7 @@ export function DeploymentPanel({ editing, onClose, onSaved }: { editing?: Deplo
               </button>
             ))}
           </div>
-          <SchedulePreview cron={!!f.cron.trim() && !!chosen} preview={preview} />
+          {chosen && <SchedulePreview cron={!!f.cron.trim()} preview={preview} />}
         </div>
 
         <div className="field-group">
@@ -231,16 +231,19 @@ export function DeploymentPanel({ editing, onClose, onSaved }: { editing?: Deplo
   );
 }
 
-/** The next three fire times, or the server's reason why the form cannot apply. */
+/**
+ * The next three fire times, "No schedule" for an empty cron, or the server's reason why the
+ * form cannot apply.
+ */
 function SchedulePreview({ cron, preview }: { cron: boolean; preview?: Preview }) {
-  if (!cron) return null;
-  if (!preview) return <div className="schedule-preview muted" aria-live="polite">Checking the schedule…</div>;
-  if ("error" in preview) return <div className="schedule-preview error-text" role="alert">{preview.error.message}</div>;
-  const times = (preview.result.upcoming_runs_at ?? []).slice(0, 3);
+  if (preview && "error" in preview) return <div className="schedule-preview error-text" role="alert">{preview.error.message}</div>;
+  if (cron && !preview) return <div className="schedule-preview muted" aria-live="polite">Checking the schedule…</div>;
+  const times = cron ? (preview?.result.upcoming_runs_at ?? []).slice(0, 3) : [];
   return (
     <div className="schedule-preview" aria-live="polite">
+      {!cron && <div className="muted">No schedule: the deployment runs only when it is started, for example with Run now.</div>}
       {times.length > 0 && <div className="muted">Next runs: {times.map(shortDateTime).join(" · ")}</div>}
-      {preview.result.warnings.map((w) => <div key={w} className="warning-text">{w}</div>)}
+      {preview?.result.warnings.map((w) => <div key={w} className="warning-text">{w}</div>)}
     </div>
   );
 }
