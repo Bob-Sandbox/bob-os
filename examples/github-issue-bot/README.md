@@ -76,15 +76,19 @@ Add the label `bob` to an issue. The workflow:
 
 1. writes the issue (number, title, body and URL) to a file, through environment variables;
 2. starts the run with the key `gh-<repository>-<CI run id>`, and tries again for 30 minutes when no sandbox is free;
-3. waits for at most 150 minutes;
-4. comments on the issue.
+3. comments "Bob is working on this issue", with a link to the session in the Bob OS console;
+4. waits for at most 150 minutes;
+5. comments on the issue with the result.
 
-Expected result: a comment "Bob opened a pull request for this issue", with the URL. The pull request says `Fixes #<number>`.
+Expected result: a comment "Bob is working on this issue" at once, and later a comment "Bob opened a pull request for this issue", with the URL. The pull request says `Fixes #<number>`.
 
-The comment is a fixed text with the session id, the outcome, and only URLs that start with `<server>/<your repository>/pull/`, where the server is `https://github.com` or the address of your GitHub Enterprise. It never holds Bob's answer or the pull request title: the issue text can steer them.
+The link opens `<server>/console/sessions/<session-id>?project=<project>`: the console shows the session in its project. In a new browser tab, the console first asks for a token. A project key of the bot's project, or an admin key, can see the session.
+
+The comments are fixed texts with the session id and its console link, the outcome, and only URLs that start with `<server>/<your repository>/pull/`, where the server is `https://github.com` or the address of your GitHub Enterprise. It never holds Bob's answer or the pull request title: the issue text can steer them.
 
 | Comment | What to do |
 |---|---|
+| Bob could not start: Bob OS answered `<code>` | No session started. Fix the cause, for example `missing_bob_api_key`, then re-run the workflow. |
 | Bob OS did not confirm that Bob started | The comment gives the exit code of the start. A session can run all the same: the answer can be lost after Bob OS started it. Read the workflow log, then re-run the workflow. It sends the same key, so it gets the same run, and never a second session. |
 | Bob finished, but the workflow could not read its result | Re-run the workflow: it gets the same session, and reads the result again. |
 | Bob waits for an approval | An admin answers it in the Bob OS console. Then re-run the workflow. |
