@@ -86,3 +86,26 @@ export function storeProject(project: string | undefined): void {
     // without storage the choice lives only in memory for this page
   }
 }
+
+/** A project name in a query such as `?project=bots`, or undefined. Names are lowercase letters,
+ * digits and single dashes, 1 to 40 characters. */
+export function projectFromSearch(search: string): string | undefined {
+  const value = new URLSearchParams(search).get("project");
+  return value && value.length <= 40 && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(value) ? value : undefined;
+}
+
+/**
+ * A link can name the project of the page it opens: `/console/sessions/<id>?project=bots`. At
+ * load, the project becomes this tab's choice and `project` is removed from the address bar.
+ * With a project key, the key's own project wins, as for any stored choice.
+ */
+export function captureProject(): void {
+  const params = new URLSearchParams(window.location.search);
+  if (!params.has("project")) return;
+  const project = projectFromSearch(window.location.search);
+  if (project) storeProject(project);
+  params.delete("project");
+  const { pathname, hash } = window.location;
+  const rest = params.toString();
+  window.history.replaceState(window.history.state, "", pathname + (rest ? `?${rest}` : "") + hash);
+}

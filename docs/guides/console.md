@@ -125,6 +125,8 @@ The page has two lists. **My secrets** are your member secrets: only the session
 
 With an admin key or the installation key, the menu has a **Project** list. It switches the console to another project. The browser tab keeps the choice. **New project…** at the end of the list creates a project. With a project key, the console works in that key's project and has no list.
 
+A link can name the project of the page that it opens: `<server-url>/console/sessions/<session-id>?project=bots` opens that session in the project `bots`. The tab keeps the project as its choice, and the console removes `?project=` from the address bar. In a new tab, the console first asks for the token. With a project key, the key's own project wins. The GitHub issue bot in `examples/github-issue-bot/` posts such links.
+
 ## Platform
 
 **Platform** is shown only with an admin key or the installation key. It shows the server's status: API address, health, database, engine, version, sandbox image and backend, as `bobos status` does.

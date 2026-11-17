@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
-import { captureToken, readToken, tokenFromHash, watchTokenHash } from "../src/lib/auth";
+import { captureProject, captureToken, projectFromSearch, readProject, readToken, storeProject, tokenFromHash, watchTokenHash } from "../src/lib/auth";
 
 // React's act() needs this flag outside a test framework that sets it.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -75,5 +75,46 @@ describe("the token in the URL fragment", () => {
     expect(window.location.hash).toBe("");
     await act(async () => root.unmount());
     container.remove();
+  });
+});
+
+describe("the project in a link", () => {
+  it("accepts only a project name", () => {
+    expect(projectFromSearch("?project=bots")).toBe("bots");
+    expect(projectFromSearch("?project=team-2&x=1")).toBe("team-2");
+    for (const bad of ["?project=", "?project=Bots", "?project=a--b", "?project=-a", "?project=a/b", `?project=${"a".repeat(41)}`, "?x=1"]) {
+      expect(projectFromSearch(bad)).toBeUndefined();
+    }
+  });
+
+  it("becomes the tab's project and leaves the address bar, which keeps the page and other parameters", () => {
+    window.history.replaceState(null, "", "/console/sessions/sesn_abc?project=bots&q=1");
+    captureProject();
+    expect(readProject()).toBe("bots");
+    expect(window.location.pathname + window.location.search).toBe("/console/sessions/sesn_abc?q=1");
+  });
+
+  it("works after the token was taken from the fragment, as `bobos console` and a link do at load", () => {
+    window.history.replaceState(null, "", "/console/sessions/sesn_abc?project=bots#token=bobos_link");
+    expect(captureToken()).toBe("bobos_link");
+    captureProject();
+    expect(readProject()).toBe("bots");
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe("/console/sessions/sesn_abc");
+  });
+
+  it("keeps the stored project when the name is not valid, and removes the parameter", () => {
+    storeProject("payments");
+    window.history.replaceState(null, "", "/console/sessions/sesn_abc?project=Not%20A%20Name");
+    captureProject();
+    expect(readProject()).toBe("payments");
+    expect(window.location.search).toBe("");
+  });
+
+  it("changes nothing without the parameter", () => {
+    storeProject("payments");
+    window.history.replaceState(null, "", "/console/sessions?q=1");
+    captureProject();
+    expect(readProject()).toBe("payments");
+    expect(window.location.search).toBe("?q=1");
   });
 });

@@ -10,11 +10,12 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { RouterProvider, createBrowserRouter } from "react-router";
 import { App } from "./App";
-import { captureToken } from "./lib/auth";
+import { captureProject, captureToken } from "./lib/auth";
 import { applyTheme, savedTheme } from "./theme/themes";
 
 applyTheme(savedTheme(), false);
 const token = captureToken();
+captureProject();
 
 // A data router, so that pages can block a navigation (useBlocker) while they hold unsaved edits.
 // The app's own routes are descendant <Routes> under this one catch-all route.
