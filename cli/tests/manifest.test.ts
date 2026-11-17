@@ -6,6 +6,7 @@ import {
   hookScript,
   loadAgent,
   loadDefinitions,
+  loadDeployments,
   parseFrontmatter,
 } from "../src/lib/manifest.js";
 
@@ -255,6 +256,18 @@ describe("loadDefinitions", () => {
     expect(loadDefinitions(join(d, "agents", "a", "agent.md"))[0].kind).toBe("agent");
     write(d, "deployments/bad.md", "---\nname: bad\nmessage: hi\n---\n");
     expect(() => loadDefinitions(join(d, "deployments", "bad.md"))).toThrow(/The message is the Markdown body/);
+  });
+
+  it("loads a deployment with schedule: null, also outside a deployments folder", () => {
+    const d = tmp();
+    write(d, "agents/a/agent.md", "---\nname: a\n---\nA");
+    write(d, "on-demand.md", "---\nname: on-demand\nagent: a\nschedule: null\n---\nRun it.");
+    write(d, "deployments/manual.md", "---\nname: manual\nagent: a\nschedule: {cron: null, timezone: UTC}\n---\nRun it.");
+    const one = loadDefinitions(join(d, "on-demand.md"));
+    expect(one.map((x) => `${x.kind}:${x.name}`)).toEqual(["deployment:on-demand"]);
+    expect(one[0].payload).toEqual({ name: "on-demand", agent: "a", schedule: null, message: "Run it." });
+    expect(loadDefinitions(d).map((x) => `${x.kind}:${x.name}`)).toEqual(["agent:a", "deployment:manual"]);
+    expect(loadDeployments(d).map((x) => x.name)).toEqual(["on-demand", "manual"]);
   });
 
   it("rejects two agents with the same name", () => {
