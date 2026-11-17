@@ -9,7 +9,7 @@ import { dateTime, duration, money, time } from "../lib/format";
 import { useAction, useApi } from "../lib/hooks";
 import { safeHref } from "../lib/markdown";
 import { followEvents, type StreamStatus } from "../lib/sse";
-import { applyEvent, emptyTranscript, reasonText, refusalText, toolSummary, type Item, type PlanEntry, type Transcript } from "../lib/transcript";
+import { applyEvent, emptyTranscript, reasonText, refusalText, toolSummary, type Item, type PlanEntry, type SubagentGroup, type Transcript } from "../lib/transcript";
 import { ACCESS_LABELS } from "../lib/memory";
 import { ForkSessionDialog } from "./Sessions";
 import { RestartDialog } from "./RestartDialog";
@@ -361,7 +361,61 @@ export function MemoryEventRow({ item }: { item: Extract<Item, { kind: "memory_u
   );
 }
 
-function ToolRow({ item }: { item: Extract<Item, { kind: "tool" }> }) {
+export function ToolRow({ item }: { item: Extract<Item, { kind: "tool" }> }) {
+  if (item.sub) return <SubagentRow item={item} group={item.sub} />;
+  return <PlainToolRow item={item} />;
+}
+
+/** A `spawn_subagent` call as a collapsible group with the subagent's own work. */
+function SubagentRow({ item, group }: { item: Extract<Item, { kind: "tool" }>; group: SubagentGroup }) {
+  const [open, setOpen] = useState(false);
+  const failed = item.isError || group.summary?.isError;
+  const ms = group.summary?.durationMs ?? (item.done && item.doneAt ? Date.parse(item.doneAt) - Date.parse(item.at) : null);
+  const s = group.summary;
+  const facts = s ? [
+    s.numTurns != null ? `${s.numTurns} model request${s.numTurns === 1 ? "" : "s"}` : "",
+    s.numToolCalls != null ? `${s.numToolCalls} tool call${s.numToolCalls === 1 ? "" : "s"}` : "",
+    s.cost != null ? money(s.cost) : "",
+  ].filter(Boolean).join(" · ") : "";
+  return (
+    <div className={`tool subagent${failed ? " tool-error" : ""}`}>
+      <button type="button" className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className="caret">{open ? "▾" : "▸"}</span>
+        <span className={`tool-state ${!item.done ? "running" : failed ? "error" : "ok"}`} aria-hidden />
+        <span className="tool-name">Subagent <span className="mono">{group.name}</span></span>
+        <span className="tool-summary">{toolSummary(item.input)}</span>
+        <span className="tool-status">
+          {!item.done ? "running" : failed ? "failed" : "done"}{item.done && ms != null && ms >= 0 ? ` · ${duration(ms)}` : ""}
+        </span>
+      </button>
+      {open && (
+        <div className="tool-body">
+          {group.items.length === 0 && <div className="muted small">{item.done ? "Bob reported no work of this subagent." : "Nothing reported yet."}</div>}
+          <div className="subagent-items">
+            {group.items.map((sub) => <SubagentItem key={sub.key} item={sub} />)}
+          </div>
+          {facts && <div className="muted small">{facts}</div>}
+          {item.done && <><div className="tool-label">Result</div><pre className={`code-block${item.isError ? " code-error" : ""}`}>{item.output || "(no output)"}</pre></>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SubagentItem({ item }: { item: Item }) {
+  switch (item.kind) {
+    case "agent":
+      return <div className="subagent-message"><Markdown text={item.text} /></div>;
+    case "tool":
+      return <PlainToolRow item={item} />;
+    case "error":
+      return <ErrorBox error={item.message} title="The subagent failed" />;
+    default:
+      return null;
+  }
+}
+
+function PlainToolRow({ item }: { item: Extract<Item, { kind: "tool" }> }) {
   const [open, setOpen] = useState(false);
   const summary = toolSummary(item.input);
   return (
@@ -420,7 +474,9 @@ function ApprovalCard({ item, session, pending, onSession }: { item: Extract<Ite
   return (
     <div className={`approval${open ? " approval-open" : ""}`}>
       <div className="approval-head">
-        <span className="approval-title">Bob asks to use <span className="mono">{item.tool}</span></span>
+        <span className="approval-title">
+          {item.subagent ? <>The subagent <span className="mono">{item.subagent.name || "(unknown)"}</span> asks</> : "Bob asks"} to use <span className="mono">{item.tool}</span>
+        </span>
         {item.decision ? (
           <Badge tone={item.decision === "allow" ? "success" : "error"}>{item.decision === "allow" ? "Allowed" : "Denied"}</Badge>
         ) : !open ? <Badge>Not answered</Badge> : null}

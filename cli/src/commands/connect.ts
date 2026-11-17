@@ -4,7 +4,7 @@ import type { Command } from "commander";
 import { ApiError, enc, type ApiClient } from "../lib/api.js";
 import { fetchEvents, followEvents, type Session, type SessionEvent } from "../lib/events.js";
 import { printError } from "../lib/output.js";
-import { Renderer, toolSummary } from "../lib/render.js";
+import { groupSubagents, keepEvent, Renderer, shortCallId, toolSummary, type SubagentFilter } from "../lib/render.js";
 import { showResult } from "./sessions.js";
 import { targetFlag } from "../lib/context.js";
 
@@ -12,6 +12,7 @@ interface Approval {
   id: string;
   tool: string;
   input: unknown;
+  subagent?: { name?: string | null; call_id?: string | null } | null;
 }
 
 const HELP = "Commands: /interrupt stops the turn, /result shows the result, /detach leaves (the session continues).";
@@ -22,7 +23,7 @@ const HELP = "Commands: /interrupt stops the turn, /result shows the result, /de
  * about approvals. Without a terminal, lines on stdin are sent as messages,
  * one per idle turn, and it returns when the session is idle and stdin is done.
  */
-export async function connect(client: ApiClient, cmd: Command, id: string): Promise<void> {
+export async function connect(client: ApiClient, cmd: Command, id: string, filter: SubagentFilter = {}): Promise<void> {
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const out = process.stdout;
   const renderer = new Renderer(out);
@@ -42,8 +43,8 @@ export async function connect(client: ApiClient, cmd: Command, id: string): Prom
   // 1. Replay the stored log.
   const replay = await fetchEvents(client, id, 0);
   let lastSeq = 0;
+  for (const ev of groupSubagents(replay.events.filter((e) => keepEvent(e, filter)))) renderer.event(ev);
   for (const ev of replay.events) {
-    renderer.event(ev);
     if (typeof ev.seq === "number") lastSeq = Math.max(lastSeq, ev.seq);
   }
   // The session object is newer than the replay for state and approvals.
@@ -151,7 +152,10 @@ export async function connect(client: ApiClient, cmd: Command, id: string): Prom
       renderer.endLine();
       asking = a.id;
       rl.question(
-        chalk.yellow.bold(`Allow ${a.tool} `) + toolSummary(a.tool, a.input) + chalk.dim(` (${a.id})`) + chalk.yellow.bold(" ? [y/n] "),
+        chalk.yellow.bold(`Allow ${a.tool} `) + toolSummary(a.tool, a.input) +
+          (a.subagent ? chalk.magenta(` for subagent ${a.subagent.name ?? "?"}`) +
+            (a.subagent.call_id ? chalk.dim(` (call ${shortCallId(a.subagent.call_id)})`) : "") : "") +
+          chalk.dim(` (${a.id})`) + chalk.yellow.bold(" ? [y/n] "),
         (answer) => {
           const t = answer.trim().toLowerCase();
           if (t !== "y" && t !== "yes" && t !== "n" && t !== "no") {
@@ -237,14 +241,14 @@ export async function connect(client: ApiClient, cmd: Command, id: string): Prom
     clearPrompt();
     if (ev.type === "user.message" && echoed !== undefined && ev.data?.text === echoed) {
       echoed = undefined;
-    } else renderer.event(ev);
+    } else if (keepEvent(ev, filter) || ev.type === "agent.message_delta" || ev.type === "session.state") renderer.event(ev);
     const d = ev.data ?? {};
     if (ev.type === "session.state") {
       state = d.state;
       reason = d.reason ?? null;
       if (state === "running") pending.clear();
     } else if (ev.type === "approval.requested") {
-      pending.set(d.approval_id, { id: d.approval_id, tool: d.tool, input: d.input });
+      pending.set(d.approval_id, { id: d.approval_id, tool: d.tool, input: d.input, subagent: d.subagent });
     } else if (ev.type === "user.approval") {
       pending.delete(d.approval_id);
     }

@@ -21,6 +21,12 @@ Words in the input change the turn:
   message and leaves the conversation `running` for `$BOBOS_FAKE_LEASE` seconds (default
   30). A resume in that time fails as real Bob's does: `ACPError` -32603, "Task <id> is
   currently running".
+- `SUBAGENT`: starts the subagent `helper` (a `spawn_subagent` tool call) as bob-agent-sdk
+  reports real Bob's subagents: while it runs, its `execute_command` call and successful result
+  (`subagent` set); after the spawn's result, at the end of the turn and before the
+  `ResultMessage`, its text, a failed `read_file` call and result, and a `SubagentResultMessage`
+  (1 model request). With `APPROVAL` too, the subagent's call first asks for approval, with
+  `ToolPermissionContext.subagent` set; denied, the call fails.
 - `MANY`: the turn needs 3 model requests instead of 1. Each request costs
   `$BOBOS_FAKE_COST` Bobcoins (default 0). `max_turns` and `max_cost` stop the turn
   as bob-agent-sdk does, with `stop_reason` `max_turns` or `max_cost`.
@@ -263,6 +269,13 @@ async def _turn(
         else:
             yield say("The command was denied. ")
 
+    late: list[Any] = []
+    if "SUBAGENT" in prompt:
+        async for message in _subagent(prompt, options, session_id, n, late):
+            yield message
+        tool_calls += 1
+        allowed += 1
+
     if "SLOW" in prompt:
         for step in range(1, SLOW_SECONDS + 1):
             await asyncio.sleep(1)
@@ -283,6 +296,8 @@ async def _turn(
         ]
     )
     yield say(f"Wrote fake-{n}.txt. Done.")
+    for message in late:
+        yield message
     yield sdk.ResultMessage(
         session_id=session_id,
         stop_reason="end_turn",
@@ -293,3 +308,47 @@ async def _turn(
         cost=cost,
         total_cost=cost,
     )
+
+
+async def _subagent(
+    prompt: str, options: sdk.BobAgentOptions, session_id: str, n: int, late: list[Any]
+) -> AsyncIterator[Any]:
+    """The `SUBAGENT` word: what bob-agent-sdk reports for one subagent of real Bob."""
+    spawn = sdk.ToolUseBlock(
+        id=f"fake-spawn-{n}", title="Running subagent: check the files", kind="other",
+        input={"name": "helper", "description": "check the files"}, name="spawn_subagent",
+    )
+    yield sdk.AssistantMessage(content=[spawn])
+    ref = sdk.SubagentRef(tool_use_id=spawn.id, name="helper")
+    run = sdk.ToolUseBlock(id=f"fake-sub-run-{n}", title="execute_command", kind=None,
+                           input={"command": "ls"}, name="execute_command")
+    approved = True
+    if "APPROVAL" in prompt:
+        if options.auto_approve:
+            approved = True
+        elif options.can_use_tool is not None:
+            context = sdk.ToolPermissionContext(session_id=session_id, options=[], subagent=ref)
+            yield sdk.AssistantMessage(content=[run], subagent=ref)
+            decision = await options.can_use_tool(run, context)
+            approved = isinstance(decision, sdk.PermissionResultAllow)
+        else:
+            approved = False
+    else:
+        yield sdk.AssistantMessage(content=[run], subagent=ref)
+    if approved:
+        yield sdk.ToolResultMessage(tool_use_id=run.id, status="completed", output="fake-1.txt", content=[], subagent=ref)
+    yield sdk.ToolResultMessage(tool_use_id=spawn.id, status="completed",
+                                output="<task_result>helper checked the files</task_result>", content=[])
+    at = time.time() - 1
+    bad = sdk.ToolUseBlock(id=f"fake-sub-read-{n}", title="read_file", kind=None,
+                           input={"path": "missing.txt"}, name="read_file")
+    late += [
+        sdk.AssistantMessage(content=[sdk.TextBlock("I will list the files.")], subagent=sdk.SubagentRef(spawn.id, "helper", at - 2)),
+        sdk.AssistantMessage(content=[sdk.TextBlock("Now I read a file."), bad], subagent=sdk.SubagentRef(spawn.id, "helper", at - 1)),
+        sdk.ToolResultMessage(tool_use_id=bad.id, status="failed", output="Error: missing.txt does not exist",
+                              content=[], subagent=sdk.SubagentRef(spawn.id, "helper", at)),
+        sdk.AssistantMessage(content=[sdk.TextBlock("helper checked the files")], subagent=sdk.SubagentRef(spawn.id, "helper", at)),
+        sdk.SubagentResultMessage(tool_use_id=spawn.id, name="helper", subagent_id=f"fake-subagent-{n}",
+                                  stop_reason="stop", is_error=False, duration_ms=1500, num_turns=1,
+                                  num_tool_calls=2, cost=0.0),
+    ]

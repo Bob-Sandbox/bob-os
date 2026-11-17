@@ -112,6 +112,8 @@ def shrink(value: Any, limit: int) -> Any:
 
 
 def cap_event(event: Dict[str, Any]) -> Dict[str, Any]:
+    if event.get("type") == protocol.MESSAGE:
+        return {**event, "text": shrink(event.get("text"), TOOL_TEXT_LIMIT)}
     if event.get("type") == protocol.TOOL_RESULT:
         output = event.get("output")
         if not isinstance(output, str):
@@ -318,12 +320,14 @@ class Runner:
 
     # ---------------------------------------------------------- approvals
 
-    async def approve(self, tool: str, arguments: Dict[str, Any], tool_call_id: str) -> bool:
+    async def approve(self, tool: str, arguments: Dict[str, Any], tool_call_id: str,
+                      subagent: Optional[Dict[str, Any]] = None) -> bool:
         """Ask the host and wait for its decision. `Turn` awaits this for `approval: ask`."""
         approval_id = str(tool_call_id or f"approval-{len(self.decisions) + 1}")
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self.decisions[approval_id] = future
-        self.send(protocol.approval_request(approval_id, tool, arguments, {"sdk": "bob", "tool_call_id": tool_call_id}))
+        self.send(protocol.approval_request(approval_id, tool, arguments, {"sdk": "bob", "tool_call_id": tool_call_id},
+                                            subagent))
         try:
             return await future
         finally:

@@ -328,6 +328,13 @@ The event log is the record of a session. Every client reads the same log.
 
 A client can read the log from the start at any time, and can follow new events as they occur.
 
+**Subagents.** When Bob starts a subagent, the subagent's messages, tool calls and their results are in the same log. Each one names the subagent and the call that started it. Clients show them under that call, and can hide them or show one subagent only. At the end of the turn the log also has a summary of each subagent: how it ended, how long it ran, its model requests and its cost.
+
+- Bob shows a subagent's work only in part while it runs: its tool calls and their results, as long as one subagent runs at a time. The rest comes when the turn ends: its messages, failed tool calls, and the work of subagents that ran at the same time as another one.
+- If the turn ends before Bob reports a subagent's work (Bob stopped), the log keeps what came while it ran, and the turn has a warning.
+- A subagent's tool call can need approval. The approval request names the subagent when Bob OS can tell which one asks.
+- The session's usage includes the subagents' cost and model requests.
+
 ### Approvals
 
 The `approval` setting in the manifest decides what happens when Bob needs approval for an action.
@@ -645,6 +652,7 @@ We extend Agno where Bob OS needs something that Agno does not have. We do not w
 - Bob OS uses some internal Agno code for external agents and human approval. Upstream changes can affect us. It no longer depends on Agno's sandbox code.
 - Bob OS is tested on Podman only. Docker is not tested.
 - Bob drops an invalid subagent file without a message. Bob OS checks subagent files itself when an agent is applied. It has no such check for skills and modes yet.
+- Bob does not stream a subagent's work to a client. Bob OS reads it from Bob's hook events and from Bob's saved task, so some of it arrives only when the turn ends. A change in Bob that streams a subagent's work would replace this.
 
 ## How we use this document
 

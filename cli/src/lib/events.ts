@@ -17,7 +17,7 @@ export interface Session {
   repository?: { url: string; ref?: string | null; push?: string } | null;
   state: "running" | "idle" | "ended";
   reason?: string | null;
-  pending_approvals?: { id: string; tool: string; input: unknown }[];
+  pending_approvals?: { id: string; tool: string; input: unknown; subagent?: { name?: string | null; call_id?: string | null } | null }[];
   memory_stores?: { store: string; access: string; instructions?: string | null }[];
   /** The session this one was forked from, and the last event of that session at the fork. */
   forked_from?: { session: string; seq: number } | null;

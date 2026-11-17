@@ -293,3 +293,30 @@ async def test_restricted_environment_allows_only_listed_hosts(settings, backend
         await client.post(f"/v1/sessions/{s['id']}/interrupt")
         await wait_idle(client, s["id"], timeout=60)
         await client.post(f"/v1/sessions/{s['id']}/archive")
+
+
+async def test_subagent_work_and_its_approval_in_a_real_sandbox(settings):
+    async with running_app(settings) as client:
+        s = await start(client, "SUBAGENT APPROVAL")
+        for _ in range(2):  # the agent's own approval, then the subagent's
+            s = await wait_idle(client, s["id"], timeout=120, reason="awaiting_approval")
+            approval = s["pending_approvals"][0]
+            r = await client.post(f"/v1/sessions/{s['id']}/approvals/{approval['id']}", json={"decision": "allow"})
+            assert r.status_code == 200, r.text
+        s = await wait_idle(client, s["id"], timeout=120)
+        assert s["reason"] == "end_turn", s
+        evts = (await client.get(f"/v1/sessions/{s['id']}/events")).json()["events"]
+        asked = [e["data"] for e in evts if e["type"] == "approval.requested"]
+        assert "subagent" not in asked[0] and asked[1]["subagent"] == {"name": "helper", "call_id": "fake-spawn-1"}
+        linked = [(e["type"], e["data"].get("tool_call_id") or e["data"].get("text")) for e in evts if "subagent" in e["data"]
+                  and e["type"] != "approval.requested"]
+        assert linked == [
+            ("agent.tool_call", "fake-sub-run-1"), ("agent.tool_result", "fake-sub-run-1"),
+            ("agent.message", "I will list the files."), ("agent.message", "Now I read a file."),
+            ("agent.tool_call", "fake-sub-read-1"), ("agent.tool_result", "fake-sub-read-1"),
+            ("agent.message", "helper checked the files"), ("subagent.completed", None),
+        ]
+        answer = (await client.get(f"/v1/sessions/{s['id']}/result")).json()["answer"]
+        assert "helper" not in answer
+        done = [e for e in evts if e["type"] == "turn.completed"][-1]
+        assert done["data"]["usage"]["num_turns"] == 2  # the agent's request and the subagent's

@@ -65,6 +65,134 @@ function pushedLine(r: PushedRef, repository: unknown): string {
     (link ? `\n  ${chalk.cyan(link)}` : "");
 }
 
+/** `data.subagent` of an event that one of Bob's subagents made: `{name, call_id, at}`. */
+export interface SubagentLink {
+  name?: string | null;
+  call_id?: string | null;
+  at?: string | null;
+}
+
+export function subagentOf(ev: SessionEvent): SubagentLink | undefined {
+  const s = ev.data?.subagent;
+  return s && typeof s === "object" ? (s as SubagentLink) : undefined;
+}
+
+/** The subagent's work in the log: everything that carries `data.subagent`, except approvals. */
+export function isSubagentWork(ev: SessionEvent): boolean {
+  return subagentOf(ev) !== undefined && ev.type !== "approval.requested";
+}
+
+/**
+ * A tool call id as the CLI shows it: its last 8 characters. Ids of one response can share a
+ * long start (`call_<number>…`), so the end tells them apart. `--subagent` takes any part of it.
+ */
+export function shortCallId(id: unknown): string {
+  const s = String(id ?? "?");
+  return s.length > 16 ? "…" + s.slice(-8) : s;
+}
+
+function duration(ms: unknown): string {
+  return typeof ms === "number" ? `${(ms / 1000).toFixed(1)}s` : "";
+}
+
+const SUB_PREFIX = "  | ";
+
+/** One line of a subagent's work, indented under its spawn_subagent call and named. */
+function subagentLine(ev: SessionEvent, link: SubagentLink, label?: string): string | undefined {
+  const d = ev.data ?? {};
+  const name = chalk.magenta(label ?? String(link.name ?? "subagent"));
+  const pre = chalk.dim(SUB_PREFIX) + name;
+  switch (ev.type) {
+    case "agent.message":
+      return `${pre}${chalk.magenta(">")} ${oneLine(d.text, 400)}`;
+    case "agent.tool_call":
+      return `${pre} ` + chalk.blue(`> ${d.tool} `) + chalk.dim(toolSummary(d.tool, d.input));
+    case "agent.tool_result": {
+      const out = typeof d.output === "string" ? d.output : JSON.stringify(d.output ?? "");
+      const lines = out ? out.split("\n").length : 0;
+      return `${pre} ` + (d.is_error
+        ? chalk.red(`x ${d.tool} failed: ${oneLine(out, 140)}`)
+        : chalk.dim(`ok ${d.tool} (${lines} line${lines === 1 ? "" : "s"}) ${oneLine(out, 80)}`));
+    }
+    case "session.error":
+      return `${pre} ` + chalk.red(`! error: ${d.message ?? ""}`);
+    case "subagent.completed": {
+      const parts = [String(d.stop_reason ?? (d.is_error ? "failed" : "done"))];
+      const u = usageLine({ cost: d.cost, num_turns: d.num_turns, num_tool_calls: d.num_tool_calls, duration_ms: d.duration_ms });
+      if (u) parts.push(u);
+      const verb = d.is_error ? chalk.red(" failed") : chalk.dim(" done");
+      return chalk.dim(SUB_PREFIX.replace("|", "`")) + name + verb + chalk.dim(`: ${parts.join(", ")} (call ${shortCallId(link.call_id)})`);
+    }
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * The stored log with each subagent's work in the order Bob recorded it (`data.subagent.at`),
+ * between its `spawn_subagent` call and that call's result. Bob reports some of a subagent's
+ * work only when the turn ends, so the log stores it after later events of the agent.
+ */
+export function groupSubagents(events: SessionEvent[]): SessionEvent[] {
+  const spawns = new Set(events.filter((e) => e.type === "agent.tool_call" && !subagentOf(e) && e.data?.tool === "spawn_subagent")
+    .map((e) => String(e.data?.tool_call_id)));
+  const rest: SessionEvent[] = [];
+  const work: SessionEvent[] = [];
+  // Work whose spawn call is not in this part of the log stays where it was stored.
+  for (const ev of events) (isSubagentWork(ev) && spawns.has(String(subagentOf(ev)?.call_id)) ? work : rest).push(ev);
+  const callAt = new Map<string, number>();
+  const resultAt = new Map<string, number>();
+  rest.forEach((ev, i) => {
+    if (subagentOf(ev) || ev.data?.tool !== "spawn_subagent") return;
+    const id = String(ev.data?.tool_call_id);
+    if (ev.type === "agent.tool_call") callAt.set(id, i);
+    if (ev.type === "agent.tool_result") resultAt.set(id, i);
+  });
+  const time = (iso: unknown) => Date.parse(String(iso ?? "")) || 0;
+  const when = (e: SessionEvent) => (e.type === "subagent.completed" ? Infinity : time(subagentOf(e)?.at ?? e.created_at));
+  // Each event goes after the last event of the agent that came before it, but after its
+  // spawn call and before that call's result.
+  const after = new Map<number, { e: SessionEvent; t: number; n: number }[]>();
+  work.forEach((e, n) => {
+    const call = String(subagentOf(e)?.call_id ?? "");
+    const first = callAt.get(call)!;
+    const last = (resultAt.get(call) ?? rest.length) - 1;
+    const t = when(e);
+    let anchor = first;
+    while (anchor < last && time(rest[anchor + 1].created_at) <= t) anchor++;
+    if (!after.has(anchor)) after.set(anchor, []);
+    after.get(anchor)!.push({ e, t, n });
+  });
+  const out: SessionEvent[] = [];
+  rest.forEach((ev, i) => {
+    out.push(ev);
+    const placed = after.get(i);
+    if (placed) out.push(...placed.sort((a, b) => a.t - b.t || a.n - b.n).map((x) => x.e));
+  });
+  return out;
+}
+
+/** What `--no-subagents` and `--subagent <call_id>` keep. */
+export interface SubagentFilter {
+  /** false: leave out the subagents' work. */
+  subagents?: boolean;
+  /** Only this subagent (its spawn_subagent call id, or a part of it), with its call and result. */
+  subagent?: string;
+}
+
+export function keepEvent(ev: SessionEvent, filter: SubagentFilter): boolean {
+  if (filter.subagent !== undefined) {
+    const part = filter.subagent;
+    const call = String(subagentOf(ev)?.call_id ?? "");
+    if (isSubagentWork(ev) || ev.type === "approval.requested") return call !== "" && call.includes(part);
+    if ((ev.type === "agent.tool_call" || ev.type === "agent.tool_result") && ev.data?.tool === "spawn_subagent") {
+      return String(ev.data?.tool_call_id ?? "").includes(part);
+    }
+    return false;
+  }
+  return filter.subagents !== false || !isSubagentWork(ev);
+}
+
 const PLAN_MARK: Record<string, string> = {
   completed: "[x]",
   in_progress: "[~]",
@@ -75,8 +203,11 @@ const PLAN_MARK: Record<string, string> = {
  * Format one stored event as text lines. Returns undefined for events that
  * are not shown (deltas are handled by the Renderer).
  */
-export function formatEvent(ev: SessionEvent): string | undefined {
+export function formatEvent(ev: SessionEvent, labels?: Map<string, string>): string | undefined {
   const d = ev.data ?? {};
+  const link = subagentOf(ev);
+  const label = link?.call_id ? labels?.get(link.call_id) : undefined;
+  if (link && ev.type !== "approval.requested") return subagentLine(ev, link, label);
   switch (ev.type) {
     case "user.message":
       return `${chalk.cyan.bold("you>")} ${d.text ?? ""}`;
@@ -94,7 +225,10 @@ export function formatEvent(ev: SessionEvent): string | undefined {
       ].join("\n");
     }
     case "agent.tool_call":
-      return chalk.blue(`> ${d.tool} `) + chalk.dim(toolSummary(d.tool, d.input));
+      return chalk.blue(`> ${d.tool} `) + chalk.dim(toolSummary(d.tool, d.input)) +
+        (d.tool === "spawn_subagent"
+          ? chalk.dim(` (${labels?.get(String(d.tool_call_id)) ?? d.input?.name ?? "general"}, call ${shortCallId(d.tool_call_id)})`)
+          : "");
     case "agent.tool_result": {
       const out = typeof d.output === "string" ? d.output : JSON.stringify(d.output ?? "");
       const lines = out ? out.split("\n").length : 0;
@@ -103,7 +237,8 @@ export function formatEvent(ev: SessionEvent): string | undefined {
         : chalk.dim(`  ok ${d.tool} (${lines} line${lines === 1 ? "" : "s"}) ${oneLine(out, 80)}`);
     }
     case "approval.requested":
-      return chalk.yellow.bold(`? approval ${d.approval_id}: ${d.tool} `) + toolSummary(d.tool, d.input);
+      return chalk.yellow.bold(`? approval ${d.approval_id}: ${d.tool} `) + toolSummary(d.tool, d.input) +
+        (link ? chalk.magenta(` (subagent ${label ?? link.name ?? "?"}${link.call_id ? `, call ${shortCallId(link.call_id)}` : ""})`) : "");
     case "session.state":
       return chalk.dim(`· ${d.state}${d.reason ? ` (${d.reason})` : ""}`);
     case "turn.completed": {
@@ -165,6 +300,9 @@ export class Renderer {
   private midLine = false;
   /** Deltas belong to a running turn. A delta after the turn is idle is late; skip it. */
   private running = true;
+  /** The name each subagent shows: its own, numbered when another one has the same name. */
+  private labels = new Map<string, string>();
+  private names = new Map<string, number>();
 
   constructor(private out: NodeJS.WritableStream = process.stdout) {}
 
@@ -185,7 +323,7 @@ export class Renderer {
       this.streamed += text;
       return;
     }
-    if (ev.type === "agent.message" && this.streamed) {
+    if (ev.type === "agent.message" && this.streamed && !subagentOf(ev)) {
       const text = String(ev.data?.text ?? "");
       const same = text.trim() === this.streamed.trim();
       this.endLine();
@@ -193,7 +331,16 @@ export class Renderer {
       if (same) return;
       // The stored message differs from what was streamed: print it in full.
     }
-    const line = formatEvent(ev);
+    if (ev.type === "agent.tool_call" && ev.data?.tool === "spawn_subagent" && !subagentOf(ev)) {
+      const id = String(ev.data?.tool_call_id);
+      if (!this.labels.has(id)) {
+        const name = String(ev.data?.input?.name || "general");
+        const n = (this.names.get(name) ?? 0) + 1;
+        this.names.set(name, n);
+        this.labels.set(id, n === 1 ? name : `${name} ${n}`);
+      }
+    }
+    const line = formatEvent(ev, this.labels);
     if (line === undefined) return;
     this.line(line);
   }

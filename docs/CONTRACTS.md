@@ -139,9 +139,9 @@ Notes from the implementation (accepted by the orchestrator):
 - A stored `bob_plan` event carries its data in `metadata = {"name": "bob_plan", "entries": [...]}`. A live event has `.name` and `.entries`.
 - `max_turns` and `max_cost` are limits for the whole session. The running totals are in session data under `bobos_usage: {num_turns, cost}`. When nothing is left, Bob is not started and the turn completes with `stop_reason` `max_turns` or `max_cost`.
 - `patch` is always text. When the diff is not valid UTF-8, the output also carries `patch_base64` with the exact bytes. A truncated patch ends at a line boundary.
-- Fake Bob keywords in the input: `APPROVAL` asks for approval first, `SLOW` runs about 30 seconds, `FAIL` fails the turn, `MANY` needs 3 model requests. `BOBOS_FAKE_COST` sets the price of each fake request.
+- Fake Bob keywords in the input: `APPROVAL` asks for approval first, `SLOW` runs about 30 seconds, `FAIL` fails the turn, `MANY` needs 3 model requests. `SUBAGENT` starts the subagent `helper` and reports its work as bob-agent-sdk reports a real subagent's (with `APPROVAL`, its tool call asks for approval too). `BOBOS_FAKE_COST` sets the price of each fake request.
 
-The runtime streams Agno run events as the proof does: content chunks, tool call started and completed. It also emits Bob's plan as an Agno `CustomEvent` named `bob_plan` with `entries: [{content, status}]`.
+The runtime streams Agno run events as the proof does: content chunks, tool call started and completed. It also emits Bob's plan as an Agno `CustomEvent` named `bob_plan` with `entries: [{content, status}]`, and the work of Bob's subagents as a `CustomEvent` named `bob_subagent` with `metadata: {"name": "bob_subagent", "event": {...}}`, where `event` is a turn event of `bobos_agent.turn` (`tool_call` or `tool_result` with `subagent`, `message`, or `subagent`). A subagent's tool call is not an Agno tool call of the run. The approval request of a subagent's tool call carries `native.subagent: {"name", "call_id"}`.
 
 ---
 
@@ -306,16 +306,24 @@ Each event: `{"seq": 12, "session_id": "...", "type": "...", "created_at": "..."
 | `agent.plan` | `{"entries": [{"content", "status"}]}` |
 | `agent.tool_call` | `{"tool_call_id", "tool", "input"}` |
 | `agent.tool_result` | `{"tool_call_id", "tool", "output", "is_error"}` (output cut to 16 KB) |
-| `approval.requested` | `{"approval_id", "tool", "input"}` |
+| `approval.requested` | `{"approval_id", "tool_call_id", "tool", "input", "subagent"?}`. `subagent` (`{"name", "call_id"}`) when a subagent's tool call asks; `call_id` is null when several subagents run at once, and `name` is null when they also have different names. The session object's `pending_approvals` entries carry the same `subagent`. |
 | `session.state` | `{"state", "reason"}` |
 | `turn.completed` | `{"stop_reason", "usage": {...}, "workspace": {"branch", "changed_files"}, "warnings"?}`. `warnings` (a list of strings, only when there are any) says, for example, why the sandbox stopped the turn, how Bob OS resumed Bob's conversation, or which message from the sandbox Bob OS shortened or left out because it broke a protocol limit, or which event of the turn the database refused, so that Bob OS left it out (`Bob OS could not store an event of this turn and left it out (<type>: <error>)`). |
-| `session.error` | `{"message"}` |
+| `session.error` | `{"message", "subagent"?}` |
+| `subagent.completed` | `{"subagent": {"name", "call_id"}, "subagent_id", "stop_reason", "is_error", "duration_ms", "num_turns", "num_tool_calls", "cost"}`: how a subagent of the turn ended, at the end of the turn. `subagent_id` is Bob's id of the subagent, `stop_reason` Bob's (`stop`, `loop_condition`, `cancelled`, `error`), `num_turns` its model requests. A failed subagent also gets a `session.error` with `subagent`. |
 | `session.forked` | `{"from_session", "from_seq"}`: the first event of a fork. `from_seq` is the source's last event at the fork. |
 | `session.forked_to` | `{"to_session", "from_seq"}`: in the source, after a fork was made from it. Not in an ended source. |
 | `session.agent_version` | `{"from", "to"}`: a restart moved the session to another agent version, from the next turn. |
 | `repository.pushed` | `{"refs": [{"ref", "old", "new", "created"}], "repository", "turn"}`: the git proxy forwarded a push and the git host reported each ref as updated. `new` is all zeros for a deleted ref (push rule `all`). |
 | `repository.push_refused` | `{"refs": [{"ref", "old", "new", "created"}], "reason", "repository", "turn"}`: the push rule refused a push; nothing went to the git host. `refs` is empty when the push was refused before git sent its ref list (push rule `off`). `reason` starts with `Bob OS:`. |
 | `repository.pull_request` | `{"number", "url", "title", "head", "base", "repository", "turn"}`: the git host created a pull request (`bobos-pr create`). |
+
+**Subagents.** The work of Bob's subagents is in the same log, with the same types: `agent.message`, `agent.tool_call`, `agent.tool_result` and `session.error` carry `"subagent": {"name", "call_id", "at"}`. `call_id` is the `tool_call_id` of the `spawn_subagent` call that started the subagent, `name` the subagent's name, and `at` (ISO 8601 UTC) when Bob recorded it. They go through the same redaction and the same event writer as every other event. Bob does not stream a subagent's work (it sends ACP updates only for the session's own task), so bob-agent-sdk reads it from two other sources:
+
+- While the subagent runs, from Bob's hook events: its tool calls and their successful results, when only one subagent runs, or once only one of several is still running.
+- When the turn ends, from Bob's task export: everything else (its messages, failed tool results, calls that could not be tied to a subagent), each once, then `subagent.completed`.
+
+Events from the end of the turn are stored after later events of the agent, with their own `at`. Clients show each subagent's events under its `spawn_subagent` call, ordered by `at`. A subagent `agent.message` is never the session's `answer`. When the turn ends before Bob reports a subagent (Bob stopped), `turn.completed` has the warning `Bob OS could not read the full work of <n> subagent(s) of this turn from Bob; only what Bob reported while they ran is in the log`. `turn.completed.usage.num_turns` counts the subagents' model requests; `cost` already included theirs.
 
 Text that Postgres cannot store never reaches an event: Bob OS replaces each NUL character (U+0000) and each lone UTF-16 surrogate with U+FFFD (`�`), in every string of `data`, keys included. It does this in its one event writer, so every event type is covered, and the stream carries the same text as the stored event (also in `agent.message_delta`). The session object's `answer` and `pending_approvals` get the same replacement.
 

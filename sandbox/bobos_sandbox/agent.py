@@ -49,7 +49,7 @@ from agno.metrics import RunMetrics
 from agno.models.response import ToolExecution
 from agno.run.agent import CustomEvent, RunContentEvent, RunOutputEvent, ToolCallCompletedEvent, ToolCallStartedEvent
 
-from bobos_agent.agent import METADATA_KEY, BobAgent, BobPlanEvent
+from bobos_agent.agent import METADATA_KEY, BobAgent, BobPlanEvent, subagent_event
 from bobos_sandbox import protocol
 from bobos_sandbox.manager import SandboxManager, TurnProcess
 
@@ -374,12 +374,18 @@ class NativeBobAgent(BobAgent):
                     if chunk:
                         yield RunContentEvent(content=chunk, **identity)
                     continue
-                if kind in (protocol.PLAN, protocol.TOOL_CALL, protocol.TOOL_RESULT, protocol.APPROVAL_REQUEST, protocol.RESULT):
+                if kind in (protocol.PLAN, protocol.TOOL_CALL, protocol.TOOL_RESULT, protocol.APPROVAL_REQUEST, protocol.RESULT,
+                            protocol.MESSAGE, protocol.SUBAGENT):
                     chunk = release(final=True)
                     if chunk:
                         yield RunContentEvent(content=chunk, **identity)
-                    message = {**message, **{k: self._clean(message[k]) for k in ("entries", "tool", "input", "output") if k in message}}
-                if kind == protocol.PLAN:
+                    message = {**message, **{k: self._clean(message[k]) for k in ("entries", "tool", "input", "output", "text")
+                                             if k in message}}
+                sub = subagent_event(message, identity) if kind in protocol.LOG_KINDS else None
+                if sub is not None:
+                    # A subagent's work: shown in the log, not a tool call of this run.
+                    yield sub
+                elif kind == protocol.PLAN:
                     entries = message["entries"]
                     yield BobPlanEvent(entries=entries, metadata={"name": "bob_plan", "entries": entries}, **identity)
                 elif kind == protocol.TOOL_CALL:
@@ -409,7 +415,8 @@ class NativeBobAgent(BobAgent):
                         try:
                             # No new task: the approval bridge runs in this run's own task.
                             async with asyncio.timeout_at(deadline):
-                                allowed = bool(await approve(message["tool"], message["input"], message["id"]))
+                                allowed = bool(await approve(message["tool"], message["input"], message["id"],
+                                                             message.get("subagent")))
                         except TimeoutError:
                             raise SandboxTurnError("The approval was not answered before the turn's deadline") from None
                     await handle.send(protocol.approval(message["id"], allowed))

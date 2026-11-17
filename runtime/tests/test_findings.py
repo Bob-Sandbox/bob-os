@@ -87,7 +87,7 @@ def test_the_servers_budget_wins_over_session_data(tmp_path: Path) -> None:
 @pytest.mark.parametrize("allow", [True, False])
 async def test_an_approval_turn_reports_whole_number_usage(tmp_path: Path, home: Path, allow: bool) -> None:
     """Regression: fake Bob reported the approval decision (True) as num_turns."""
-    async def approve(tool: str, arguments: Any, call_id: str) -> bool:
+    async def approve(tool: str, arguments: Any, call_id: str, subagent: Any = None) -> bool:
         return allow
 
     turn = Turn(Definition(name="t", instructions="T", approval="ask"), "APPROVAL", session_id="sesn_appr0001",

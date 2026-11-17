@@ -29,7 +29,7 @@ from agno.run.agent import (
 
 from bobos_agent.turn import CWD_KEY, DEFINITION_KEYS, SESSION_KEY, Definition, Turn, default_home
 
-__all__ = ["BobAgent", "BobPlanEvent", "METADATA_KEY", "run_result"]
+__all__ = ["BobAgent", "BobPlanEvent", "BobSubagentEvent", "METADATA_KEY", "run_result", "subagent_event"]
 
 METADATA_KEY = "bobos"
 
@@ -46,6 +46,23 @@ class BobPlanEvent(CustomEvent):
     name: str = "bob_plan"
     entries: Optional[List[Dict[str, Any]]] = None
     metadata: Optional[Dict[str, Any]] = None
+
+
+@dataclass
+class BobSubagentEvent(CustomEvent):
+    """The work of one of Bob's subagents: `metadata` is `{"name": "bob_subagent", "event": {...}}`,
+    where `event` is the turn event (`bobos_agent.turn`): `tool_call` or `tool_result` with a
+    `subagent` key, `message` or `subagent`. It is not an Agno tool call of the run."""
+
+    name: str = "bob_subagent"
+    metadata: Optional[Dict[str, Any]] = None
+
+
+def subagent_event(event: Dict[str, Any], identity: Dict[str, Any]) -> Optional[BobSubagentEvent]:
+    """A `BobSubagentEvent` for a turn event about a subagent, else None."""
+    if event.get("type") in ("message", "subagent") or event.get("subagent"):
+        return BobSubagentEvent(metadata={"name": "bob_subagent", "event": event}, **identity)
+    return None
 
 
 def run_result(run: Any) -> Optional[Dict[str, Any]]:
@@ -169,8 +186,12 @@ class BobAgent(BaseExternalAgent):
         if bridge is None:
             return None
 
-        async def approve(tool: str, arguments: Dict[str, Any], tool_call_id: str) -> bool:
-            return await bridge.request(tool, arguments, {"sdk": "bob", "tool_call_id": tool_call_id})
+        async def approve(tool: str, arguments: Dict[str, Any], tool_call_id: str,
+                          subagent: Optional[Dict[str, Any]] = None) -> bool:
+            native: Dict[str, Any] = {"sdk": "bob", "tool_call_id": tool_call_id}
+            if subagent:
+                native["subagent"] = subagent
+            return await bridge.request(tool, arguments, native)
 
         return approve
 
@@ -223,7 +244,10 @@ class BobAgent(BaseExternalAgent):
         tools: Dict[str, ToolExecution] = {}
         async for event in turn.events():
             kind = event["type"]
-            if kind == "text":
+            sub = subagent_event(event, identity)
+            if sub is not None:
+                yield sub
+            elif kind == "text":
                 yield RunContentEvent(content=event["text"], **identity)
             elif kind == "plan":
                 entries = event["entries"]

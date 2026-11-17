@@ -5,7 +5,7 @@ import { act, clientOf, targetFlag } from "../lib/context.js";
 import { fetchEvents, followEvents, type Session, type SessionEvent } from "../lib/events.js";
 import { parseMemoryFlag, type MemoryAttachment } from "../lib/memory.js";
 import { fmt, getOutputFormat, info, money, outputDetail, outputList, print, reportMutation, sessionStateText, wantsJson } from "../lib/output.js";
-import { Renderer, usageLine } from "../lib/render.js";
+import { groupSubagents, keepEvent, Renderer, usageLine, type SubagentFilter } from "../lib/render.js";
 import { connect } from "./connect.js";
 import { confirmed } from "./projects.js";
 
@@ -34,7 +34,8 @@ export function describeSession(cmd: Command, s: Session): void {
   });
   if (getOutputFormat(cmd) !== "table") return;
   for (const a of s.pending_approvals ?? []) {
-    print(chalk.yellow(`approval ${a.id}: ${a.tool} ${JSON.stringify(a.input)}`));
+    const sub = a.subagent ? ` (subagent ${a.subagent.name ?? "?"})` : "";
+    print(chalk.yellow(`approval ${a.id}: ${a.tool} ${JSON.stringify(a.input)}${sub}`));
   }
 }
 
@@ -209,7 +210,9 @@ export function registerSessions(program: Command): void {
   sessions
     .command("connect <id>")
     .description("Attach the terminal to a session: follow it, talk to it, approve actions")
-    .action(act(async (id: string, _opts, cmd: Command) => connect(clientOf(cmd), cmd, id)));
+    .option("--no-subagents", "leave out the work of Bob's subagents")
+    .option("--subagent <call-id>", "show only one subagent: its spawn_subagent call id, or a part of it")
+    .action(act(async (id: string, opts: SubagentFilter, cmd: Command) => connect(clientOf(cmd), cmd, id, opts)));
 
   sessions
     .command("send <id> <text>")
@@ -305,25 +308,32 @@ export function registerSessions(program: Command): void {
     .description("Print the event log of a session (with --follow, JSON lines when piped)")
     .option("--after <seq>", "only events after this seq", "0")
     .option("-f, --follow", "keep following new events")
+    .option("--no-subagents", "leave out the work of Bob's subagents")
+    .option("--subagent <call-id>", "show only one subagent: its spawn_subagent call id, or a part of it")
     .action(
-      act(async (id: string, opts: { after: string; follow?: boolean }, cmd: Command) => {
+      act(async (id: string, opts: { after: string; follow?: boolean } & SubagentFilter, cmd: Command) => {
         const client = clientOf(cmd);
         const renderer = new Renderer();
         const after = Number(opts.after);
         if (!Number.isInteger(after) || after < 0) throw new Error(`Invalid --after ${opts.after}.`);
-        const { events, last_seq } = await fetchEvents(client, id, after);
+        const fetched = await fetchEvents(client, id, after);
+        const events = fetched.events.filter((ev) => keepEvent(ev, opts));
+        const last_seq = fetched.last_seq;
         if (!opts.follow && wantsJson(cmd)) {
           return await outputList(cmd, { events, last_seq }, { rows: events as unknown as Record<string, unknown>[], columns: [], keys: [] });
         }
-        printEvents(cmd, events, renderer);
+        // As text, each subagent's work is shown under its spawn_subagent call.
+        printEvents(cmd, wantsJson(cmd) ? events : groupSubagents(events), renderer);
         if (!opts.follow) return;
-        const lastSeen = events.reduce((m, e) => Math.max(m, e.seq ?? 0), after);
+        const lastSeen = fetched.events.reduce((m, e) => Math.max(m, e.seq ?? 0), after);
         const controller = new AbortController();
         process.once("SIGINT", () => controller.abort());
         await followEvents(client, id, {
           after: lastSeen,
           signal: controller.signal,
-          onEvent: (ev) => printEvents(cmd, [ev], renderer),
+          onEvent: (ev) => {
+            if (keepEvent(ev, opts)) printEvents(cmd, [ev], renderer);
+          },
           onReconnect: (seq) => info(chalk.dim(`(stream dropped; connecting again after ${seq})`)),
         });
         renderer.endLine();
