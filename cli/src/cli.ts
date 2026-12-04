@@ -1,4 +1,5 @@
 import { Command, Option } from "commander";
+import { registerAcp } from "./commands/acp.js";
 import { registerApply } from "./commands/apply.js";
 import { registerConsole } from "./commands/console.js";
 import { registerDeployments } from "./commands/deployments.js";
@@ -69,5 +70,6 @@ export function createProgram(): Command {
   registerMemory(program);
   registerConsole(program);
   registerSkills(program);
+  registerAcp(program);
   return program;
 }

@@ -155,6 +155,7 @@ A memory store keeps text files from one session to the next. For a step-by-step
 | `sessions list` | `--agent <agent>`, `--state <running\|idle\|ended>`, `--limit <n>`, `--mine` | Lists the sessions of the project, newest first, with the member who started each (`BY`). `--mine`: only your own. |
 | `sessions get <id>` | | Shows a session and its pending approvals. |
 | `sessions connect <id>` | | Attaches the terminal: follow, talk, approve. |
+| `acp` | `--session <id>`, or `--agent <agent>` with the options of `sessions start` except `-m` and `--connect` | Acts as an ACP agent on stdin and stdout, so that an ACP client such as `acpx` can join the session, or start a new one with its first prompt. See [Run sessions](../guides/run-sessions.md#use-a-session-from-an-acp-client). |
 | `sessions send <id> <text>` | | Sends a message to an idle session. Only the member who started the session can. |
 | `sessions interrupt <id>` | | Stops the current turn. On an idle session, it clears a run that a failed turn left in flight. |
 | `sessions approve <id> <approval-id>` | | Allows an action that waits for approval. |

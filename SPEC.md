@@ -74,6 +74,7 @@ A user gets from nothing to a running agent with one file and one command. Each 
 Features build on the platform. They are not part of its core, and the MVP does not depend on them.
 
 - **Bob IDE and Bob Desktop integration.** A user builds managed agents, starts sessions, and gets results from inside Bob IDE and Bob Desktop. This keeps Bob OS inside the Bob ecosystem.
+- **The ACP surface.** A Bob OS session appears to any ACP client, such as `acpx` or an editor, as an agent. See "The ACP surface".
 - **Projects and teams.** One Bob OS installation serves several teams. Each team works in a project with its own agents, sessions, secrets and members, and each member has their own key. Built in a first version. See "Projects and teams".
 
 ## The MVP
@@ -521,6 +522,56 @@ The console is the web UI of Bob OS. It follows two models: the Omnara dashboard
 - The console follows the IBM Bob visual theme: dark navy background, blue-to-purple accents, IBM Plex type.
 
 The console is not part of the MVP path. The CLI comes first.
+
+## The ACP surface
+
+First draft from 2026-12-04, not yet agreed. A local prototype exists (`bobos acp`).
+
+### The idea
+
+The Agent Client Protocol (ACP) is the open protocol that editors and tools use to talk to a coding agent. Bob OS already uses it inside the sandbox to drive Bob. The ACP surface offers the same protocol on the outside: a Bob OS session appears to an ACP client as an agent.
+
+A user who has an ACP client, such as `acpx` or an editor, can then start and follow a managed session without a Bob OS client. Another agent can do the same, so a managed Bob session can take work from an agent that is not Bob.
+
+### What a user does
+
+The command `bobos acp` is the agent that the ACP client starts. It speaks ACP to the client and uses the Bob OS API for everything else.
+
+```bash
+# Follow and talk to a session that exists
+acpx --agent 'bobos acp --session <session>' exec 'What did you change so far?'
+
+# Start a new managed session from the client
+acpx --agent 'bobos acp --agent pr-reviewer --repo https://github.com/acme/shop-api' \
+    exec 'Review pull request 42'
+```
+
+| In the ACP client | In Bob OS |
+|---|---|
+| Open a new session | A new session starts with the agent, environment and repository that the `bobos acp` command names. With `--session`, the client joins that session instead. |
+| Send a prompt | A message to the session. The client sees Bob's messages, plan and tool calls as they occur. |
+| Cancel | An interrupt of the current turn. |
+| Open an earlier session again | The client joins the session and gets its event log from the start. |
+| List sessions | The caller's sessions. |
+| Answer a permission request | An answer to an approval request. |
+
+### Rules
+
+- **The session does not depend on the client.** A session continues when the client disconnects. Only a cancel interrupts a turn. A client that connects again sees what it missed.
+- **The client's answer is the approval.** For an agent with `approval: ask`, the ACP client answers each request, by a person or by the client's own policy. A client that refuses requests automatically refuses the approval.
+- **The work stays in the sandbox.** Bob reads and changes files in the session's workspace, not in the folder that the client has open. The changes leave the sandbox as for any session: a patch, a pushed branch, or a pull request.
+- **The same API and the same rights.** `bobos acp` uses the public API with the caller's key. It can do nothing that the caller cannot do with the CLI.
+- **Nothing is lost.** An event that ACP has no form for, such as a pushed branch or a memory update, reaches the client as extension data, and the turn's result does too.
+
+### Open points
+
+- An editor shows a local folder, and the session works on a copy in the sandbox. How an editor user gets the changes back into the open folder is not designed.
+- ACP gives a session its id before the first message. Bob OS starts a session with its first message. The prototype gives a temporary id and keeps the link to the real session on the user's machine, so the id works only there. A session that can start without a message would remove this.
+- A session that already waits for an approval when a client joins: the client is not asked about it.
+- A client that joins while a turn runs. The rule says that it sees what it missed. The prototype sends the event log only when the client asks to load the session, and it refuses a prompt during a turn, so a client cannot yet follow a turn that another client started.
+- Which session actions beyond these the surface offers: fork, restart, push and archive have no ACP form.
+
+The ACP surface is a feature. It is not part of the MVP path.
 
 ## Setup and distribution
 
