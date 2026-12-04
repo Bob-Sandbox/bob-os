@@ -10,6 +10,7 @@
 - [Define an agent](guides/define-an-agent.md): build an agent folder step by step.
 - [Configure an environment](guides/configure-an-environment.md): packages, variables, secrets and network rules for the sandbox.
 - [Run sessions](guides/run-sessions.md): start, follow, approve, get the result, push the branch.
+- [Use Bob OS from an ACP client](guides/acp.md): start or join a session from `acpx`, an editor or another agent with `bobos acp`.
 - [Memory stores](guides/memory.md): let an agent keep what it learns from one session to the next.
 - [Scheduled deployments](guides/scheduled-deployments.md): run an agent on a schedule, test it, watch its runs, pause it.
 - [Start work from another system](guides/integrations.md): start a deployment from a CI job, a bot or a script, with input, safe retries, a wait for the outcome and the pull request.

@@ -69,6 +69,10 @@ Allow execute_command <command> (apr_561c5a05649f2d11) ? [y/n]
 
 If the connection drops, `connect` connects again from the last event it saw. Without a terminal, `connect` prints plain lines, sends each line of stdin as a message when the session is idle, and returns when the session is idle and stdin has ended.
 
+## Use a session from an ACP client
+
+`bobos acp` lets an Agent Client Protocol (ACP) client, such as `acpx` or an editor, start or join a session. See [Use Bob OS from an ACP client](acp.md).
+
 ## Send a message without connecting
 
 `bobos sessions send <session-id> "<text>"` sends one message to an idle session. Bob keeps the earlier turns. While a turn runs, the message is refused with `The session is working on a turn`.
