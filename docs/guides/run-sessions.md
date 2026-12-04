@@ -71,19 +71,7 @@ If the connection drops, `connect` connects again from the last event it saw. Wi
 
 ## Use a session from an ACP client
 
-`bobos acp` lets an Agent Client Protocol (ACP) client, such as `acpx` or an editor, start or join a session. The client starts `bobos acp` as its agent and talks to it on stdin and stdout, and `bobos acp` passes everything on to the server with your stored login.
-
-```bash
-# Join a session that exists
-acpx --agent 'bobos acp --session <session-id>' exec 'What did you change so far?'
-
-# Start a new session: the first prompt is its first message
-acpx --agent 'bobos acp --agent pr-reviewer --repo https://github.com/acme/shop-api' exec 'Review pull request 42'
-```
-
-The client sees Bob's text, plan and tool calls as they happen. It answers approvals, so `acpx --approve-all` allows each one and `acpx --deny-all` refuses each one. A cancel in the client interrupts the turn, but a client that quits does not: the session goes on. Events that ACP has no form for, such as a pushed branch, reach the client as `_bobos/event` notifications, and the answer to each prompt carries the turn's result under `_meta.bobos`.
-
-Bob works in the session's sandbox, not in the client's folder. ACP names a session before its first message, so a new session first gets an id that starts with `pending_`. Its first prompt starts the real session, and `bobos acp` keeps the link in `~/.bobos/acp-sessions.json`, so the client can use the same id again later on this machine.
+`bobos acp` lets an Agent Client Protocol (ACP) client, such as `acpx` or an editor, start or join a session. See [Use Bob OS from an ACP client](acp.md).
 
 ## Send a message without connecting
 

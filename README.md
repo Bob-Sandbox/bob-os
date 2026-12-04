@@ -32,6 +32,7 @@ bobos sessions start hello --repo https://github.com/octocat/Hello-World \
 | Define an agent | [Define an agent](docs/guides/define-an-agent.md) |
 | Configure an environment | [Configure an environment](docs/guides/configure-an-environment.md) |
 | Run sessions | [Run sessions](docs/guides/run-sessions.md) |
+| Drive a session from `acpx`, an editor or another agent | [Use Bob OS from an ACP client](docs/guides/acp.md) |
 | Run an agent on a schedule | [Scheduled deployments](docs/guides/scheduled-deployments.md) |
 | Use the console | [The console](docs/guides/console.md) |
 | Give each team a project and each member a key | [Projects and members](docs/guides/projects-and-members.md) |
